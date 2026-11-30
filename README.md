@@ -140,7 +140,7 @@ Options for a host project that adds it with `add_subdirectory`:
 | `MKBAKE_BC`, `MKBAKE_BC7ENC_DIR` | BC7/BC5 compression in `mkbake` (default on) and the bc7enc folder (default `third_party/bc7enc`) |
 | `MKRENDER_BUILD_TOOL` | the scene editor (default: on when built standalone on Windows; it needs `mkrender`, so a DXC) |
 
-`third_party/` holds what the standalone build and the scene editor use: Vulkan-Headers, volk, VMA, SDL3, Dear ImGui (docking), ImGuizmo, cgltf, stb_image, stb_image_write, bc7enc and mkcontract (MealKit-Contract's live client, copied with its `tools/vendor.ps1`) (`mkbake`), each with its license. A host that adds MkRender with `add_subdirectory` uses its own copies through the variables above.
+`third_party/` holds what the standalone build and the scene editor use: Vulkan-Headers, volk, VMA, SDL3, Dear ImGui (docking), ImGuizmo, cgltf, stb_image, stb_image_write, bc7enc, [MkKit](https://github.com/MealKit-Engine/MkKit) (the suite's theme, widgets and strings for the scene editor, copied with its `tools/vendor.ps1`) and mkcontract (MealKit-Contract's live client, copied with its `tools/vendor.ps1`) (`mkbake`), each with its license. A host that adds MkRender with `add_subdirectory` uses its own copies through the variables above.
 
 GPU capture tools (RenderDoc, PIX) are loaded by the host from `DeviceDesc::beforeDeviceCreate`, which runs right before the device is made.
 

@@ -8,15 +8,17 @@ set(imguizmo ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo/ImGuizmo.cpp)
 set(MKCONTRACT_BUILD_TESTS OFF)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkcontract ${CMAKE_CURRENT_BINARY_DIR}/mkcontract)
 
+# Tool kit (MkKit, copied into third_party/mkkit with that repo's tools/vendor.ps1): look, widgets, language, window shell
+set(MKKIT_IMGUI_TARGET mkrender_imgui)
+set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
+add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
+
 add_executable(MkRender WIN32 main.cpp App.h App.cpp Assets.h Assets.cpp Model.h Model.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp Strings.h Strings.cpp ${imguizmo})
 target_include_directories(MkRender PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo)
-target_link_libraries(MkRender PRIVATE mkrender mkbake mkterrain mkcontract_client mkrender_imgui SDL3::SDL3-static)
+target_link_libraries(MkRender PRIVATE mkrender mkbake mkterrain mkcontract_client mkrender_imgui mkkit SDL3::SDL3-static)
 if(NOT MSVC)
     # mkrhi (its ImGui backend) and mkrender_imgui need each other, and GNU ld reads a static library once, in order
     target_link_libraries(MkRender PRIVATE "$<LINK_GROUP:RESCAN,mkrhi,mkrender_imgui>")
-endif()
-if(WIN32)
-    target_link_libraries(MkRender PRIVATE dwmapi) # editor-colored title bar
 endif()
 target_include_directories(MkRender SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cgltf ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/stb)
 if(MSVC)
@@ -54,7 +56,7 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/fluent-icons/FluentSyst
 if(MKRENDER_BUILD_TESTS)
     add_executable(mkrender_strings_test ../tests/StringsTest.cpp Strings.cpp)
     target_include_directories(mkrender_strings_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(mkrender_strings_test PRIVATE mkcontract)
+    target_link_libraries(mkrender_strings_test PRIVATE mkkit_strings)
     target_compile_definitions(mkrender_strings_test PRIVATE TOOL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     if(MSVC)
         target_compile_options(mkrender_strings_test PRIVATE /W4 /permissive- /utf-8)

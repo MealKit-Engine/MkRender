@@ -1,7 +1,11 @@
 #include "App.h"
-#include "ColorPicker.h"
-#include "Form.h"
 #include "Strings.h"
+
+#include <mkkit/ColorPicker.h>
+#include <mkkit/Controls.h>
+#include <mkkit/Form.h>
+#include <mkkit/Language.h>
+#include <mkkit/Style.h>
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -23,6 +27,9 @@
 
 namespace mkrender::tool {
 namespace form = mktool::form;
+using mkkit::checkbox;
+using mkkit::radioButton;
+
 namespace {
 
 constexpr f32 kPi = 3.14159265358979f;
@@ -55,7 +62,6 @@ constexpr const char* kIconInspector = "\xEE\xA2\xBD";   // panel_right
 constexpr const char* kIconFolder = "\xEF\x90\x98";      // folder Assets
 constexpr const char* kIconBrightness = "\xEE\x87\xB7";  // brightness_high Environment
 constexpr const char* kIconPerformance = "\xEF\x93\x87"; // gauge Stats
-constexpr const char* kIconLanguage = "\xEF\x93\xB3";    // local_language LocaleLanguage
 constexpr const char* kIconLookDev = "\xEF\x8D\x99";     // desktop Look Dev (the editor's Preview)
 // Hierarchy kind icons (module-editor ImGuiLayer.h icon::, the editor's scene tree)
 constexpr const char* kIconBox = "\xEF\x8A\x91";    // checkbox_unchecked solid, decoration
@@ -80,63 +86,6 @@ Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFar) {
 
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
 // box gets a gray 9 outline (gray 11 hovered) and a checked one the accent fill with a gray 12 mark
-const ImVec4 kControlOutline(0x8A / 255.0f, 0x8A / 255.0f, 0x8A / 255.0f, 1.0f);      // gray 9
-const ImVec4 kControlOutlineHover(0xAF / 255.0f, 0xAF / 255.0f, 0xAF / 255.0f, 1.0f); // gray 11
-const ImVec4 kControlMark(0xEB / 255.0f, 0xEB / 255.0f, 0xEB / 255.0f, 1.0f);         // gray 12
-const ImVec4 kAccent(0x3B / 255.0f, 0x63 / 255.0f, 0xFB / 255.0f, 1.0f);
-const ImVec4 kAccentHover(0x4B / 255.0f, 0x75 / 255.0f, 0xFF / 255.0f, 1.0f);
-const ImVec4 kAccentDown(0x27 / 255.0f, 0x4D / 255.0f, 0xEA / 255.0f, 1.0f);
-
-// Pushes the fill and mark of a checkbox or radio button in the state it is drawn in; pop 4 colors and 1 var after
-void pushControlColors(bool on) {
-    const ImVec4 clear(0.0f, 0.0f, 0.0f, 0.0f);
-    const ImGuiStyle& s = ImGui::GetStyle();
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, on ? kAccent : clear);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, on ? kAccentHover : s.Colors[ImGuiCol_FrameBg]);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, on ? kAccentDown : s.Colors[ImGuiCol_FrameBgHovered]);
-    ImGui::PushStyleColor(ImGuiCol_CheckMark, kControlMark);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, s.FrameRounding * 0.5f); // a 4 px box, not the round 8 px of fields
-}
-
-void popControlColors() {
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(4);
-}
-
-// Every checkbox goes through here, never ImGui::Checkbox (engine docs/TOOL_DESIGN.md 3.2)
-bool checkbox(const char* label, bool* v) {
-    const bool on = *v;
-    pushControlColors(on);
-    const bool changed = ImGui::Checkbox(label, v);
-    const f32 rounding = ImGui::GetStyle().FrameRounding;
-    popControlColors();
-    if (!on) {
-        // The box is the square at the start of the item (ImGui::Checkbox check_bb)
-        const ImVec2 p = ImGui::GetItemRectMin();
-        const f32 size = ImGui::GetFrameHeight();
-        const f32 width = std::max(1.0f, ImGui::GetStyle().FontScaleDpi);
-        const f32 inset = width * 0.5f;
-        ImGui::GetWindowDrawList()->AddRect({p.x + inset, p.y + inset}, {p.x + size - inset, p.y + size - inset},
-                                            ImGui::GetColorU32(ImGui::IsItemHovered() ? kControlOutlineHover : kControlOutline), rounding, 0, width);
-    }
-    return changed;
-}
-
-bool radioButton(const char* label, bool active) {
-    pushControlColors(active);
-    const bool pressed = ImGui::RadioButton(label, active);
-    popControlColors();
-    if (!active) {
-        // Same circle as ImGui::RadioButton: radius (square - 1) / 2 around the square's center
-        const ImVec2 p = ImGui::GetItemRectMin();
-        const f32 size = ImGui::GetFrameHeight();
-        const f32 width = std::max(1.0f, ImGui::GetStyle().FontScaleDpi);
-        const ImVec2 center(std::floor(p.x + size * 0.5f + 0.5f), std::floor(p.y + size * 0.5f + 0.5f));
-        ImGui::GetWindowDrawList()->AddCircle(center, (size - 1.0f) * 0.5f - width * 0.5f,
-                                              ImGui::GetColorU32(ImGui::IsItemHovered() ? kControlOutlineHover : kControlOutline), 0, width);
-    }
-    return pressed;
-}
 
 Quat conjugate(Quat q) { return {-q.x, -q.y, -q.z, q.w}; }
 
@@ -215,7 +164,7 @@ void decompose(const f32 m[16], Transform& e) {
 
 f32 srgbToLinear(u8 c) { return std::pow(c / 255.0f, 2.2f); }
 
-// Every color field: the picker has OKLab and OKLCH rows (ColorPicker.h)
+// Every color field: the picker has OKLab and OKLCH rows (mkkit/ColorPicker.h)
 bool colorEdit(const char* label, f32* value, ImGuiColorEditFlags flags, bool linear = false) {
     return mktool::color::edit(label, value, flags, linear, tr("Outside the RGB range: shown with less chroma"));
 }
@@ -250,7 +199,7 @@ bool inputString(const char* label, std::string& value) {
     return true;
 }
 
-// Label on the left, widget filling the rest: the shared form row (tool/Form.h), so every Mk tool lines up the same way
+// Label on the left, widget filling the rest: the shared form row (mkkit/Form.h), so every Mk tool lines up the same way
 void row(const char* label) { form::label(label); }
 
 struct CaptureJob {
@@ -279,7 +228,7 @@ bool App::init(void* sdlWindow, Renderer& renderer) {
     m_renderer = &renderer;
     m_assets.init(renderer);
     loadPrefs();
-    loadLanguage();
+    mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
     newScene();
     return true;
@@ -1975,7 +1924,7 @@ void App::frame(f64 dt) {
     ImGuizmo::BeginFrame();
     syncSelection();
     checkExternalChange();
-    if (languageOverride.empty()) followLanguage(); // MealKit Manager or another Mk tool changed the suite language
+    if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
     autosave();
     if (!m_project.empty() && fileTime(kindsPath()) != m_kindsTime) reloadKinds();
     pollLink();
@@ -2408,19 +2357,7 @@ void App::drawTreeNode(const Entity& e) {
 }
 
 bool App::iconButton(const char* glyph, const char* name, const char* detail) {
-    const std::string label = std::string(iconFont ? glyph : name) + "##" + name;
-    // Flat like the editor's icon buttons: clear until hovered
-    if (iconFont) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
-    }
-    const bool pressed = iconFont ? ImGui::Button(label.c_str(), {ImGui::GetFrameHeight(), 0}) : ImGui::Button(label.c_str());
-    if (iconFont) ImGui::PopStyleColor(2);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-        if (detail) ImGui::SetTooltip("%s\n%s", name, detail);
-        else if (iconFont) ImGui::SetTooltip("%s", name);
-    }
-    return pressed;
+    return mkkit::iconButton(glyph, name, {.iconFont = iconFont, .detail = detail});
 }
 
 bool App::actionButton(const char* glyph, const char* label, bool primary) {
@@ -2428,9 +2365,9 @@ bool App::actionButton(const char* glyph, const char* label, bool primary) {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {ImGui::GetStyle().FramePadding.x * 2.0f, ImGui::GetStyle().FramePadding.y});
     if (primary) {
-        ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kAccentHover);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, kAccentDown);
+        ImGui::PushStyleColor(ImGuiCol_Button, mkkit::accent());
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mkkit::accentHover());
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, mkkit::accentDown());
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
     }
     if (strongFont) ImGui::PushFont(static_cast<ImFont*>(strongFont), 0.0f);
@@ -2536,9 +2473,9 @@ void App::drawViewMode() {
     const ImGuiStyle& style = ImGui::GetStyle();
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {style.FramePadding.x * 1.5f, style.FramePadding.y});
-    ImGui::PushStyleColor(ImGuiCol_Button, on ? kAccent : ImVec4(0.08f, 0.08f, 0.09f, 0.82f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? kAccentHover : ImVec4(0.16f, 0.16f, 0.18f, 0.92f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, on ? kAccentDown : ImVec4(0.20f, 0.20f, 0.22f, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_Button, on ? mkkit::accent() : ImVec4(0.08f, 0.08f, 0.09f, 0.82f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? mkkit::accentHover() : ImVec4(0.16f, 0.16f, 0.18f, 0.92f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, on ? mkkit::accentDown() : ImVec4(0.20f, 0.20f, 0.22f, 0.95f));
     if (ImGui::Button(label.c_str())) ImGui::OpenPopup("##viewModes");
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar(2);
@@ -2600,27 +2537,14 @@ void App::drawPixelReadout(bool lookDev) {
 }
 
 void App::drawLanguageButton() {
-    // The name in English too while another language is on, so someone who can't read it still knows the button
-    const std::string name = std::strcmp(language(), "en") == 0 ? std::string("Language") : std::string(tr("Language")) + " (Language)";
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - ImGui::GetFrameHeight()); // the right end, inside the padding
-    if (iconButton(kIconLanguage, name.c_str())) ImGui::OpenPopup("##language");
-    if (ImGui::BeginPopup("##language")) {
-        for (const Language& l : kLanguages) {
-            if (ImGui::MenuItem(l.name, nullptr, std::strcmp(language(), l.code) == 0)) {
-                languageOverride.clear();
-                if (!saveLanguage(l.code)) {
-                    setLanguage(l.code);
-                    log("Cannot save the language to " + mkcontract::userPath(mkcontract::kEditorSettings));
-                }
-            }
-        }
-        ImGui::EndPopup();
-    }
+    const mkkit::LanguagePick pick = mkkit::languageButton(iconFont, tr("Language"));
+    if (pick == mkkit::LanguagePick::None) return;
+    languageOverride.clear();
+    if (pick == mkkit::LanguagePick::NotSaved) log("Cannot save the language to " + mkcontract::userPath(mkcontract::kEditorSettings));
 }
 
 std::string App::panelTitle(const char* glyph, const char* name) const {
-    return (iconFont ? std::string(glyph) + "  " : std::string()) + tr(name) + "###" + name;
+    return mkkit::panelTitle(iconFont ? glyph : nullptr, tr(name), name);
 }
 
 void App::drawHierarchy() {
@@ -3569,7 +3493,7 @@ void App::drawSpritePivot(Entity& e) {
         ImGui::SetCursorScreenPos({start.x + (button + 2.0f) * static_cast<f32>(i % 3), start.y + (button + 2.0f) * static_cast<f32>(i / 3)});
         ImGui::PushID(i);
         const bool active = std::fabs(px - p.x) < 1e-3f && std::fabs(py - p.y) < 1e-3f;
-        if (active) ImGui::PushStyleColor(ImGuiCol_Button, kAccent);
+        if (active) ImGui::PushStyleColor(ImGuiCol_Button, mkkit::accent());
         if (ImGui::Button("##pivot", {button, button})) {
             e.setField("pivotX", floatText(p.x));
             e.setField("pivotY", floatText(p.y));

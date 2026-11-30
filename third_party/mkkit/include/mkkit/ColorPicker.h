@@ -1,6 +1,6 @@
 #pragma once
 
-// Color field of the MealKit tools (the same file in MkRender and MkUI tool/ColorPicker.h; keep the copies the same).
+// Color field of the MealKit tools.
 // ImGui::ColorEdit4 with its own picker popup, which adds OKLab and OKLCH rows under the picker's RGB, HSV and hex rows
 // (ImGui's popup can't be extended). The math is the engine editor's (module-editor Oklab.h, https://bottosson.github.io/posts/oklab/).
 #include <imgui.h>

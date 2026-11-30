@@ -7,6 +7,7 @@
 #include "mkrender/Renderer.h"
 
 #include <mkcontract/Live.h>
+#include <mkkit/Shell.h>
 
 #include <cmath>
 #include <deque>
@@ -80,6 +81,8 @@ private:
     bool actionButton(const char* glyph, const char* label, bool primary = false);
     // Menu item "glyph  Name" (TOOL_DESIGN section 1: menu items show an icon and the name); the name alone without the icon font
     bool menuItem(const char* glyph, const char* name, const char* shortcut = nullptr, bool selected = false, bool enabled = true);
+    const char* glyph(const char* icon) const; // nullptr without the icon font
+    std::string keysOf(const char* command);    // the command's shortcut, for menus built by hand
     bool beginIconMenu(const char* glyph, const char* name, bool enabled = true); // submenu "glyph  Name"
     // An empty state in the middle of the space left in the current window (TOOL_DESIGN section 4): one sentence in Body Large,
     // then the row of buttons drawn by buttons()
@@ -147,6 +150,19 @@ private:
     // Screen
     void layoutDocks(unsigned dockspace);
     void drawMenu();
+public:
+    // Commands: menus, shortcuts, palette and the shortcuts window (engine docs/TOOL_DESIGN.md section 4 "Commands")
+    void buildCommands(const std::string& userDir);
+    mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
+
+private:
+    void paletteItems(const char* query, const mkkit::Palette::Add& add);
+    void selectAll();
+    void toggleBrush();
+    void saveScreenshotToPrefs();
+    mkkit::Shell m_shell;
+    int m_pathHot = -1;           // path point under the cursor: Delete removes it, not the object
+    bool m_pathDelete = false;
     // Language icon at the right end of the menu bar: the languages by their own names (engine docs/TOOL_DESIGN.md section 4 "Language")
     void drawLanguageButton();
     void drawHierarchy();

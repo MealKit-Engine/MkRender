@@ -4,6 +4,7 @@
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Controls.h>
 #include <mkkit/Fonts.h>
+#include <mkkit/FuzzyMatch.h>
 #include <mkkit/Form.h>
 #include <mkkit/Language.h>
 #include <mkkit/Style.h>
@@ -1466,11 +1467,10 @@ void App::drawLinkMenu() {
                             m_linkScene.empty() ? tr("no scene") : m_linkScene.c_str(), m_linkDirty ? tr(" (unsaved there)") : "");
         if (!m_linkGame) ImGui::TextDisabled(tr("Its game code isn't loaded yet (build it in the editor)"));
     }
-    const bool can = m_linkFound && m_linkGame && m_linkMode != "play";
-    if (ImGui::MenuItem(tr("Play in editor"), "F5", false, can)) linkPlay(false);
-    if (ImGui::MenuItem(tr("Play from here"), "Shift+F5", false, can)) linkPlay(true);
+    m_shell.commands.menuItem("Play in editor");
+    m_shell.commands.menuItem("Play from here");
     ImGui::SetItemTooltip(tr("Solo play from this camera (or from the selected spawn point)"));
-    if (ImGui::MenuItem(tr("Stop"), "F5", false, m_linkFound && m_linkMode == "play")) linkStop();
+    m_shell.commands.menuItem("Stop");
     ImGui::Separator();
     const Entity* e = m_scene.find(m_selected);
     if (ImGui::MenuItem(tr("Look through selected camera"), nullptr, false, m_linkFound && e && e->is(kKindCamera) && m_linkMode != "play")) linkLook(e->id);
@@ -2002,6 +2002,140 @@ void App::layoutDocks(unsigned dockspace) {
 
 // ---------------------------------------------------------------- Menu and dialogs
 
+void App::buildCommands(const std::string& userDir) {
+    const auto selected = [this] { return m_selected != 0; };
+    const auto project = [this] { return !m_project.empty(); };
+    const auto canPlay = [this] { return m_linkFound && m_linkGame && m_linkMode != "play"; };
+    const auto gizmo = [this](const char* name, ImGuiKeyChord key, Gizmo mode) {
+        return mkkit::Command{.name = name, .chord = key, .run = [this, mode] { m_gizmo = mode; }, .section = trn("View")};
+    };
+    const auto window = [](const char* name, const char* id) {
+        return mkkit::Command{.name = name, .run = [id] { ImGui::SetWindowFocus(id); }, .section = trn("View")};
+    };
+    using namespace mkkit::keys;
+    m_shell.setup(&tr, userDir, iconFont, {
+        {.name = trn("New scene"), .chord = kNew, .run = [this] { guarded(Pending::NewScene); }, .section = trn("File")},
+        {.name = trn("Open project..."), .run = [this] { openProjectDialog(); }, .section = trn("File")},
+        {.name = trn("Open scene..."), .chord = kOpen, .run = [this] { openSceneDialog(); }, .section = trn("File")},
+        {.name = trn("Save"), .chord = kSave, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
+        {.name = trn("Save as..."), .run = [this] { saveAs(); }, .section = trn("File")},
+        {.name = trn("Reload from disk"), .enabled = [this] { return !m_path.empty(); }, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
+        {.name = trn("Reload models"),
+         .run = [this] {
+             m_assets.reloadAll();
+             m_modelProblems.clear();
+         },
+         .section = trn("File")},
+        {.name = trn("Save screenshot (3D only)"), .run = [this] { saveScreenshotToPrefs(); }, .section = trn("File")},
+        {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
+        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return !m_undo.empty(); }, .run = [this] { undo(false); },
+         .section = trn("Edit"), .flags = mkkit::kRepeat},
+        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return !m_redo.empty(); }, .run = [this] { undo(true); },
+         .section = trn("Edit"), .flags = mkkit::kRepeat},
+        {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelected(); }, .section = trn("Edit")},
+        {.name = trn("Delete path point"), .chord = kDelete, .enabled = [this] { return m_pathHot >= 0; }, .run = [this] { m_pathDelete = true; },
+         .section = trn("Edit"), .flags = mkkit::kSharesKey},
+        {.name = trn("Delete"), .chord = kDelete, .enabled = selected, .run = [this] { deleteSelected(); }, .section = trn("Edit")},
+        {.name = trn("Select all"), .chord = ImGuiMod_Ctrl | ImGuiKey_A, .run = [this] { selectAll(); }, .section = trn("Edit")},
+        {.name = trn("Drop to floor"), .chord = ImGuiKey_End, .enabled = selected, .run = [this] { dropToFloor(); }, .section = trn("Edit")},
+        {.name = trn("Hide"), .chord = ImGuiKey_H, .enabled = selected,
+         .run = [this] {
+             setHidden(m_selection, true);
+             m_selected = 0;
+         },
+         .section = trn("Edit")},
+        {.name = trn("Show all"), .chord = ImGuiMod_Shift | ImGuiKey_H, .enabled = [this] { return !m_hidden.empty(); },
+         .run = [this] {
+             m_hidden.clear();
+             saveViewState();
+         },
+         .section = trn("Edit")},
+        {.name = trn("Lock"), .enabled = selected, .run = [this] { setLocked(m_selection, true); }, .section = trn("Edit")},
+        {.name = trn("Unlock all"), .enabled = [this] { return !m_locked.empty(); },
+         .run = [this] {
+             m_locked.clear();
+             saveViewState();
+         },
+         .section = trn("Edit")},
+        {.name = trn("Save selection as prefab..."), .enabled = [this] { return m_selected != 0 && !m_assets.assetsDir().empty(); },
+         .run = [this] { m_prefabPopup = true; }, .section = trn("Edit")},
+        {.name = trn("Paint brush"), .chord = ImGuiKey_B, .run = [this] { toggleBrush(); }, .section = trn("Edit")},
+        {.name = trn("Frame selection"), .chord = ImGuiKey_F, .enabled = selected, .run = [this] { frameSelected(); }, .section = trn("View")},
+        gizmo(trn("Move"), ImGuiKey_W, Gizmo::Translate),
+        gizmo(trn("Rotate"), ImGuiKey_E, Gizmo::Rotate),
+        gizmo(trn("Scale"), ImGuiKey_R, Gizmo::Scale),
+        {.name = trn("Local axes"), .run = [this] { m_gizmoLocal = !m_gizmoLocal; }, .section = trn("View")},
+        {.name = trn("Markers and areas"),
+         .run = [this] {
+             m_showMarkers = !m_showMarkers;
+             savePrefs();
+         },
+         .section = trn("View")},
+        {.name = trn("Grid"), .chord = ImGuiKey_G,
+         .run = [this] {
+             m_showGrid = !m_showGrid;
+             savePrefs();
+         },
+         .section = trn("View")},
+        {.name = trn("Play animations"), .run = [this] { m_playAnims = !m_playAnims; }, .section = trn("View")},
+        {.name = trn("Bake reflection probes"), .enabled = [this] { return !bakingProbes() && !m_project.empty(); },
+         .run = [this] { bakeProbes(); }, .section = trn("View")},
+        {.name = trn("Grading capture"), .enabled = project, .run = [this] { requestGradingCapture(); }, .section = trn("View")},
+        {.name = trn("Reset layout"), .run = [this] { layoutDocks(ImGui::GetID("MkRenderDock")); }, .section = trn("View")},
+        window(trn("Hierarchy"), "###Hierarchy"),
+        window(trn("Inspector"), "###Inspector"),
+        window(trn("Environment"), "###Environment"),
+        window(trn("Assets"), "###Assets"),
+        window(trn("Stats"), "###Stats"),
+        window(trn("Look Dev"), "###Look Dev"),
+        {.name = trn("Play in editor"), .chord = ImGuiKey_F5, .enabled = canPlay, .run = [this] { linkPlay(false); }, .section = trn("Editor")},
+        {.name = trn("Play from here"), .chord = ImGuiMod_Shift | ImGuiKey_F5, .enabled = canPlay, .run = [this] { linkPlay(true); },
+         .section = trn("Editor")},
+        {.name = trn("Stop"), .chord = ImGuiKey_F5, .enabled = [this] { return m_linkFound && m_linkMode == "play"; }, .run = [this] { linkStop(); },
+         .section = trn("Editor"), .flags = mkkit::kSharesKey},
+    });
+    m_shell.shortcuts.sections = {trn("File"), trn("Edit"), trn("View"), trn("Editor")};
+    m_shell.shortcuts.fixedTitle = trn("Viewport (fixed)");
+    m_shell.shortcuts.fixed = {{trn("Fly the camera"), trn("Right drag + WASD/QE")}, {trn("Pan the camera"), trn("Middle drag")},
+                               {trn("Orbit the camera"), trn("Alt + left drag")}, {trn("Go to camera bookmark"), "1 - 9"},
+                               {trn("Save camera bookmark"), "Ctrl + 1 - 9"}, {trn("Snap while dragging a gizmo"), "Ctrl"},
+                               {trn("Add a path point"), trn("Shift + click")}};
+}
+
+void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
+    for (const Entity& e : m_scene.entities) {
+        const u32 id = e.id;
+        add(e.name, tr("Object"),
+            [this, id] { select(id); }, // and frames it
+            mkkit::fuzzyScore(e.name, query));
+    }
+    if (!m_assets.assetsDir().empty())
+        for (const std::string& s : m_assets.files(".scene"))
+            add(s, tr("Scene"), [this, s] { guarded(Pending::OpenPath, m_assets.resolve(s)); }, mkkit::fuzzyScore(s, query));
+}
+
+void App::selectAll() {
+    m_selection.clear();
+    for (const Entity& e : m_scene.entities)
+        if (!m_hidden.count(e.id) && !m_locked.count(e.id)) m_selection.push_back(e.id);
+    m_selected = m_selection.empty() ? 0 : m_selection.back();
+}
+
+void App::toggleBrush() { // terrain/scatter brush or the tile brush of the selected object
+    const Entity* sel = m_scene.find(m_selected);
+    if (sel && sel->is(kKindTilemap)) m_tileOn = !m_tileOn;
+    else m_brushOn = !m_brushOn;
+}
+
+void App::saveScreenshotToPrefs() {
+    if (char* dir = SDL_GetPrefPath("MealKit", "MkRender")) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "screenshot_%llu.png", static_cast<unsigned long long>(SDL_GetTicks()));
+        saveScreenshot(std::string(dir) + name, false);
+        SDL_free(dir);
+    }
+}
+
 void App::openSceneDialog() {
     const std::string where = m_assets.assetsDir().empty() ? std::string() : utf8Of(pathOf(m_assets.assetsDir()) / "scenes");
     SDL_ShowOpenFileDialog([](void* user, const char* const* files, int) { if (files && files[0]) static_cast<App*>(user)->setPending(files[0]); },
@@ -2016,11 +2150,15 @@ void App::openProjectDialog() {
 
 void App::drawMenu() {
     const ImGuiIO& io = ImGui::GetIO();
+    mkkit::Commands& c = m_shell.commands;
+    // Letter keys fly the camera while the right button is down
+    m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); },
+                  ImGui::IsMouseDown(ImGuiMouseButton_Right));
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu(tr("File"))) {
-            if (menuItem(kIconAdd, tr("New scene"), "Ctrl+N")) guarded(Pending::NewScene);
-            if (menuItem(kIconOpenProject, tr("Open project..."))) openProjectDialog();
-            if (menuItem(kIconOpenFile, tr("Open scene..."), "Ctrl+O")) openSceneDialog();
+            c.menuItem("New scene", false, glyph(kIconAdd));
+            c.menuItem("Open project...", false, glyph(kIconOpenProject));
+            c.menuItem("Open scene...", false, glyph(kIconOpenFile));
             if (ImGui::BeginMenu(tr("Recent scenes"), !m_recent.empty())) {
                 for (const std::string& r : m_recent)
                     if (ImGui::MenuItem(r.c_str(), nullptr, r == m_path)) guarded(Pending::OpenPath, r);
@@ -2032,9 +2170,9 @@ void App::drawMenu() {
                 ImGui::EndMenu();
             }
             ImGui::Separator();
-            if (ImGui::MenuItem(tr("Save"), "Ctrl+S")) save();
-            if (ImGui::MenuItem(tr("Save as..."))) saveAs();
-            if (ImGui::MenuItem(tr("Reload from disk"), nullptr, false, !m_path.empty())) reloadFromDisk();
+            c.menuItem("Save");
+            c.menuItem("Save as...");
+            c.menuItem("Reload from disk");
             {
                 std::error_code ec;
                 const std::string backup = autosavePath();
@@ -2051,39 +2189,24 @@ void App::drawMenu() {
                 }
                 ImGui::SetItemTooltip(tr("Replace the scene with its last autosave (build/editor/autosave); undo goes back"));
             }
-            if (ImGui::MenuItem(tr("Reload models"))) {
-                m_assets.reloadAll();
-                m_modelProblems.clear();
-            }
+            c.menuItem("Reload models");
             ImGui::Separator();
-            if (ImGui::MenuItem(tr("Save screenshot (3D only)"))) {
-                if (char* dir = SDL_GetPrefPath("MealKit", "MkRender")) {
-                    char name[64];
-                    std::snprintf(name, sizeof(name), "screenshot_%llu.png", static_cast<unsigned long long>(SDL_GetTicks()));
-                    saveScreenshot(std::string(dir) + name, false);
-                    SDL_free(dir);
-                }
-            }
+            c.menuItem("Save screenshot (3D only)");
             ImGui::Separator();
-            if (ImGui::MenuItem(tr("Quit"))) requestQuit();
+            c.menuItem("Quit");
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu(tr("Edit"))) {
-            if (ImGui::MenuItem(tr("Undo"), "Ctrl+Z", false, !m_undo.empty())) undo(false);
-            if (ImGui::MenuItem(tr("Redo"), "Ctrl+Y", false, !m_redo.empty())) undo(true);
+            c.menuItem("Undo");
+            c.menuItem("Redo");
             ImGui::Separator();
             if (ImGui::BeginMenu(tr("Add"))) {
                 drawAddMenu();
                 ImGui::EndMenu();
             }
-            if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D", false, m_selected != 0)) duplicateSelected();
-            if (ImGui::MenuItem(tr("Delete"), "Del", false, m_selected != 0)) deleteSelected();
-            if (ImGui::MenuItem(tr("Select all"), "Ctrl+A")) {
-                m_selection.clear();
-                for (const Entity& e : m_scene.entities)
-                    if (!m_hidden.count(e.id) && !m_locked.count(e.id)) m_selection.push_back(e.id);
-                m_selected = m_selection.empty() ? 0 : m_selection.back();
-            }
+            c.menuItem("Duplicate");
+            c.menuItem("Delete");
+            c.menuItem("Select all");
             ImGui::Separator();
             if (ImGui::BeginMenu(tr("Arrange"), m_selection.size() >= 2)) {
                 static const char* axes[] = {"X", "Y", "Z"};
@@ -2098,20 +2221,14 @@ void App::drawMenu() {
                 ImGui::TextDisabled(tr("Aligns to the last selected object"));
                 ImGui::EndMenu();
             }
-            if (ImGui::MenuItem(tr("Drop to floor"), "End", false, m_selected != 0)) dropToFloor();
+            c.menuItem("Drop to floor");
             ImGui::Separator();
-            if (ImGui::MenuItem(tr("Hide"), "H", false, m_selected != 0)) setHidden(m_selection, true);
-            if (ImGui::MenuItem(tr("Show all"), "Shift+H", false, !m_hidden.empty())) {
-                m_hidden.clear();
-                saveViewState();
-            }
-            if (ImGui::MenuItem(tr("Lock"), nullptr, false, m_selected != 0)) setLocked(m_selection, true);
-            if (ImGui::MenuItem(tr("Unlock all"), nullptr, false, !m_locked.empty())) {
-                m_locked.clear();
-                saveViewState();
-            }
+            c.menuItem("Hide");
+            c.menuItem("Show all");
+            c.menuItem("Lock");
+            c.menuItem("Unlock all");
             ImGui::Separator();
-            if (ImGui::MenuItem(tr("Save selection as prefab..."), nullptr, false, m_selected != 0 && !m_assets.assetsDir().empty())) m_prefabPopup = true;
+            c.menuItem("Save selection as prefab...");
             ImGui::EndMenu();
         }
         drawLinkMenu();
@@ -2121,13 +2238,13 @@ void App::drawMenu() {
                 ImGui::EndMenu();
             }
             ImGui::Separator();
-            if (ImGui::MenuItem(tr("Frame selection"), "F", false, m_selected != 0)) frameSelected();
-            if (ImGui::MenuItem(tr("Move"), "W", m_gizmo == Gizmo::Translate)) m_gizmo = Gizmo::Translate;
-            if (ImGui::MenuItem(tr("Rotate"), "E", m_gizmo == Gizmo::Rotate)) m_gizmo = Gizmo::Rotate;
-            if (ImGui::MenuItem(tr("Scale"), "R", m_gizmo == Gizmo::Scale)) m_gizmo = Gizmo::Scale;
-            ImGui::MenuItem(tr("Local axes"), nullptr, &m_gizmoLocal);
-            if (ImGui::MenuItem(tr("Markers and areas"), nullptr, &m_showMarkers)) savePrefs();
-            if (ImGui::MenuItem(tr("Grid"), "G", &m_showGrid)) savePrefs();
+            c.menuItem("Frame selection");
+            c.menuItem("Move", m_gizmo == Gizmo::Translate);
+            c.menuItem("Rotate", m_gizmo == Gizmo::Rotate);
+            c.menuItem("Scale", m_gizmo == Gizmo::Scale);
+            c.menuItem("Local axes", m_gizmoLocal);
+            c.menuItem("Markers and areas", m_showMarkers);
+            c.menuItem("Grid", m_showGrid);
             if (ImGui::BeginMenu(tr("Grid and snap"))) {
                 bool changed = ImGui::MenuItem(tr("Always snap (Ctrl turns it off)"), nullptr, &m_alwaysSnap);
                 ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
@@ -2162,8 +2279,8 @@ void App::drawMenu() {
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
             if (ImGui::Combo(tr("Lighting model"), &model, "PBR\0Toon\0Unlit\0")) setLightingModel(static_cast<LightingModel>(model));
             ImGui::Separator();
-            if (ImGui::MenuItem(tr("Bake reflection probes"), nullptr, false, !bakingProbes() && !m_project.empty())) bakeProbes();
-            if (ImGui::MenuItem(tr("Grading capture"), nullptr, false, !m_project.empty())) requestGradingCapture();
+            c.menuItem("Bake reflection probes");
+            c.menuItem("Grading capture");
             bool compress = m_assets.compressTextures();
             if (ImGui::MenuItem(tr("Compress model textures (BC7/BC5)"), nullptr, &compress)) {
                 m_assets.setCompressTextures(compress);
@@ -2173,9 +2290,12 @@ void App::drawMenu() {
             }
             ImGui::SetItemTooltip(tr("Uses the engine's texture cache (build/cache/textures) and fills it when missing. Off: plain RGBA8"));
             ImGui::Separator();
-            ImGui::MenuItem(tr("Play animations"), nullptr, &m_playAnims);
+            c.menuItem("Play animations", m_playAnims);
             ImGui::SetItemTooltip(tr("Skinned models loop the clip of their anim field (off: the clip's first frame plus its offset)"));
-            if (ImGui::MenuItem(tr("Reset layout"))) layoutDocks(ImGui::GetID("MkRenderDock"));
+            c.menuItem("Reset layout");
+            ImGui::Separator();
+            c.menuItem("Command Palette");
+            c.menuItem("Keyboard Shortcuts");
             ImGui::EndMenu();
         }
         if (m_externalChange) {
@@ -2191,62 +2311,18 @@ void App::drawMenu() {
         ImGui::EndMainMenuBar();
     }
 
-    if (!io.WantTextInput) {
-        const bool ctrl = io.KeyCtrl;
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S)) save();
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_O)) openSceneDialog();
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_N)) guarded(Pending::NewScene);
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z)) undo(io.KeyShift);
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y)) undo(true);
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D)) duplicateSelected();
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete)) deleteSelected();
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_A)) {
-            m_selection.clear();
-            for (const Entity& e : m_scene.entities)
-                if (!m_hidden.count(e.id) && !m_locked.count(e.id)) m_selection.push_back(e.id);
-            m_selected = m_selection.empty() ? 0 : m_selection.back();
-        }
-        if (ImGui::IsKeyPressed(ImGuiKey_End)) dropToFloor();
-        for (int i = 0; i < 9 && !io.KeyAlt && !io.KeyShift && !ImGui::IsMouseDown(ImGuiMouseButton_Right); ++i) {
-            if (!ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_1 + i), false)) continue;
-            Bookmark& b = m_bookmarks[i];
-            if (ctrl) {
-                b = {true, cameraEye(), m_yaw, -m_pitch};
-                saveViewState();
-                log("Camera bookmark " + std::to_string(i + 1) + " saved");
-            } else if (b.set) {
-                m_yaw = b.yaw;
-                m_pitch = std::clamp(-b.pitch, -1.55f, 1.55f);
-                m_pivot = b.position + cameraForward() * m_distance;
-            }
-        }
-        if (!ctrl && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
-            if (ImGui::IsKeyPressed(ImGuiKey_H)) {
-                if (io.KeyShift) {
-                    m_hidden.clear();
-                    saveViewState();
-                } else if (m_selected) {
-                    setHidden(m_selection, true);
-                    m_selected = 0;
-                }
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_B)) { // terrain/scatter brush or the tile brush of the selected object
-                const Entity* sel = m_scene.find(m_selected);
-                if (sel && sel->is(kKindTilemap)) m_tileOn = !m_tileOn;
-                else m_brushOn = !m_brushOn;
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_G)) {
-                m_showGrid = !m_showGrid;
-                savePrefs();
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_W)) m_gizmo = Gizmo::Translate;
-            if (ImGui::IsKeyPressed(ImGuiKey_E)) m_gizmo = Gizmo::Rotate;
-            if (ImGui::IsKeyPressed(ImGuiKey_R)) m_gizmo = Gizmo::Scale;
-            if (ImGui::IsKeyPressed(ImGuiKey_F)) frameSelected();
-            if (ImGui::IsKeyPressed(ImGuiKey_F5) && m_linkFound) {
-                if (m_linkMode == "play") linkStop();
-                else linkPlay(io.KeyShift);
-            }
+    // Camera bookmarks: 1 - 9 goes there, Ctrl + 1 - 9 saves the view (fixed keys, listed in the shortcuts window)
+    const int digit = mkkit::digitPressed();
+    if (digit && !io.WantTextInput && !io.KeyAlt && !io.KeyShift && !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::GetTopMostPopupModal()) {
+        Bookmark& b = m_bookmarks[digit - 1];
+        if (io.KeyCtrl) {
+            b = {true, cameraEye(), m_yaw, -m_pitch};
+            saveViewState();
+            log("Camera bookmark " + std::to_string(digit) + " saved");
+        } else if (b.set) {
+            m_yaw = b.yaw;
+            m_pitch = std::clamp(-b.pitch, -1.55f, 1.55f);
+            m_pivot = b.position + cameraForward() * m_distance;
         }
     }
 }
@@ -2339,13 +2415,13 @@ void App::drawTreeNode(const Entity& e) {
     if (ImGui::BeginPopupContextItem("ctx")) {
         if (!isSelected(e.id)) clickSelect(e.id, false);
         const bool hidden = m_hidden.count(e.id) != 0, locked = m_locked.count(e.id) != 0;
-        if (menuItem(hidden ? kIconShow : kIconHide, hidden ? tr("Show") : tr("Hide"), "H")) setHidden(m_selection, !hidden);
+        if (menuItem(hidden ? kIconShow : kIconHide, hidden ? tr("Show") : tr("Hide"), keysOf("Hide").c_str())) setHidden(m_selection, !hidden);
         if (menuItem(locked ? kIconUnlock : kIconLock, locked ? tr("Unlock") : tr("Lock (not picked in the view)"))) setLocked(m_selection, !locked);
         ImGui::Separator();
-        if (menuItem(kIconCopy, tr("Duplicate"), "Ctrl+D")) duplicateSelected();
-        if (menuItem(kIconDelete, tr("Delete"), "Del")) deleteSelected();
+        if (menuItem(kIconCopy, tr("Duplicate"), keysOf("Duplicate").c_str())) duplicateSelected();
+        if (menuItem(kIconDelete, tr("Delete"), keysOf("Delete").c_str())) deleteSelected();
         if (e.parent && menuItem(kIconUp, tr("Move to top level"))) reparent(e.id, 0);
-        if (menuItem(kIconFrame, tr("Frame"), "F")) frameSelected();
+        if (menuItem(kIconFrame, tr("Frame"), keysOf("Frame selection").c_str())) frameSelected();
         ImGui::EndPopup();
     }
     const u32 id = e.id; // e may move when the list changes below
@@ -2379,6 +2455,10 @@ bool App::actionButton(const char* glyph, const char* label, bool primary) {
     ImGui::PopStyleVar(2);
     return pressed;
 }
+
+const char* App::glyph(const char* icon) const { return iconFont ? icon : nullptr; }
+
+std::string App::keysOf(const char* command) { return m_shell.commands.shortcutOf(command); }
 
 bool App::menuItem(const char* glyph, const char* name, const char* shortcut, bool selected, bool enabled) {
     const std::string text = (iconFont ? std::string(glyph) + "  " : std::string()) + name;
@@ -2614,7 +2694,7 @@ void App::drawHierarchy() {
                     drawAddMenu();
                     ImGui::EndMenu();
                 }
-                if (menuItem(kIconFrame, tr("Frame selection"), "F", false, m_selected != 0)) frameSelected();
+                if (menuItem(kIconFrame, tr("Frame selection"), keysOf("Frame selection").c_str(), false, m_selected != 0)) frameSelected();
                 ImGui::EndPopup();
             }
             if (ImGui::BeginDragDropTarget()) {
@@ -3141,10 +3221,10 @@ void App::drawViewportMenu() {
     }
     const bool any = m_selected != 0;
     ImGui::Separator();
-    if (menuItem(kIconFrame, tr("Frame selection"), "F", false, any)) frameSelected();
-    if (menuItem(kIconCopy, tr("Duplicate"), "Ctrl+D", false, any)) duplicateSelected();
-    if (menuItem(kIconDelete, tr("Delete"), "Del", false, any)) deleteSelected();
-    if (menuItem(kIconHide, tr("Hide"), "H", false, any)) setHidden(m_selection, true);
+    if (menuItem(kIconFrame, tr("Frame selection"), keysOf("Frame selection").c_str(), false, any)) frameSelected();
+    if (menuItem(kIconCopy, tr("Duplicate"), keysOf("Duplicate").c_str(), false, any)) duplicateSelected();
+    if (menuItem(kIconDelete, tr("Delete"), keysOf("Delete").c_str(), false, any)) deleteSelected();
+    if (menuItem(kIconHide, tr("Hide"), keysOf("Hide").c_str(), false, any)) setHidden(m_selection, true);
     if (ImGui::MenuItem(tr("Drop to floor"), "End", false, any)) dropToFloor();
     ImGui::Separator();
     if (beginIconMenu(kIconView, tr("View Mode"))) {
@@ -3794,6 +3874,9 @@ Vec3 pathToLocal(const Transform& w, Vec3 p) {
 } // namespace
 
 void App::drawPathHandles() {
+    const bool remove = m_pathDelete; // the "Delete path point" command, on the point that was under the cursor
+    m_pathDelete = false;
+    m_pathHot = -1;
     Entity* e = m_scene.find(m_selected);
     if (!e || !e->is(kKindPath) || m_uiW < 2.0f || m_hidden.count(e->id) || brushActive() || m_selection.size() > 1) {
         m_pathDrag = -1;
@@ -3818,6 +3901,7 @@ void App::drawPathHandles() {
         dl->AddCircle({x, y}, over ? 7.0f : 5.5f, IM_COL32(20, 20, 24, 255), 0, 1.5f);
     }
     if (hot >= 0) m_handleUsing = true;
+    m_pathHot = m_pathDrag < 0 && points.size() > 2 ? hot : -1;
     // The plane a point moves on: the ground plane through the point (2D view: the x/y plane through it)
     const auto onPlane = [&](Vec3 through, Vec3& out) {
         Vec3 eye, dir;
@@ -3836,7 +3920,7 @@ void App::drawPathHandles() {
     if (m_pathDrag < 0 && hot >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyShift) {
         m_pathDrag = hot;
         m_pathDragId = e->id;
-    } else if (m_pathDrag < 0 && hot >= 0 && ImGui::IsKeyPressed(ImGuiKey_Delete) && points.size() > 2) {
+    } else if (m_pathDrag < 0 && hot >= 0 && remove && points.size() > 2) {
         points.erase(points.begin() + hot);
         changed = true;
     } else if (m_pathDrag < 0 && hot < 0 && inside && io.KeyShift && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) { // append at the ground under the cursor

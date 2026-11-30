@@ -1,6 +1,7 @@
 // MkRender executable: SDL3 window, mkrender drawing into it (DX12 or Vulkan, the backend MkRender was built with),
 // Dear ImGui panels drawn by mkrhi's ImGui backend. The actual screen is App (scene editor).
 //   MkRender [--project <MealKit project folder>] [--file <.scene|.gltf|.glb>] [file] [--select <id>[,<id>...]]
+//            [--command <name>] [--palette <text>]
 //            [--lighting pbr|toon|unlit] [--debug-layer] [--frames N --capture <png>] [--bake-probes] [--grading-capture] [--editor-play] [--window <name>] [--lang ko|en] [--render-golden <shots.txt> <folder>] [--version]
 //   MkRender --check-terrain <file.png|file.scatter>   decodes and encodes with mkterrain: "TERRAIN same" when the bytes come back
 //   MkRender --check-scene <file.scene>   reads and writes the scene in memory: "SCENE same" when the text comes back
@@ -250,6 +251,8 @@ int main(int argc, char** argv) {
     g_app = &app;
     app.iconFont = fonts.icons;
     app.init(window, renderer);
+    app.buildCommands(common.frames == 0 && goldenShots.empty() ? prefDir : std::string());
+    app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
     app.log(std::string("MkRender ") + MKRENDER_VERSION + ", " + mkrhi::backendName() + ", " + renderer.adapterName());
     // Hosts pass `--file` relative to the project's assets folder (MealKit-Contract "Opening a tool"), and start us in our own folder
     if (fileIsAsset && !project.empty()) {

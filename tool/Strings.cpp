@@ -334,6 +334,22 @@ constexpr mkkit::Translation kKorean[] = {
     {"Daylight", "한낮"},
     {"Sunset", "노을"},
     {"Night", "밤"},
+    {"Delete path point", "경로 점 삭제"},
+    {"Paint brush", "브러시 켜기·끄기"},
+    {"Viewport (fixed)", "뷰포트 (고정)"},
+    {"Fly the camera", "카메라 날기"},
+    {"Right drag + WASD/QE", "오른쪽 끌기 + WASD/QE"},
+    {"Pan the camera", "카메라 이동"},
+    {"Middle drag", "가운데 버튼 끌기"},
+    {"Orbit the camera", "카메라 돌리기"},
+    {"Alt + left drag", "Alt + 왼쪽 끌기"},
+    {"Go to camera bookmark", "카메라 북마크로 이동"},
+    {"Save camera bookmark", "카메라 북마크 저장"},
+    {"Snap while dragging a gizmo", "기즈모를 끌 때 스냅"},
+    {"Add a path point", "경로 점 추가"},
+    {"Shift + click", "Shift + 클릭"},
+    {"Object", "물체"},
+    {"Scene", "장면"},
 };
 
 } // namespace

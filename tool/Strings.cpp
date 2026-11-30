@@ -350,6 +350,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"Shift + click", "Shift + 클릭"},
     {"Object", "물체"},
     {"Scene", "장면"},
+    {"Search (%s)", "검색 (%s)"},
+    {"Baking reflection probes", "반사 프로브 굽는 중"},
 };
 
 } // namespace

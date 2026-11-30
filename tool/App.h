@@ -8,6 +8,8 @@
 
 #include <mkcontract/Live.h>
 #include <mkkit/Shell.h>
+#include <mkkit/Status.h>
+#include <mkkit/UndoStack.h>
 
 #include <cmath>
 #include <deque>
@@ -86,7 +88,6 @@ private:
     bool beginIconMenu(const char* glyph, const char* name, bool enabled = true); // submenu "glyph  Name"
     // An empty state in the middle of the space left in the current window (TOOL_DESIGN section 4): one sentence in Body Large,
     // then the row of buttons drawn by buttons()
-    void emptyState(const char* sentence, const std::function<void()>& buttons);
     enum class Pending { None, Quit, OpenPath, NewScene };
     enum class Gizmo { Translate, Rotate, Scale };
 
@@ -287,7 +288,7 @@ private:
     f64 m_fileCheck = 0.0;
     bool m_externalChange = false;
     std::vector<std::string> m_warnings;
-    std::deque<std::string> m_undo, m_redo;
+    mkkit::History<std::string> m_history; // scene text snapshots; "\x01<index>": a brush stroke
     std::string m_lastSnapshot;
 
     // Selection and inspector
@@ -421,8 +422,12 @@ private:
 
     // Status
     std::deque<std::string> m_log;
-    std::string m_status;
-    f64 m_statusTime = 0.0, m_time = 0.0;
+    mkkit::Notices m_notices; // the last log line, and failures until closed (bottom right of the view)
+    f64 m_time = 0.0;
+    f64 m_bakeStart = 0.0;     // when the running probe bake began
+    int m_focusSearch = 0;     // the "Search" command: 1 the hierarchy's field, 2 the assets'
+    bool m_assetsFocused = false;
+    int m_assetsShown = 0, m_assetsTotal = 0; // of the open assets tab, from the last frame
     f32 m_fps = 0.0f;
     bool m_layoutDone = false;
     bool m_hideUiThisFrame = false;

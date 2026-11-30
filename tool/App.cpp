@@ -242,8 +242,8 @@ void App::log(const std::string& line) {
     SDL_Log("%s", line.c_str());
     m_log.push_back(line);
     while (m_log.size() > 300) m_log.pop_front();
-    m_status = line;
-    m_statusTime = m_time;
+    m_notices.clearSucceeded();
+    m_notices.add(line, line.rfind("Cannot", 0) == 0);
 }
 
 std::string App::title() const {
@@ -351,7 +351,7 @@ bool App::openFile(const std::string& path) {
         e.color = 0xFFFFFFFF;
         e.position = {};
         m_lastSnapshot = writeScene(m_scene);
-        m_undo.clear();
+        m_history.clear();
         frameSelected();
         return true;
     }
@@ -374,8 +374,7 @@ bool App::loadScenePath(const std::string& path) {
     m_brushStroke = false;
     m_savedText = writeScene(m_scene);
     m_lastSnapshot = m_savedText;
-    m_undo.clear();
-    m_redo.clear();
+    m_history.clear();
     m_fileTime = fileTime(path);
     m_externalChange = false;
     m_warnings = warnings;
@@ -408,8 +407,7 @@ void App::newScene() {
     m_brushStroke = false;
     m_savedText = writeScene(m_scene);
     m_lastSnapshot = m_savedText;
-    m_undo.clear();
-    m_redo.clear();
+    m_history.clear();
     m_warnings.clear();
     m_selected = 0;
     m_hidden.clear();
@@ -542,26 +540,20 @@ void App::requestQuit() { guarded(Pending::Quit); }
 void App::snapshot() {
     const std::string text = writeScene(m_scene);
     if (text == m_lastSnapshot) return;
-    m_undo.push_back(m_lastSnapshot);
-    while (m_undo.size() > 200) m_undo.pop_front();
-    m_redo.clear();
+    m_history.push(m_lastSnapshot);
     m_lastSnapshot = text;
 }
 
 void App::undo(bool redo) {
-    auto& from = redo ? m_redo : m_undo;
-    auto& to = redo ? m_undo : m_redo;
-    if (from.empty()) return;
-    if (!from.back().empty() && from.back()[0] == '\x01') { // a brush stroke: swap the painted file's data
-        const size_t index = std::strtoul(from.back().c_str() + 1, nullptr, 10);
-        to.push_back(from.back());
-        from.pop_back();
+    const std::string* next = m_history.peek(!redo);
+    if (!next) return;
+    if (!next->empty() && (*next)[0] == '\x01') { // a brush stroke: swap the painted file's data
+        const size_t index = std::strtoul(next->c_str() + 1, nullptr, 10);
+        m_history.flip(!redo);
         if (index < m_brushEdits.size()) swapBrushEdit(m_brushEdits[index]);
         return;
     }
-    to.push_back(m_lastSnapshot);
-    m_lastSnapshot = from.back();
-    from.pop_back();
+    m_history.step(!redo, m_lastSnapshot);
     std::string error;
     Scene scene;
     if (readScene(m_lastSnapshot, scene, error, nullptr)) m_scene = std::move(scene);
@@ -879,7 +871,7 @@ void App::autosave() {
     std::error_code ec;
     std::filesystem::create_directories(pathOf(path).parent_path(), ec);
     std::string error;
-    if (saveScene(path, m_scene, error)) m_status = trf("Autosaved to %s", path.c_str()), m_statusTime = m_time;
+    if (saveScene(path, m_scene, error)) m_notices.add(trf("Autosaved to %s", path.c_str()));
     else log("Autosave failed: " + error);
 }
 
@@ -1243,9 +1235,7 @@ bool App::brushInput(bool free) {
     if (m_brushStroke && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { // stroke done: one undo step
         m_brushStroke = false;
         m_brushEdits.push_back(std::move(m_strokeBefore));
-        m_undo.push_back("\x01" + std::to_string(m_brushEdits.size() - 1));
-        while (m_undo.size() > 200) m_undo.pop_front();
-        m_redo.clear();
+        m_history.push("\x01" + std::to_string(m_brushEdits.size() - 1));
     }
     if (!m_brushStroke && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && m_brushHit && !io.KeyAlt) {
         m_brushStroke = true;
@@ -1344,8 +1334,7 @@ void App::drawBrushInspector(Entity& e) {
             m_strokeBefore.items = m_assets.scatter(path).items;
             m_assets.scatterEdit(path).items.clear();
             m_brushEdits.push_back(std::move(m_strokeBefore));
-            m_undo.push_back("\x01" + std::to_string(m_brushEdits.size() - 1));
-            m_redo.clear();
+            m_history.push("\x01" + std::to_string(m_brushEdits.size() - 1));
         }
     }
     ImGui::BeginDisabled(!m_brushOn);
@@ -1497,6 +1486,7 @@ void App::bakeProbes(u32 onlyId) {
         if (e.is(kKindProbe) && (!onlyId || e.id == onlyId)) m_probeQueue.push_back(e.id);
     if (m_probeQueue.empty()) log("No reflection probes to bake");
     else log("Baking " + std::to_string(m_probeQueue.size()) + " reflection probe(s)");
+    m_bakeStart = m_time;
 }
 
 void App::fillScene(DrawList& list, bool highlight) {
@@ -1971,14 +1961,13 @@ void App::frame(f64 dt) {
     drawViewportMenu();
     drawEmptyView();
     drawSaveDialog();
-    if (!m_status.empty() && m_time - m_statusTime < 4.0) {
-        ImGui::SetNextWindowPos({m_uiX + 10.0f, m_uiY + m_uiH - 10.0f}, 0, {0.0f, 1.0f});
-        ImGui::SetNextWindowBgAlpha(0.6f);
-        ImGui::Begin("##status", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking |
-                                              ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
-        ImGui::TextUnformatted(m_status.c_str());
-        ImGui::End();
-    }
+    std::function<void()> baking;
+    if (bakingProbes())
+        baking = [this] {
+            mkkit::jobLine(tr("Baking reflection probes"), m_time - m_bakeStart);
+            ImGui::TextDisabled(tr("%u left"), static_cast<u32>(m_probeQueue.size()));
+        };
+    m_notices.drawToast({m_uiX + m_uiW - 10.0f, m_uiY + m_uiH - 10.0f}, iconFont, baking);
     if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) snapshot();
 }
 
@@ -2028,9 +2017,9 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("File")},
         {.name = trn("Save screenshot (3D only)"), .run = [this] { saveScreenshotToPrefs(); }, .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
-        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return !m_undo.empty(); }, .run = [this] { undo(false); },
+        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_history.canStep(true); }, .run = [this] { undo(false); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
-        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return !m_redo.empty(); }, .run = [this] { undo(true); },
+        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return m_history.canStep(false); }, .run = [this] { undo(true); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelected(); }, .section = trn("Edit")},
         {.name = trn("Delete path point"), .chord = kDelete, .enabled = [this] { return m_pathHot >= 0; }, .run = [this] { m_pathDelete = true; },
@@ -2060,6 +2049,12 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Save selection as prefab..."), .enabled = [this] { return m_selected != 0 && !m_assets.assetsDir().empty(); },
          .run = [this] { m_prefabPopup = true; }, .section = trn("Edit")},
         {.name = trn("Paint brush"), .chord = ImGuiKey_B, .run = [this] { toggleBrush(); }, .section = trn("Edit")},
+        {.name = trn("Search"), .chord = kFind,
+         .run = [this] {
+             m_focusSearch = m_assetsFocused ? 2 : 1;
+             ImGui::SetWindowFocus(m_focusSearch == 2 ? "###Assets" : "###Hierarchy");
+         },
+         .section = trn("Edit"), .flags = mkkit::kWhileTyping},
         {.name = trn("Frame selection"), .chord = ImGuiKey_F, .enabled = selected, .run = [this] { frameSelected(); }, .section = trn("View")},
         gizmo(trn("Move"), ImGuiKey_W, Gizmo::Translate),
         gizmo(trn("Rotate"), ImGuiKey_E, Gizmo::Rotate),
@@ -2438,22 +2433,7 @@ bool App::iconButton(const char* glyph, const char* name, const char* detail) {
 }
 
 bool App::actionButton(const char* glyph, const char* label, bool primary) {
-    // Pills like the Manager's actionButton (Spectrum 2) in Body Strong; only the empty state's main action is accent-filled
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {ImGui::GetStyle().FramePadding.x * 2.0f, ImGui::GetStyle().FramePadding.y});
-    if (primary) {
-        ImGui::PushStyleColor(ImGuiCol_Button, mkkit::accent());
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mkkit::accentHover());
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, mkkit::accentDown());
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
-    }
-    ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
-    const std::string text = (iconFont ? std::string(glyph) + "  " : std::string()) + label + "##" + label;
-    const bool pressed = ImGui::Button(text.c_str());
-    ImGui::PopFont();
-    if (primary) ImGui::PopStyleColor(4);
-    ImGui::PopStyleVar(2);
-    return pressed;
+    return mkkit::actionButton(glyph, label, {.primary = primary, .iconFont = iconFont});
 }
 
 const char* App::glyph(const char* icon) const { return iconFont ? icon : nullptr; }
@@ -2467,31 +2447,6 @@ bool App::menuItem(const char* glyph, const char* name, const char* shortcut, bo
 
 bool App::beginIconMenu(const char* glyph, const char* name, bool enabled) {
     return ImGui::BeginMenu((iconFont ? std::string(glyph) + "  " + name : std::string(name)).c_str(), enabled);
-}
-
-void App::emptyState(const char* sentence, const std::function<void()>& buttons) {
-    // ImGui has no layout pass: the button row's width from the last frame centres it (per window, the first frame is off by a bit)
-    static std::map<ImGuiID, f32> rowWidths;
-    const ImGuiID key = ImGui::GetID("##emptystate");
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const ImVec2 start = ImGui::GetCursorPos();
-    ImGui::PushFont(nullptr, 18.0f); // Body Large (TOOL_DESIGN 3.1), before the DPI scale
-    const f32 wrap = std::min(avail.x, ImGui::GetFontSize() * 24.0f);
-    const ImVec2 textSize = ImGui::CalcTextSize(sentence, nullptr, false, wrap);
-    const auto known = rowWidths.find(key);
-    const f32 rowWidth = known != rowWidths.end() ? known->second : 0.0f;
-    const f32 height = textSize.y + ImGui::GetStyle().ItemSpacing.y * 3.0f + ImGui::GetFrameHeight();
-    ImGui::SetCursorPos({start.x + std::max(0.0f, (avail.x - textSize.x) * 0.5f), start.y + std::max(0.0f, (avail.y - height) * 0.5f)});
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
-    ImGui::TextUnformatted(sentence);
-    ImGui::PopTextWrapPos();
-    ImGui::PopFont();
-    ImGui::Dummy({0.0f, ImGui::GetStyle().ItemSpacing.y * 2.0f});
-    ImGui::SetCursorPosX(start.x + std::max(0.0f, (avail.x - rowWidth) * 0.5f));
-    ImGui::BeginGroup();
-    buttons();
-    ImGui::EndGroup();
-    rowWidths[key] = ImGui::GetItemRectSize().x;
 }
 
 namespace {
@@ -2637,14 +2592,22 @@ void App::drawHierarchy() {
             ImGui::EndPopup();
         }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputTextWithHint("##filter", tr("Search"), m_filter, sizeof(m_filter));
+        const auto matches = [](const Entity& e, const std::string& filter) {
+            return lower(e.name).find(filter) != std::string::npos || lower(e.kind).find(filter) != std::string::npos;
+        };
+        const std::string typed = lower(m_filter);
+        const int shown = static_cast<int>(std::count_if(m_scene.entities.begin(), m_scene.entities.end(),
+                                                         [&](const Entity& e) { return matches(e, typed); }));
+        mkkit::searchField("##filter", trf("Search (%s)", keysOf("Search").c_str()).c_str(), m_filter, sizeof(m_filter),
+                           {.shown = shown, .total = static_cast<int>(m_scene.entities.size()), .focus = m_focusSearch == 1});
+        if (m_focusSearch == 1) m_focusSearch = 0;
         ImGui::Separator();
         if (ImGui::BeginChild("tree")) {
             const std::string filter = lower(m_filter);
             if (!filter.empty()) {
+                if (shown == 0 && !m_scene.entities.empty()) mkkit::noMatches();
                 for (const Entity& e : m_scene.entities) {
-                    if (lower(e.name).find(filter) == std::string::npos && lower(e.kind).find(filter) == std::string::npos) continue;
+                    if (!matches(e, filter)) continue;
                     ImGui::PushID(static_cast<int>(e.id));
                     if (ImGui::Selectable(e.name.c_str(), isSelected(e.id))) clickSelect(e.id, ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl);
                     ImGui::PopID();
@@ -2675,7 +2638,7 @@ void App::drawHierarchy() {
             }
             if (m_scene.entities.empty()) {
                 const ImVec2 at = ImGui::GetCursorPos();
-                emptyState(tr("No objects in this scene yet."), [&] {
+                mkkit::emptyState(tr("No objects in this scene yet."), [&] {
                     if (actionButton(kIconAdd, tr("Add object"))) ImGui::OpenPopup("addEmpty");
                     if (ImGui::BeginPopup("addEmpty")) {
                         drawAddMenu();
@@ -3256,7 +3219,7 @@ void App::drawEmptyView() {
                                              ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
-    emptyState(sentence, [&] {
+    mkkit::emptyState(sentence, [&] {
         if (firstScreen) {
             if (actionButton(kIconOpenFile, tr("Open Scene"), true)) openSceneDialog();
             ImGui::SameLine();
@@ -4294,9 +4257,11 @@ void App::drawAssets() {
         if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
+    m_assetsFocused = false;
     if (ImGui::Begin(panelTitle(kIconFolder, "Assets").c_str())) {
+        m_assetsFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         if (m_assets.assetsDir().empty()) {
-            emptyState(tr("Open a project to see its assets."), [&] {
+            mkkit::emptyState(tr("Open a project to see its assets."), [&] {
                 if (actionButton(kIconOpenProject, tr("Open project"), true)) openProjectDialog();
             });
         } else {
@@ -4316,8 +4281,9 @@ void App::drawAssets() {
             ImGui::SameLine();
             if (checkbox(tr("Pictures"), &m_showThumbs)) savePrefs();
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(-1.0f);
-            ImGui::InputTextWithHint("##assetfilter", tr("Search assets"), m_assetFilter, sizeof(m_assetFilter));
+            mkkit::searchField("##assetfilter", tr("Search assets"), m_assetFilter, sizeof(m_assetFilter),
+                               {.shown = m_assetsShown, .total = m_assetsTotal, .focus = m_focusSearch == 2});
+            if (m_focusSearch == 2) m_focusSearch = 0;
             const std::string filter = lower(m_assetFilter);
             if (ImGui::BeginTabBar("assetTabs")) {
                 const auto list = [&](const char* tab, const char* ext, const char* hint) {
@@ -4334,6 +4300,11 @@ void App::drawAssets() {
                     const bool grid = m_showThumbs &&(std::string(ext) == ".glb" || std::string(ext) == ".png");
                     const f32 cell = ImGui::GetFontSize() * 5.0f, textHeight = ImGui::GetTextLineHeight();
                     if (ImGui::BeginChild("files")) {
+                        m_assetsTotal = static_cast<int>(files.size());
+                        m_assetsShown = static_cast<int>(std::count_if(files.begin(), files.end(), [&](const std::string& f) {
+                            return filter.empty() || lower(f).find(filter) != std::string::npos;
+                        }));
+                        if (m_assetsShown == 0 && !files.empty()) mkkit::noMatches();
                         for (const std::string& f : files) {
                             if (!filter.empty() && lower(f).find(filter) == std::string::npos) continue;
                             ImGui::PushID(f.c_str());

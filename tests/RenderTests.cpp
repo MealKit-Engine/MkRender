@@ -168,7 +168,7 @@ void testCulling() {
     CullScratch scratch;
     cullInstances(renderer, buckets, 2, f, [](size_t) { return BoundingSphere{{0, 0, 0}, 0.5f}; }, scratch);
     check(scratch.visible[0].size() == 2 && scratch.visible[1].empty(), "cullInstances keeps the instances inside");
-    static_assert(sizeof(InstanceData) == 48 && sizeof(Particle) == 32 && sizeof(Sprite) == 80 && sizeof(UiQuad) == 112);
+    static_assert(sizeof(InstanceData) == 48 && sizeof(Particle) == 32 && sizeof(Sprite) == 96 && sizeof(UiQuad) == 112);
 }
 
 // The pixel inspector's decoder for the HDR targets' R11G11B10F texels (bits worked out by hand)

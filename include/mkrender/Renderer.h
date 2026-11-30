@@ -87,9 +87,12 @@ static_assert(sizeof(Particle) == 32, "Particle must match the HLSL layout");
 inline constexpr u32 kParticleAdditive = 1u;
 inline constexpr u32 kMaxParticlesPerFrame = 16384; // beyond this, from the front (upload ring 512 KB)
 
-// One sprite (64 bytes like HLSL Sprite, shaders/Sprite.hlsl): a textured quad in the world on the plane of its rotation
+// One sprite (96 bytes like HLSL Sprite, shaders/Sprite.hlsl): a textured quad in the world on the plane of its rotation
 // (identity = facing -z, the 2D camera's view). Drawn after opaque 3D and before particles, depth tested without writes,
 // back to front (DrawList::submit sorts by layer, then distance). The texture holds premultiplied alpha (render/Sprites.h).
+// The effects at the end are all off at 0 and follow Scratch's graphic effects. They work on the sprite's own 0..1 square
+// (the whole uv rect, as the image shows after flips): mosaic first, then whirl, then fisheye; the colour effects change
+// the texel's straight (not premultiplied) sRGB colour before the tint.
 struct Sprite {
     Vec3 position;           // where the pivot lands
     u32 texture = 0;         // bindless index from SpriteTextures (render/Sprites.h)
@@ -100,9 +103,13 @@ struct Sprite {
     u32 color = 0xFFFFFFFF;  // tint, sRGB RGBA8 (rgba()), straight alpha
     u32 flags = 0;           // kSprite*
     i32 layer = 0;           // draw order before distance: higher layers draw over lower ones
-    f32 pad = 0.0f;
+    f32 brightness = 0.0f;   // added to the colour, -1 (black) .. 1 (white)
+    f32 hueShift = 0.0f;     // hue turned by this many turns; when not 0, near-black and grey get a little colour so it shows
+    f32 fisheye = 0.0f;      // lens: inside the inscribed circle, radius r shows the image at r^(1 + fisheye) (> 0 bulges; -1: its rim)
+    f32 whirl = 0.0f;        // radians the centre is twisted, fading to none at the inscribed circle
+    f32 mosaic = 0.0f;       // the image repeated this many times across and down (1 or less: once)
 };
-static_assert(sizeof(Sprite) == 80, "Sprite must match the HLSL layout");
+static_assert(sizeof(Sprite) == 96, "Sprite must match the HLSL layout");
 inline constexpr u32 kSpriteFlipX = 1u;
 inline constexpr u32 kSpriteFlipY = 2u;
 inline constexpr u32 kSpritePoint = 4u; // nearest texel (pixel art) instead of linear filtering

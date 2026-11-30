@@ -1,10 +1,11 @@
 // Sprites (render::Sprite, DrawList::addSprite): textured quads in the world, after opaque 3D and before particles, depth
 // tested without writes, already sorted back to front. One instance = one quad (6 vertices via SV_VertexID, no vertex
 // buffer). Textures hold premultiplied alpha in sRGB (render/Sprites.h), so the output is premultiplied too.
+// The effects (render::Sprite brightness ... mosaic) are Scratch's graphic effects, in its order; all 0 skips them.
 
 #include "Bindless.hlsli"
 
-struct Sprite // 80 bytes (render::Sprite)
+struct Sprite // 96 bytes (render::Sprite)
 {
     float3 position;
     uint texture;
@@ -15,7 +16,8 @@ struct Sprite // 80 bytes (render::Sprite)
     uint color;
     uint flags; // 1 flip x, 2 flip y, 4 point sampling
     int layer;
-    float pad;
+    float brightness;
+    float4 effects; // hue shift (turns), fisheye, whirl (radians), mosaic
 };
 
 struct PushConstants // same layout as Renderer.cpp ForwardPush
@@ -31,7 +33,7 @@ struct PushConstants // same layout as Renderer.cpp ForwardPush
 Sprite loadSprite(uint index)
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
-    uint o = pc.spriteOffset + index * 80;
+    uint o = pc.spriteOffset + index * 96;
     Sprite s;
     s.position = loadFloat3(b, o);
     s.texture = b.Load(o + 12);
@@ -42,7 +44,8 @@ Sprite loadSprite(uint index)
     s.color = b.Load(o + 64);
     s.flags = b.Load(o + 68);
     s.layer = asint(b.Load(o + 72));
-    s.pad = 0;
+    s.brightness = asfloat(b.Load(o + 76));
+    s.effects = loadFloat4(b, o + 80);
     return s;
 }
 
@@ -58,6 +61,10 @@ struct VSOutput
     float2 uv : TEXCOORD0;
     nointerpolation float4 color : COLOR; // linear rgb, alpha
     nointerpolation uint2 texFlags : TEXFLAGS; // x = texture, y = flags
+    float2 local : TEXCOORD1;                  // 0..1 across the image as shown (after flips), v down
+    nointerpolation float4 uvRect : TEXCOORD2; // u0 v0 u1 v1
+    nointerpolation float4 effects : TEXCOORD3;
+    nointerpolation float brightness : TEXCOORD4;
 };
 
 VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
@@ -79,21 +86,107 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     float3 srgb = float3(s.color & 0xFF, (s.color >> 8) & 0xFF, (s.color >> 16) & 0xFF) / 255.0;
     o.color = float4(srgb * srgb, (s.color >> 24) / 255.0); // sRGB -> linear approximation (same as Forward.hlsl)
     o.texFlags = uint2(s.texture, s.flags);
+    o.local = t;
+    o.uvRect = s.uv;
+    o.effects = s.effects;
+    o.brightness = s.brightness;
     return o;
+}
+
+// Mosaic, whirl, fisheye: where in the image's 0..1 square the texel shown at p comes from
+float2 distort(float2 p, float fisheye, float whirl, float mosaic)
+{
+    if (mosaic > 1.0) p = frac(p * mosaic);
+    if (whirl != 0.0)
+    {
+        float2 d = p - 0.5;
+        float f = max(1.0 - length(d) / 0.5, 0.0);
+        float s, c;
+        sincos(whirl * f * f, s, c);
+        p = float2(c * d.x + s * d.y, c * d.y - s * d.x) + 0.5;
+    }
+    if (fisheye != 0.0)
+    {
+        float2 d = (p - 0.5) / 0.5;
+        float len = max(length(d), 1e-6);
+        float r = pow(min(len, 1.0), max(1.0 + fisheye, 0.0)) * max(1.0, len);
+        p = 0.5 + r * (d / len) * 0.5;
+    }
+    return p;
+}
+
+float3 linearToSrgb(float3 c)
+{
+    return lerp(c * 12.92, 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055, step(0.0031308, c));
+}
+
+float3 srgbToLinear(float3 c)
+{
+    return lerp(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), 2.4), step(0.04045, c));
+}
+
+float3 rgbToHsv(float3 c)
+{
+    float top = max(c.r, max(c.g, c.b)), range = top - min(c.r, min(c.g, c.b));
+    float h = 0.0;
+    if (range > 0.0)
+    {
+        if (top == c.r) h = (c.g - c.b) / range;
+        else if (top == c.g) h = (c.b - c.r) / range + 2.0;
+        else h = (c.r - c.g) / range + 4.0;
+    }
+    return float3(frac(h / 6.0), top > 0.0 ? range / top : 0.0, top);
+}
+
+float3 hsvToRgb(float3 hsv)
+{
+    float3 k = abs(frac(hsv.x + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    return hsv.z * lerp(float3(1.0, 1.0, 1.0), saturate(k - 1.0), hsv.y);
+}
+
+// Hue shift and brightness on straight sRGB colour, as Scratch does (the texel is premultiplied linear)
+float3 recolor(float4 texel, float hueShift, float brightness)
+{
+    float3 c = saturate(linearToSrgb(texel.rgb / texel.a));
+    if (hueShift != 0.0)
+    {
+        float3 hsv = rgbToHsv(c);
+        const float minValue = 0.055, minSaturation = 0.09;
+        if (hsv.z < minValue) hsv = float3(0.0, 1.0, minValue);
+        else if (hsv.y < minSaturation) hsv = float3(0.0, minSaturation, hsv.z);
+        hsv.x = frac(hsv.x + hueShift);
+        c = hsvToRgb(hsv);
+    }
+    c = saturate(c + brightness);
+    return srgbToLinear(c) * texel.a;
 }
 
 float4 PSMain(VSOutput input) : SV_Target
 {
+    float hueShift = input.effects.x, fisheye = input.effects.y, whirl = input.effects.z, mosaic = input.effects.w;
+    bool moved = fisheye != 0.0 || whirl != 0.0 || mosaic > 1.0;
+    float2 uv = input.uv;
+    if (moved) uv = lerp(input.uvRect.xy, input.uvRect.zw, distort(input.local, fisheye, whirl, mosaic));
     float4 texel;
     if (input.texFlags.y & 4)
     {
         uint2 size = mkTextureSize2D(input.texFlags.x);
-        int2 p = clamp(int2(floor(input.uv * float2(size))), int2(0, 0), int2(size) - 1);
+        int2 p = clamp(int2(floor(uv * float2(size))), int2(0, 0), int2(size) - 1);
         texel = mkLoad2D(input.texFlags.x, p, 0);
     }
+    else if (mosaic > 1.0)
+    {
+        // the mip of the repeated image, taken before frac: its jumps between tiles would pick the smallest one
+        float2 size = float2(mkTextureSize2D(input.texFlags.x));
+        float2 tiled = input.local * mosaic * (input.uvRect.zw - input.uvRect.xy) * size;
+        float2 dx = ddx(tiled), dy = ddy(tiled);
+        float lod = max(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-8)), 0.0);
+        texel = mkSampleLevel2D(input.texFlags.x, g_linearClamp, uv, lod);
+    }
     else
-        texel = mkSample2D(input.texFlags.x, g_linearClamp, input.uv);
+        texel = mkSample2D(input.texFlags.x, g_linearClamp, uv);
     float a = texel.a * input.color.a;
     if (a <= 0.002) discard;
+    if (hueShift != 0.0 || input.brightness != 0.0) texel.rgb = recolor(texel, hueShift, input.brightness);
     return float4(texel.rgb * input.color.rgb * input.color.a, a);
 }

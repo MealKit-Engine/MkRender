@@ -258,6 +258,38 @@ void fillSprites(DrawList& list, const SceneIds& ids) {
     list.addSprite(cell);
 }
 
+void fillSpriteEffects(DrawList& list, const SceneIds& ids) {
+    // one sprite per effect, point sampled; the last two combine effects, with a flip, a sheet cell and linear filtering
+    list.add(ids.box, {{0, 0, 2}, rgba(60, 70, 90), {}, {9, 4.5f, 0.2f}});
+    const auto sprite = [&](Vec3 at, Sprite s) {
+        s.position = at;
+        s.width = s.height = 1.5f;
+        s.texture = ids.spriteTexture;
+        list.addSprite(s);
+    };
+    Sprite plain;
+    plain.flags = kSpritePoint;
+    Sprite s = plain;
+    sprite({-3.0f, 0.3f, 0}, s);
+    s.brightness = 0.4f;
+    sprite({-1.0f, 0.3f, 0}, s);
+    s.brightness = -0.4f;
+    sprite({1.0f, 0.3f, 0}, s);
+    s = plain, s.hueShift = 0.25f;
+    sprite({3.0f, 0.3f, 0}, s);
+    s = plain, s.fisheye = 1.0f;
+    sprite({-3.0f, -1.3f, 0}, s);
+    s = plain, s.whirl = 3.0f;
+    sprite({-1.0f, -1.3f, 0}, s);
+    s = plain, s.mosaic = 3.0f;
+    sprite({1.0f, -1.3f, 0}, s);
+    s = Sprite{};
+    s.flags = kSpriteFlipX;
+    s.u1 = s.v1 = 0.75f;
+    s.mosaic = 2.0f, s.whirl = -2.0f, s.fisheye = -0.6f, s.hueShift = 0.5f, s.brightness = 0.15f;
+    sprite({3.0f, -1.3f, 0}, s);
+}
+
 std::vector<UiQuad> uiQuads() {
     // a rounded panel with a stroke and a vertical gradient, and a shadow under it (UI pass over everything)
     std::vector<UiQuad> quads(2);
@@ -284,12 +316,14 @@ struct Shot {
     LightingModel lighting;
     bool sprites; // the 2D front view with sprites instead of the 3D scene
     DebugView view = DebugView{}; // an editor view mode (DebugView::None is an X11 macro here) (built with MKRENDER_DEBUG_VIEWS)
+    bool effects = false;         // sprites: the sprite effects instead
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
     {"lit_toon", LightingModel::Toon, false},
     {"lit_unlit", LightingModel::Unlit, false},
     {"sprites", LightingModel::Unlit, true},
+    {"sprite_effects", LightingModel::Unlit, true, DebugView{}, true},
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -308,6 +342,7 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.cameraPos = eye;
         f.cameraForward = {0, 0, 1};
         f.post.bloomIntensity = 0.0f;
+        f.post.toneMapping = !shot.effects; // the effects' colours as they are in the image
     } else {
         const Vec3 eye{3.8f, 3.2f, -5.2f}, target{0, 0.4f, 0};
         f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(50.0f * kPi / 180.0f, aspect, 0.1f, 200.0f);
@@ -320,6 +355,12 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
     f.debugView = shot.view;
     f.time = 0.0f; // wind and anything time based stay still
     return f;
+}
+
+void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
+    if (shot.effects) fillSpriteEffects(list, ids);
+    else if (shot.sprites) fillSprites(list, ids);
+    else fill3d(list, ids);
 }
 
 // ---------------------------------------------------------------- images
@@ -477,8 +518,7 @@ int main(int argc, char** argv) {
         for (int frame = 0; frame < kFrames; ++frame) {
             pumpMessages(window);
             list.clear();
-            if (shot.sprites) fillSprites(list, ids);
-            else fill3d(list, ids);
+            fill(list, ids, shot);
             if (!renderer.beginFrame(frameFor(shot, lights))) continue;
             list.submit(renderer);
             renderer.beginOverlay();
@@ -507,8 +547,7 @@ int main(int argc, char** argv) {
             for (const auto& point : points) {
                 pumpMessages(window);
                 list.clear();
-                if (shot.sprites) fillSprites(list, ids);
-                else fill3d(list, ids);
+                fill(list, ids, shot);
                 if (!renderer.beginFrame(frameFor(shot, lights))) continue;
                 list.submit(renderer);
                 renderer.beginOverlay();

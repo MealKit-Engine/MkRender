@@ -3,6 +3,7 @@
 
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Controls.h>
+#include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
 #include <mkkit/Language.h>
 #include <mkkit/Style.h>
@@ -2370,10 +2371,10 @@ bool App::actionButton(const char* glyph, const char* label, bool primary) {
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, mkkit::accentDown());
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 1, 1));
     }
-    if (strongFont) ImGui::PushFont(static_cast<ImFont*>(strongFont), 0.0f);
+    ImGui::PushFont(mkkit::fonts().semibold, 0.0f); // Body Strong (TOOL_DESIGN 3.1): buttons of empty states
     const std::string text = (iconFont ? std::string(glyph) + "  " : std::string()) + label + "##" + label;
     const bool pressed = ImGui::Button(text.c_str());
-    if (strongFont) ImGui::PopFont();
+    ImGui::PopFont();
     if (primary) ImGui::PopStyleColor(4);
     ImGui::PopStyleVar(2);
     return pressed;

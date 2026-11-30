@@ -7,12 +7,12 @@
 //            unchanged, "SCENE equal" when only float text differs (old %.9g files), else the first differing line (exit 1)
 #include "App.h"
 
+
+#include <mkkit/AppFrame.h>
 #include <mkkit/Caption.h>
-#include <mkkit/Style.h>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#include <imgui.h>
 #include <imgui_impl_sdl3.h>
 
 #include <cstdio>
@@ -33,55 +33,6 @@ void logLine(mkrhi::LogLevel level, const char* message, void*) {
     const std::string line = std::string("[") + names[static_cast<int>(level)] + "] " + message;
     if (g_app) g_app->log(line);
     else SDL_Log("%s", line.c_str());
-}
-
-// Merged into the font added last: Korean (names in scenes) and the icon font. Returns whether the icons loaded
-bool mergeKoreanAndIcons(float size, const char* korean) {
-    ImGuiIO& io = ImGui::GetIO();
-    ImFontConfig merge;
-    merge.MergeMode = true;
-    if (SDL_GetPathInfo(korean, nullptr)) io.Fonts->AddFontFromFileTTF(korean, size, &merge);
-    // Icon font (engine docs/TOOL_DESIGN.md section 2): Fluent UI System Icons beside the executable on every OS
-    // (third_party/fluent-icons, copied there by CMake)
-    {
-        const char* base = SDL_GetBasePath();
-        const std::string icons = std::string(base ? base : "") + "FluentSystemIcons-Regular.ttf";
-        ImFontConfig config;
-        config.MergeMode = true;
-        config.GlyphOffset = ImVec2(0.0f, 2.0f);
-        if (SDL_GetPathInfo(icons.c_str(), nullptr) && io.Fonts->AddFontFromFileTTF(icons.c_str(), size + 1.0f, &config)) return true;
-    }
-    return false;
-}
-
-// Segoe UI + Malgun Gothic + the icon font (engine docs/TOOL_DESIGN.md section 2), all at one size.
-// Returns whether the icon font loaded: without it icon buttons show their names (App::iconButton)
-bool loadFont(float size) {
-    ImGuiIO& io = ImGui::GetIO();
-#if defined(_WIN32)
-    const char* path = "C:\\Windows\\Fonts\\segoeui.ttf";
-#else
-    const char* path = "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"; // Linux: Noto Sans (fonts-noto-core)
-#endif
-    if (!SDL_GetPathInfo(path, nullptr) || !io.Fonts->AddFontFromFileTTF(path, size)) {
-        ImFontConfig config;
-        config.SizePixels = size;
-        io.Fonts->AddFontDefaultVector(&config);
-    }
-#if defined(_WIN32)
-    return mergeKoreanAndIcons(size, "C:\\Windows\\Fonts\\malgun.ttf");
-#else
-    return mergeKoreanAndIcons(size, "/usr/share/fonts/truetype/nanum/NanumGothic.ttf");
-#endif
-}
-
-// Segoe UI Semibold + Malgun Gothic Bold + icons (TOOL_DESIGN 3.1 Body Strong: the buttons of empty states); nullptr without the font
-ImFont* loadStrongFont(float size) {
-    const char* path = "C:\\Windows\\Fonts\\seguisb.ttf";
-    if (!SDL_GetPathInfo(path, nullptr)) return nullptr;
-    ImFont* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(path, size);
-    if (font) mergeKoreanAndIcons(size, "C:\\Windows\\Fonts\\malgunbd.ttf");
-    return font;
 }
 
 // --check-terrain <file.png|file.scatter>: decode + encode with mkterrain, "TERRAIN same" when the bytes come back unchanged
@@ -200,31 +151,27 @@ int checkScene(const std::string& path) {
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string project, file, capture;
+    std::string project, file;
     bool fileIsAsset = false; // the file came from --file (relative to the project's assets), not a plain argument
     std::string focusWindow; // --window Assets: that window in front
-    std::string language;    // --lang en: this run only, the suite setting stays (captures)
     std::string goldenShots, goldenOut; // --render-golden <shots.txt> <folder>: the engine's graphics regression shots, saved as <name>.png
     bool editorPlay = false; // --editor-play: ask the project's running editor to play the scene once it's found
     bool bakeProbes = false, gradingCapture = false; // --bake-probes, --grading-capture: run once after opening (with --frames for scripts)
-    long frames = 0; // --frames N: quit after N frames (--capture saves the last one as PNG, for docs and tests)
-    std::string selectIds; // --select 5 or 5,7,9
     bool debugLayer = false;
     int lighting = -1;
     int viewMode = 0; // --view-mode: render::DebugView (0 lit)
     int pixelX = -1, pixelY = -1; // --pixel x,y: pixel inspector at that window pixel
+    // --frames, --capture, --lang, --select 5 or 5,7,9 (mkkit/AppFrame.h)
+    mkkit::CommonArgs common;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frames = std::strtol(argv[++i], nullptr, 10);
-        else if (std::strcmp(argv[i], "--capture") == 0 && i + 1 < argc) capture = argv[++i];
-        else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
+        if (common.take(i, argc, argv)) continue;
+        if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
         else if (std::strcmp(argv[i], "--file") == 0 && i + 1 < argc) { file = argv[++i]; fileIsAsset = true; }
-        else if (std::strcmp(argv[i], "--select") == 0 && i + 1 < argc) selectIds = argv[++i];
         else if (std::strcmp(argv[i], "--debug-layer") == 0) debugLayer = true;
         else if (std::strcmp(argv[i], "--bake-probes") == 0) bakeProbes = true;
         else if (std::strcmp(argv[i], "--grading-capture") == 0) gradingCapture = true;
         else if (std::strcmp(argv[i], "--editor-play") == 0) editorPlay = true;
         else if (std::strcmp(argv[i], "--window") == 0 && i + 1 < argc) focusWindow = argv[++i];
-        else if (std::strcmp(argv[i], "--lang") == 0 && i + 1 < argc) language = argv[++i];
         else if (std::strcmp(argv[i], "--render-golden") == 0 && i + 2 < argc) goldenShots = argv[++i], goldenOut = argv[++i];
         else if (std::strcmp(argv[i], "--check-scene") == 0 && i + 1 < argc) return checkScene(argv[++i]);
         else if (std::strcmp(argv[i], "--check-terrain") == 0 && i + 1 < argc) return checkTerrain(argv[++i]);
@@ -266,11 +213,7 @@ int main(int argc, char** argv) {
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(window, &pw, &ph);
 
-    std::string prefDir;
-    if (char* pref = SDL_GetPrefPath("MealKit", "MkRender")) {
-        prefDir = pref;
-        SDL_free(pref);
-    }
+    const std::string prefDir = mkkit::prefDir("MkRender");
     mkrender::RendererDesc desc;
 #if defined(_WIN32)
     desc.window = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
@@ -294,25 +237,18 @@ int main(int argc, char** argv) {
     mkkit::applyDarkCaption(window);
     SDL_ShowWindow(window);
 
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
-    static std::string ini;
-    if (!prefDir.empty()) {
-        ini = prefDir + "imgui.ini";
-        io.IniFilename = ini.c_str();
-    }
-    mkkit::applyStyle(scale);
-    const bool iconFont = loadFont(16.0f);
-    ImFont* strongFont = loadStrongFont(16.0f);
+    mkkit::ContextDesc context;
+    context.docking = true;
+    context.keepLayout = common.frames == 0 && goldenShots.empty();
+    context.layoutDir = prefDir;
+    context.scale = scale;
+    const mkkit::Fonts& fonts = mkkit::createContext(context);
     ImGui_ImplSDL3_InitForOther(window);
     mkrhi::imguiInit(renderer.device());
 
     mkrender::tool::App app;
     g_app = &app;
-    app.iconFont = iconFont;
-    app.strongFont = strongFont;
+    app.iconFont = fonts.icons;
     app.init(window, renderer);
     app.log(std::string("MkRender ") + MKRENDER_VERSION + ", " + mkrhi::backendName() + ", " + renderer.adapterName());
     // Hosts pass `--file` relative to the project's assets folder (MealKit-Contract "Opening a tool"), and start us in our own folder
@@ -330,11 +266,11 @@ int main(int argc, char** argv) {
     if (lighting >= 0) app.setLightingModel(static_cast<mkrender::LightingModel>(lighting));
     if (viewMode > 0 && viewMode < static_cast<int>(mkrender::DebugView::Count)) app.setDebugView(static_cast<mkrender::DebugView>(viewMode));
     if (pixelX >= 0 && pixelY >= 0) app.setPixelInspect(pixelX, pixelY);
-    for (const char* c = selectIds.c_str(); *c;) {
+    for (const char* c = common.select.c_str(); *c;) {
         char* end = nullptr;
         const unsigned long id = std::strtoul(c, &end, 10);
         if (end == c) break;
-        if (c == selectIds.c_str()) app.select(static_cast<mkrender::u32>(id));
+        if (c == common.select.c_str()) app.select(static_cast<mkrender::u32>(id));
         else app.addToSelection(static_cast<mkrender::u32>(id));
         c = *end == ',' ? end + 1 : end;
     }
@@ -342,7 +278,7 @@ int main(int argc, char** argv) {
     if (gradingCapture) app.requestGradingCapture();
     app.linkPlayWhenReady = editorPlay;
     app.focusWindow = focusWindow;
-    app.languageOverride = language;
+    app.languageOverride = common.lang;
 
     // --render-golden: "name scene x y z yaw pitch [pbr|toon|unlit]" lines (MealKit engine/tests/golden/shots.txt), scenes relative to the project's assets
     struct Shot {
@@ -378,7 +314,7 @@ int main(int argc, char** argv) {
     mkrender::DrawList list;
     Uint64 last = SDL_GetPerformanceCounter();
     std::string shownTitle;
-    long frame = 0;
+    long frames = common.frames, frame = 0; // the last frame is saved as --capture
     for (bool running = true; running;) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -437,7 +373,7 @@ int main(int argc, char** argv) {
         const bool lastFrame = frames > 0 && ++frame >= frames;
         if (lastFrame) {
             running = false;
-            if (!capture.empty()) app.saveScreenshot(capture, true);
+            if (!common.capture.empty()) app.saveScreenshot(common.capture, true);
         }
 
         const std::string title = app.title();

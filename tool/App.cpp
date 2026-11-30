@@ -1,4 +1,5 @@
 #include "App.h"
+#include "ColorPicker.h"
 #include "Form.h"
 #include "Strings.h"
 
@@ -213,6 +214,11 @@ void decompose(const f32 m[16], Transform& e) {
 }
 
 f32 srgbToLinear(u8 c) { return std::pow(c / 255.0f, 2.2f); }
+
+// Every color field: the picker has OKLab and OKLCH rows (ColorPicker.h)
+bool colorEdit(const char* label, f32* value, ImGuiColorEditFlags flags, bool linear = false) {
+    return mktool::color::edit(label, value, flags, linear, tr("Outside the RGB range: shown with less chroma"));
+}
 
 void colorToFloats(u32 c, f32 out[4]) {
     for (int i = 0; i < 4; ++i) out[i] = static_cast<f32>((c >> (8 * i)) & 0xFFu) / 255.0f;
@@ -2737,7 +2743,7 @@ void App::drawFields(Entity& e) {
         } else if (kf && kf->type == "color") {
             if (!parseColorText(value, color)) color[0] = color[1] = color[2] = color[3] = 255;
             f32 c[4] = {color[0] / 255.0f, color[1] / 255.0f, color[2] / 255.0f, color[3] / 255.0f};
-            if (ImGui::ColorEdit4("##v", c, ImGuiColorEditFlags_AlphaPreviewHalf)) {
+            if (colorEdit("##v", c, ImGuiColorEditFlags_AlphaPreviewHalf)) {
                 for (int k = 0; k < 4; ++k) color[k] = static_cast<u8>(std::lround(std::clamp(c[k], 0.0f, 1.0f) * 255.0f));
                 value = colorText(color);
             }
@@ -2762,7 +2768,7 @@ void App::drawFields(Entity& e) {
             if (checkbox("##v", &on)) value = on ? "true" : "false";
         } else if (parseColorText(value, color)) {
             f32 c[4] = {color[0] / 255.0f, color[1] / 255.0f, color[2] / 255.0f, color[3] / 255.0f};
-            if (ImGui::ColorEdit4("##v", c, ImGuiColorEditFlags_AlphaPreviewHalf)) {
+            if (colorEdit("##v", c, ImGuiColorEditFlags_AlphaPreviewHalf)) {
                 for (int k = 0; k < 4; ++k) color[k] = static_cast<u8>(std::lround(std::clamp(c[k], 0.0f, 1.0f) * 255.0f));
                 value = colorText(color);
             }
@@ -2877,7 +2883,7 @@ void App::drawInspector() {
             f32 c[4];
             colorToFloats(e.color, c);
             row(tr("Color"));
-            if (ImGui::ColorEdit4("##color", c, ImGuiColorEditFlags_AlphaPreviewHalf)) e.color = floatsToColor(c);
+            if (colorEdit("##color", c, ImGuiColorEditFlags_AlphaPreviewHalf)) e.color = floatsToColor(c);
             bool checker = (e.flags & kInstanceChecker) != 0;
             row(tr("Checker"));
             if (checkbox("##checker", &checker)) e.flags = checker ? e.flags | kInstanceChecker : e.flags & ~kInstanceChecker;
@@ -2929,14 +2935,14 @@ void App::drawEnvironment() {
         sun |= form::slider("##el", &elevation, -10.0f, 90.0f, tr("%.1f deg"));
         if (sun) env.sunDirection = {std::cos(elevation * kDeg) * std::sin(azimuth * kDeg), std::sin(elevation * kDeg), std::cos(elevation * kDeg) * std::cos(azimuth * kDeg)};
         row(tr("Sun color"));
-        ImGui::ColorEdit3("##suncolor", &env.sunColor.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+        colorEdit("##suncolor", &env.sunColor.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR, true);
         form::section(tr("Sky and fog (linear)"));
         row(tr("Sky"));
-        ImGui::ColorEdit3("##sky", &env.skyColor.x, ImGuiColorEditFlags_Float);
+        colorEdit("##sky", &env.skyColor.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float, true);
         row(tr("Ground"));
-        ImGui::ColorEdit3("##ground", &env.groundColor.x, ImGuiColorEditFlags_Float);
+        colorEdit("##ground", &env.groundColor.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float, true);
         row(tr("Fog color"));
-        ImGui::ColorEdit3("##fog", &env.fogColor.x, ImGuiColorEditFlags_Float);
+        colorEdit("##fog", &env.fogColor.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float, true);
         row(tr("Fog density"));
         ImGui::DragFloat("##fogd", &env.fogDensity, 0.0002f, 0.0f, 1.0f, "%.4f");
         // A file picker over the project's files of one kind (assets/textures/**.hdr, assets/lut/**.cube) plus free text
@@ -3000,7 +3006,7 @@ void App::drawEnvironment() {
         Vec3 tint{1, 1, 1};
         parseVec3(env.postValue("bloomTint"), tint);
         row(tr("Bloom tint"));
-        if (ImGui::ColorEdit3("##tint", &tint.x, ImGuiColorEditFlags_Float)) env.setPost("bloomTint", floatsText(&tint.x, 3));
+        if (colorEdit("##tint", &tint.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float, true)) env.setPost("bloomTint", floatsText(&tint.x, 3));
         floatRow("vignette", tr("Vignette"), 0.0f, 1.0f);
         floatRow("vignetteSmoothness", tr("Vignette start"), 0.0f, 1.0f);
         floatRow("grain", tr("Film grain"), 0.0f, 1.0f);

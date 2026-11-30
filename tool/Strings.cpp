@@ -21,6 +21,7 @@ struct Pair {
 // When new text is shown on screen, add its Korean here: mkrender_strings_test fails on tr("...") text without a line.
 // Korean follows engine docs/TOOL_DESIGN.md section 4: short, plain words, sentences in 해요체, buttons and menu items a verb noun
 constexpr Pair kKorean[] = {
+    {"Outside the RGB range: shown with less chroma", "RGB 범위 밖: 채도를 낮춰 표시해요"},
     {"Autosaved to %s", "%s에 자동 저장했어요"},
     {"Path", "경로"},
     {"Closed loop", "닫힌 고리"},

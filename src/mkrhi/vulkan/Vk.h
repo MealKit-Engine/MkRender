@@ -2,7 +2,7 @@
 
 // Vulkan backend internals (only rhi/vulkan/ files include this). Vulkan 1.1 + descriptor indexing + demote to helper (core or extensions),
 // render passes and Vulkan 1.0 barriers (no dynamic rendering or synchronization2, so 1.1 phones run it too).
-// Built without the SDK: headers in third_party/vulkan-headers, the loader (vulkan-1.dll, libvulkan.so.1) loaded at runtime by volk, memory via VMA.
+// Built without the SDK: headers in third_party/vulkan-headers, the loader (vulkan-1.dll, libvulkan.so.1, libvulkan.dylib/MoltenVK on macOS) loaded at runtime by volk, memory via VMA.
 #include "mkrhi/Rhi.h"
 
 #include <volk.h>
@@ -11,6 +11,8 @@
 #define MKRHI_VULKAN_LOADER "vulkan-1.dll"
 #elif defined(__ANDROID__)
 #define MKRHI_VULKAN_LOADER "libvulkan.so"
+#elif defined(__APPLE__)
+#define MKRHI_VULKAN_LOADER "libvulkan.dylib or libMoltenVK.dylib"
 #else
 #define MKRHI_VULKAN_LOADER "libvulkan.so.1"
 #endif

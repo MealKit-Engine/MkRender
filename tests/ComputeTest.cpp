@@ -21,6 +21,8 @@
 #include <windows.h>
 #elif defined(__EMSCRIPTEN__)
 #include <emscripten/html5.h>
+#elif defined(__APPLE__)
+#include "MetalLayer.h"
 #else
 #include <X11/Xlib.h>
 #endif
@@ -93,6 +95,15 @@ NativeWindow makeHiddenWindow() {
     return {};
 }
 void destroyWindow(NativeWindow&) {}
+#elif defined(__APPLE__)
+// macOS: a bare CAMetalLayer (tests/MetalLayer.h)
+struct NativeWindow {
+    void* layer = nullptr;
+    explicit operator bool() const { return layer != nullptr; }
+    void* handle() { return layer; }
+};
+NativeWindow makeHiddenWindow() { return {mktest::makeMetalLayer(kWidth, kHeight)}; }
+void destroyWindow(NativeWindow& w) { mktest::releaseMetalLayer(w.layer); }
 #else
 struct NativeWindow {
     Display* display = nullptr;

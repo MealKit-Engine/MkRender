@@ -25,3 +25,36 @@ jobs:
         run: cmake --build build
       - name: Test (no GPU)
         run: ctest --test-dir build --output-on-failure
+
+  macos:
+    # macOS on MoltenVK (Vulkan over Metal): the LunarG SDK brings the loader, MoltenVK and a DXC with SPIR-V, so the whole renderer
+    # and its goldens build and run on the runner's GPU (a bare CAMetalLayer, tests/MetalLayer.h). Goldens print SKIP without a GPU.
+    name: macOS ARM64 (Vulkan on MoltenVK)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Vulkan SDK
+        run: |
+          brew install ninja || true
+          curl -sSL -o sdk.zip https://sdk.lunarg.com/sdk/download/latest/mac/vulkan_sdk.zip
+          unzip -q sdk.zip -d sdk
+          app=$(find sdk -maxdepth 1 -name '*.app' | head -1)
+          exe=$(find "$app/Contents/MacOS" -type f | head -1)
+          sudo "$exe" --root "$HOME/VulkanSDK" --accept-licenses --default-answer --confirm-command install
+          echo "VULKAN_SDK=$HOME/VulkanSDK/macOS" >> $GITHUB_ENV
+          echo "$HOME/VulkanSDK/macOS/bin" >> $GITHUB_PATH
+          echo "DYLD_FALLBACK_LIBRARY_PATH=$HOME/VulkanSDK/macOS/lib:/usr/local/lib:/usr/lib" >> $GITHUB_ENV
+          echo "VK_ICD_FILENAMES=$HOME/VulkanSDK/macOS/share/vulkan/icd.d/MoltenVK_icd.json" >> $GITHUB_ENV
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKRHI_BACKEND=Vulkan -DMKRENDER_DXC="$VULKAN_SDK/bin/dxc"
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -V
+      - name: Golden images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-golden
+          path: build/golden
+          if-no-files-found: ignore

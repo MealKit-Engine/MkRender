@@ -18,7 +18,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.14.0 LANGUAGES C CXX)
+project(mkrender VERSION 0.15.0 LANGUAGES C CXX)
 
 set(MKRHI_BACKEND "DX12" CACHE STRING "mkrhi graphics backend (DX12, Vulkan or WebGPU)")
 set_property(CACHE MKRHI_BACKEND PROPERTY STRINGS DX12 Vulkan WebGPU)
@@ -100,7 +100,7 @@ if(WIN32)
 endif()
 if(MKRHI_BACKEND STREQUAL "Vulkan")
     target_include_directories(mkrhi SYSTEM PRIVATE ${MKRHI_VULKAN_INCLUDE_DIRS})
-    target_compile_definitions(mkrhi PRIVATE VK_NO_PROTOTYPES $<$<BOOL:${WIN32}>:VK_USE_PLATFORM_WIN32_KHR> $<$<BOOL:${ANDROID}>:VK_USE_PLATFORM_ANDROID_KHR>)
+    target_compile_definitions(mkrhi PRIVATE VK_NO_PROTOTYPES $<$<BOOL:${WIN32}>:VK_USE_PLATFORM_WIN32_KHR> $<$<BOOL:${ANDROID}>:VK_USE_PLATFORM_ANDROID_KHR> $<$<BOOL:${APPLE}>:VK_USE_PLATFORM_METAL_EXT>)
 elseif(MKRHI_BACKEND STREQUAL "WebGPU" AND EMSCRIPTEN)
     # JSPI: blocking waits (adapter/device requests, readbacks, frame pacing) suspend the program instead of the browser thread
     # (Chrome 137+, Firefox 139+). Executables linking mkrhi get these options
@@ -356,12 +356,14 @@ if(MKRENDER_BUILD_TESTS)
     # Render goldens without the engine (tests/GoldenTest.cpp): a hidden window, fixed scenes, tests/golden/*.png. Skips without a GPU
     # Browser (Emscripten): mkrender_golden.html / mkrender_compute.html draw into the page's canvas and print to the console;
     # the reference images are embedded at /golden (serve the build folder over http, see README)
-    if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR EMSCRIPTEN) AND TARGET mkrender)
+    if((WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR EMSCRIPTEN) AND TARGET mkrender)
         add_executable(mkrender_golden tests/GoldenTest.cpp)
         target_link_libraries(mkrender_golden PRIVATE mkrender)
         if(EMSCRIPTEN)
             set_target_properties(mkrender_golden PROPERTIES SUFFIX ".html")
             target_link_options(mkrender_golden PRIVATE "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/golden@/golden")
+        elseif(APPLE) # a bare CAMetalLayer (tests/MetalLayer.h)
+            target_link_libraries(mkrender_golden PRIVATE "-framework QuartzCore" "-framework Metal" objc)
         elseif(NOT WIN32)
             find_package(X11 REQUIRED)
             target_link_libraries(mkrender_golden PRIVATE X11::X11)
@@ -374,13 +376,15 @@ if(MKRENDER_BUILD_TESTS)
         add_test(NAME mkrender_golden COMMAND mkrender_golden WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     endif()
     # RHI compute (tests/ComputeTest.cpp): compute pipelines, storage buffers/textures, barriers on a hidden window. Skips without a GPU.
-    if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR EMSCRIPTEN) AND TARGET mkrender)
+    if((WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR EMSCRIPTEN) AND TARGET mkrender)
         add_executable(mkrender_compute tests/ComputeTest.cpp)
         target_link_libraries(mkrender_compute PRIVATE mkrhi)
         add_dependencies(mkrender_compute mkrender) # the compute test shader headers are built with it
         target_include_directories(mkrender_compute PRIVATE ${MKRENDER_SHADER_OUT})
         if(EMSCRIPTEN)
             set_target_properties(mkrender_compute PROPERTIES SUFFIX ".html")
+        elseif(APPLE)
+            target_link_libraries(mkrender_compute PRIVATE "-framework QuartzCore" "-framework Metal" objc)
         elseif(NOT WIN32)
             target_link_libraries(mkrender_compute PRIVATE X11::X11)
         endif()

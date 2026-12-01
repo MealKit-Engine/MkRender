@@ -26,6 +26,8 @@
 #include <windows.h>
 #elif defined(__EMSCRIPTEN__)
 #include <emscripten/html5.h>
+#elif defined(__APPLE__)
+#include "MetalLayer.h"
 #else
 #include <X11/Xlib.h>
 #endif
@@ -451,6 +453,16 @@ NativeWindow makeHiddenWindow() {
 void* windowHandle(NativeWindow& window) { return &window.handle; }
 void pumpMessages(NativeWindow&) {}
 void destroyWindow(NativeWindow&) {}
+#elif defined(__APPLE__)
+// macOS: a bare CAMetalLayer at the shot size (tests/MetalLayer.h)
+struct NativeWindow {
+    void* layer = nullptr;
+    explicit operator bool() const { return layer != nullptr; }
+};
+NativeWindow makeHiddenWindow() { return {mktest::makeMetalLayer(kWidth, kHeight)}; }
+void* windowHandle(NativeWindow& window) { return window.layer; }
+void pumpMessages(NativeWindow&) {}
+void destroyWindow(NativeWindow& window) { mktest::releaseMetalLayer(window.layer); }
 #else
 // Linux (X11): a window that is never mapped; the Vulkan swap chain takes the surface's size, the window's size
 struct NativeWindow {

@@ -79,10 +79,16 @@ u32 deviceApi(VkPhysicalDevice physical) {
 
 // Features the engine needs, as extension structs so the same chain works on 1.1 (with the extensions) and on 1.2+ (core)
 struct RequiredFeatures {
-    VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT demote{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT};
-    VkPhysicalDeviceDescriptorIndexingFeatures indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES, &demote};
-    VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &indexing};
-    RequiredFeatures() = default;
+    VkPhysicalDeviceShaderDemoteToHelperInvocationFeaturesEXT demote{};
+    VkPhysicalDeviceDescriptorIndexingFeatures indexing{};
+    VkPhysicalDeviceFeatures2 features{};
+    RequiredFeatures() {
+        demote.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT;
+        indexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+        indexing.pNext = &demote;
+        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        features.pNext = &indexing;
+    }
     RequiredFeatures(const RequiredFeatures&) = delete;
 };
 
@@ -186,6 +192,16 @@ VkPhysicalDevice pickDevice(VkInstance instance, VkSurfaceKHR surface, std::stri
     return devices[0];
 }
 
+bool hasInstanceExtension(const char* name) {
+    u32 count = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+    std::vector<VkExtensionProperties> all(count);
+    vkEnumerateInstanceExtensionProperties(nullptr, &count, all.data());
+    for (const VkExtensionProperties& e : all)
+        if (std::strcmp(e.extensionName, name) == 0) return true;
+    return false;
+}
+
 bool hasInstanceLayer(const char* name) {
     u32 count = 0;
     vkEnumerateInstanceLayerProperties(&count, nullptr);
@@ -208,10 +224,15 @@ VkInstance createInstance(bool withSurface, bool validation, bool* debugUtils) {
         extensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 #elif defined(__ANDROID__)
         extensions.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+#elif defined(__APPLE__)
+        extensions.push_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
 #elif defined(__linux__)
         extensions.push_back("VK_KHR_xlib_surface");
 #endif
     }
+    // macOS (MoltenVK through the Vulkan loader): the loader lists MoltenVK only when asked for portability drivers
+    const bool portability = hasInstanceExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    if (portability) extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     std::vector<const char*> layers;
     *debugUtils = false;
     if (validation) {
@@ -226,6 +247,7 @@ VkInstance createInstance(bool withSurface, bool validation, bool* debugUtils) {
     }
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &app;
+    if (portability) ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     ci.enabledExtensionCount = static_cast<u32>(extensions.size());
     ci.ppEnabledExtensionNames = extensions.data();
     ci.enabledLayerCount = static_cast<u32>(layers.size());
@@ -546,6 +568,12 @@ std::string Device::Impl::createSurface(void* window) {
     si.window = static_cast<ANativeWindow*>(window);
     if (!si.window) return failed("No Android window for the Vulkan surface");
     VK(vkCreateAndroidSurfaceKHR(instance, &si, nullptr, &surface));
+#elif defined(__APPLE__)
+    // macOS: the host's CAMetalLayer (platform/macos Window, or a bare layer in the tests); MoltenVK draws into its drawables
+    VkMetalSurfaceCreateInfoEXT si{VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT};
+    si.pLayer = static_cast<const CAMetalLayer*>(window);
+    if (!si.pLayer) return failed("No CAMetalLayer for the Vulkan surface");
+    VK(vkCreateMetalSurfaceEXT(instance, &si, nullptr, &surface));
 #elif defined(__linux__)
     // VK_KHR_xlib_surface without vulkan_xlib.h: Xlib's macros (None, Always, Bool) would collide with mkrhi names
     struct XlibSurfaceCreateInfo {
@@ -650,6 +678,8 @@ bool Device::init(const DeviceDesc& desc) {
     std::vector<const char*> extensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     if (m->apiVersion < VK_API_VERSION_1_2) extensions.push_back(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME); // core in 1.2
     if (m->apiVersion < VK_API_VERSION_1_3) extensions.push_back(VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME); // core in 1.3
+    // A portability driver (MoltenVK) must have its subset extension enabled; it lists what Metal can't do
+    if (hasExtension(m->physical, "VK_KHR_portability_subset")) extensions.push_back("VK_KHR_portability_subset");
     m->memoryBudget = hasExtension(m->physical, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME); // optional (GPU memory numbers)
     if (m->memoryBudget) extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features};

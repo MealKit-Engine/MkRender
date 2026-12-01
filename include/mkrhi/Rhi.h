@@ -172,7 +172,7 @@ struct WebCanvas {
 };
 
 struct DeviceDesc {
-    void* window = nullptr; // native window handle: HWND on Windows, XlibWindow* on Linux (X11), WebCanvas* in a browser
+    void* window = nullptr; // native window handle: HWND on Windows, XlibWindow* on Linux (X11), CAMetalLayer* on macOS, WebCanvas* in a browser
     u32 width = 0;
     u32 height = 0;
     bool debug = false; // validation layer (DX12 debug layer, Vulkan validation)

@@ -494,6 +494,8 @@ void Device::shutdown() {
     g_errorDevice = nullptr;
 }
 
+bool Device::setWindow(void*, u32, u32) { return false; } // one window for the device's life (Windows, Linux, the browser)
+
 void Device::resize(u32 width, u32 height) {
     if (!m || width == 0 || height == 0 || (width == m->width && height == m->height)) return;
     m->waitIdle();

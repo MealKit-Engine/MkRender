@@ -57,6 +57,7 @@ struct GpuInfo {
     u32 waveLaneCountMin = 0;
     u32 waveLaneCountMax = 0;
     bool uma = false; // shares memory with the CPU like integrated graphics
+    bool bcTextures = true; // BC7/BC5 sampled by the GPU. Without it (most phones) the Vulkan backend decodes them to RGBA8 at load (4x the memory)
     std::string unsupported; // min-spec shortfalls found by the backend (Vulkan version/features). Empty if none
 };
 
@@ -275,6 +276,9 @@ public:
     const std::string& initError() const;
     void shutdown();
     void resize(u32 width, u32 height);
+    // A new native window for the same device (Android makes a new one when the app comes back or the screen turns): Vulkan
+    // rebuilds its surface and swap chain. Outside a frame. false if the backend can't (DX12, WebGPU) or the surface failed
+    bool setWindow(void* window, u32 width, u32 height);
     u32 width() const;
     u32 height() const;
     const GpuInfo& gpu() const;

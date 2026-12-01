@@ -127,7 +127,7 @@ struct ReflectionProbe {
     Vec3 halfExtents;  // influence box (axis-aligned, world)
     u32 id = 0; // Renderer::createProbe index (0 = none, skipped)
 };
-inline constexpr u32 kMaxReflectionProbes = 64; // the shader scans them all per object (per-scene limit is the project setting probeMaxCount)
+inline constexpr u32 kMaxReflectionProbes = 64; // the CPU scans them all per object (per-scene limit is the project setting probeMaxCount)
 
 // One point light (a scene point_light object = render::addSceneLights; brief lights from view-side effects are added by view/). No shadows.
 // The renderer picks up to setLightsPerObject most influential lights per object (instance) on the CPU and passes their indices to the shader
@@ -138,6 +138,7 @@ struct PointLight {
 };
 inline constexpr u32 kMaxPointLights = 255;      // per frame (8-bit index, beyond this from the front)
 inline constexpr u32 kMaxLightsPerObject = 8;    // 8 indices per instance (8 bytes)
+inline constexpr u32 kInstancePickBytes = 12;    // per instance on the GPU: 8 point light indices (0xFF = end), u32 reflection probe (cube + 1, 0 = sky)
 
 // Sun shadows (CSM, docs/ROADMAP.md stage 2 "Shadows"): splits up to distance in front of the camera into 1~2 cascades with a size² shadow map each.
 // Point lights have no shadows
@@ -326,6 +327,7 @@ public:
     bool init(const RendererDesc& desc);
     void shutdown();
     void resize(u32 width, u32 height);
+    bool setWindow(void* window, u32 width, u32 height); // mkrhi::Device::setWindow (Android's window comes and goes)
 
     MeshId createMesh(const MeshData& mesh);
     // New contents for an existing mesh (same id; old buffers deleted after waiting for the GPU). Outside a frame (editor terrain brushes)

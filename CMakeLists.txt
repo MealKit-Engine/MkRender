@@ -18,7 +18,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.13.0 LANGUAGES C CXX)
+project(mkrender VERSION 0.14.0 LANGUAGES C CXX)
 
 set(MKRHI_BACKEND "DX12" CACHE STRING "mkrhi graphics backend (DX12, Vulkan or WebGPU)")
 set_property(CACHE MKRHI_BACKEND PROPERTY STRINGS DX12 Vulkan WebGPU)
@@ -57,7 +57,9 @@ set(mkrhi_sources
     src/mkrhi/Log.cpp
     src/mkrhi/Files.h
     src/mkrhi/Files.cpp
-    src/mkrhi/PipelineCache.h)
+    src/mkrhi/PipelineCache.h
+    src/mkrhi/BcDecode.h
+    src/mkrhi/BcDecode.cpp)
 if(MKRHI_BACKEND STREQUAL "Vulkan")
     list(APPEND mkrhi_sources src/mkrhi/vulkan/Vk.h src/mkrhi/vulkan/VkDevice.cpp src/mkrhi/vulkan/VkLibs.cpp)
     set(mkrhi_imgui_source src/mkrhi/vulkan/VkImGui.cpp)
@@ -98,7 +100,7 @@ if(WIN32)
 endif()
 if(MKRHI_BACKEND STREQUAL "Vulkan")
     target_include_directories(mkrhi SYSTEM PRIVATE ${MKRHI_VULKAN_INCLUDE_DIRS})
-    target_compile_definitions(mkrhi PRIVATE VK_NO_PROTOTYPES $<$<BOOL:${WIN32}>:VK_USE_PLATFORM_WIN32_KHR>)
+    target_compile_definitions(mkrhi PRIVATE VK_NO_PROTOTYPES $<$<BOOL:${WIN32}>:VK_USE_PLATFORM_WIN32_KHR> $<$<BOOL:${ANDROID}>:VK_USE_PLATFORM_ANDROID_KHR>)
 elseif(MKRHI_BACKEND STREQUAL "WebGPU" AND EMSCRIPTEN)
     # JSPI: blocking waits (adapter/device requests, readbacks, frame pacing) suspend the program instead of the browser thread
     # (Chrome 137+, Firefox 139+). Executables linking mkrhi get these options
@@ -201,7 +203,10 @@ if(MKRENDER_DXC)
         set(MKRENDER_SPIRV_FLAGS -O3)
     endif()
     set(MKRENDER_WGPU_SPIRV_FLAGS ${MKRENDER_SPIRV_FLAGS} -spirv -fspv-target-env=vulkan1.1) # Tint reads SPIR-V up to 1.3
-    list(APPEND MKRENDER_SPIRV_FLAGS -spirv -fspv-target-env=vulkan1.3)
+    # SPIR-V 1.3 (Vulkan 1.1) for every Vulkan device. discard stays demote-to-helper like DXIL through the extension; naming one
+    # extension means naming every extension the shaders use
+    list(APPEND MKRENDER_SPIRV_FLAGS -spirv -fspv-target-env=vulkan1.1 -fspv-extension=SPV_EXT_descriptor_indexing
+         -fspv-extension=SPV_EXT_demote_to_helper_invocation)
     if(MKRHI_BACKEND STREQUAL "WebGPU")
         if(NOT MKRENDER_TINT)
             message(FATAL_ERROR "The WebGPU backend needs Tint (MKRENDER_TINT) to turn shaders into WGSL")

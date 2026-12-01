@@ -57,7 +57,7 @@ struct FrameConstants {
     u32 env[4];          // sky cube, reflection cube (g_cubes index), reflection mip count, present (1)
     f32 envParams[4];    // intensity, cos(rotation), sin(rotation), 0
     f32 sh[9][4];        // ambient SH (rgb, 0)
-    u32 probes[4];       // reflection probe table ring offset, count, 0, 0 (table: per probe position xyz, cube index | mip count << 24, box half size xyz, 0)
+    u32 probes[4];       // 0, reflection probe count, 0, 0 (the CPU picks a probe per instance: drawInstances)
     u32 lights[4];       // point light table ring offset, count, 0, 0 (table: per light position xyz, range, color rgb, 0)
     f32 shadowViewProj[kMaxShadowCascades][16]; // per cascade world → shadow clip (row-major)
     f32 shadowForward[4]; // camera forward direction xyz (cascade selection: forward distance), 0
@@ -125,7 +125,7 @@ struct ForwardPush {
     u32 frameOffset = 0;
     u32 instanceOffset = 0;
     u32 debugView = 0;   // render::DebugView (Forward.hlsl PSMain)
-    u32 lightOffset = 0; // ring offset of 8 point light indices per instance (8 bytes, 0xFF = end) (read only when the frame has lights)
+    u32 lightOffset = 0; // ring offset of the per-instance picks (InstancePicks, 12 bytes) (read only when the frame has lights or probes)
     u32 paletteOffset = 0; // skinned meshes: ring offset of the palette (48 bytes per joint)
     u32 highlight = 0;   // material table index + 1 to tint (Forward.hlsl PSMain), 0 = none
     u32 pad = 0;
@@ -281,8 +281,13 @@ struct Renderer::Impl {
     std::vector<Environment> environments; // createEnvironment index - 1
     std::vector<u32> probes;               // createProbe index - 1 → cube index | mip count << 24
     std::vector<PointLight> frameLights;   // point lights written to this frame's constants (drawInstances picks per instance)
+    struct ProbePick {
+        Vec3 position, halfExtents;
+        u32 cube; // cube index | mip count << 24 (the probe table's value)
+    };
+    std::vector<ProbePick> frameProbes;    // reflection probes in this frame's table (drawInstances picks the nearest per instance)
     u32 lightsPerObject = 4;
-    std::vector<u8> lightPicks;            // drawInstances work buffer
+    std::vector<u8> instancePicks;         // drawInstances work buffer (kInstancePickBytes per instance)
 
     // Sun shadows: one depth atlas with the cascades side by side (cascade i at x = i × size)
     ShadowSettings shadowSettings;
@@ -721,6 +726,8 @@ void Renderer::resize(u32 width, u32 height) {
     if (m) m->device.resize(width, height);
 }
 
+bool Renderer::setWindow(void* window, u32 width, u32 height) { return m && m->device.setWindow(window, width, height); }
+
 namespace {
 MaterialGpu toGpu(const MaterialData& d) {
     MaterialGpu g{};
@@ -879,11 +886,13 @@ bool Renderer::beginFrame(const FrameParams& p) {
         sp.probes = nullptr;
         sp.probeCount = 0;
         const std::vector<PointLight> frameLights = m->frameLights;
+        const auto frameProbes = m->frameProbes;
         for (u32 c = 0; c < m->shadowCascades; ++c) {
             sp.viewProj = m->shadowViewProj[c];
             m->writeFrameConstants(sp, &m->shadowFrameOffsets[c], false);
         }
         m->frameLights = frameLights;
+        m->frameProbes = frameProbes;
     }
     m->shadowPending = m->shadowCascades != 0;
     m->sceneBound = false;
@@ -1098,28 +1107,13 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         std::memcpy(fc.envParams, params, sizeof(params));
         for (u32 i = 0; i < 9; ++i) std::memcpy(fc.sh[i], e.sh[i], sizeof(e.sh[i]));
     }
-    if (p.probes && p.probeCount) {
-        struct ProbeGpu {
-            f32 position[3];
-            u32 cube;
-            f32 halfExtents[3];
-            u32 pad;
-        };
-        std::vector<ProbeGpu> table;
-        for (u32 i = 0; i < p.probeCount && table.size() < kMaxReflectionProbes; ++i) {
-            const ReflectionProbe& probe = p.probes[i];
-            if (probe.id && probe.id <= probes.size())
-                table.push_back({{probe.position.x, probe.position.y, probe.position.z}, probes[probe.id - 1],
-                                 {probe.halfExtents.x, probe.halfExtents.y, probe.halfExtents.z}, 0});
-        }
-        u64 tableOffset = 0;
-        const u64 bytes = table.size() * sizeof(ProbeGpu);
-        if (u8* cpu = bytes ? device.allocUpload(bytes, kRingAlignment, &tableOffset) : nullptr) {
-            std::memcpy(cpu, table.data(), bytes);
-            fc.probes[0] = static_cast<u32>(tableOffset);
-            fc.probes[1] = static_cast<u32>(table.size());
-        } else if (bytes) warnOverflow(bytes);
+    // Reflection probes: kept on the CPU, which picks the nearest per instance (drawInstances); the shaders only see the count
+    frameProbes.clear();
+    for (u32 i = 0; p.probes && i < p.probeCount && frameProbes.size() < kMaxReflectionProbes; ++i) {
+        const ReflectionProbe& probe = p.probes[i];
+        if (probe.id && probe.id <= probes.size()) frameProbes.push_back({probe.position, probe.halfExtents, probes[probe.id - 1]});
     }
+    fc.probes[1] = static_cast<u32>(frameProbes.size());
     frameLights.assign(p.lights, p.lights + (p.lights ? std::min(p.lightCount, kMaxPointLights) : 0u));
     if (!frameLights.empty()) {
         struct LightGpu {
@@ -1443,6 +1437,7 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     const u32 highlight = m->highlight;
     const LightingModel projectLighting = m->lighting;
     std::vector<PointLight> frameLights = m->frameLights;
+    auto frameProbes = m->frameProbes;
     m->debugView = DebugView::None;
     m->highlight = p.highlightMaterial == kNoHighlight ? 0 : p.highlightMaterial + 1;
     m->lighting = lighting;
@@ -1469,6 +1464,7 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     m->highlight = highlight;
     m->lighting = projectLighting;
     m->frameLights = std::move(frameLights);
+    m->frameProbes = std::move(frameProbes);
 }
 
 void Renderer::drawInstances(MeshId meshId, const InstanceData* instances, u32 count) {
@@ -1510,9 +1506,28 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
 
     const GpuMesh& mesh = meshes[meshId];
     const f32 boundsScale = mesh.skinned ? DrawList::kSkinnedBoundsScale : 1.0f; // light selection (animation margin)
+    // Per instance (Forward.hlsl transformVertex): the point lights and the reflection probe, picked here rather than in the vertex
+    // shader (a loop over the probe table there doesn't compile on Adreno 6xx Vulkan 1.1 drivers)
     u64 lightOffset = 0;
+    if (!frameLights.empty() || !frameProbes.empty()) {
+        instancePicks.assign(static_cast<size_t>(count) * kInstancePickBytes, 0xFF);
+        // Reflection probe: the nearest one whose box holds the instance position, cube + 1 (0 = the sky reflection)
+        for (u32 i = 0; i < count; ++i) {
+            u32 best = 0;
+            f32 bestDistance = 3.4e38f;
+            for (const ProbePick& probe : frameProbes) {
+                const Vec3 d = probe.position - instances[i].position;
+                const f32 distance = dot(d, d);
+                if (std::abs(d.x) <= probe.halfExtents.x && std::abs(d.y) <= probe.halfExtents.y && std::abs(d.z) <= probe.halfExtents.z &&
+                    distance < bestDistance) {
+                    bestDistance = distance;
+                    best = probe.cube + 1;
+                }
+            }
+            std::memcpy(&instancePicks[static_cast<size_t>(i) * kInstancePickBytes + kMaxLightsPerObject], &best, sizeof(best));
+        }
+    }
     if (!frameLights.empty()) { // point lights: pick the most influential lights per instance (lights touching the bounding sphere, by brightness at the center)
-        lightPicks.assign(static_cast<size_t>(count) * kMaxLightsPerObject, 0xFF);
         struct Pick {
             f32 score;
             u32 light;
@@ -1542,12 +1557,14 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
                 }
                 best[at] = {score, l};
             }
-            for (u32 k = 0; k < picked; ++k) lightPicks[static_cast<size_t>(i) * kMaxLightsPerObject + k] = static_cast<u8>(best[k].light);
+            for (u32 k = 0; k < picked; ++k) instancePicks[static_cast<size_t>(i) * kInstancePickBytes + k] = static_cast<u8>(best[k].light);
         }
-        if (u8* dst = device.allocUpload(lightPicks.size(), kRingAlignment, &lightOffset)) {
-            std::memcpy(dst, lightPicks.data(), lightPicks.size());
+    }
+    if (!frameLights.empty() || !frameProbes.empty()) {
+        if (u8* dst = device.allocUpload(instancePicks.size(), kRingAlignment, &lightOffset)) {
+            std::memcpy(dst, instancePicks.data(), instancePicks.size());
         } else {
-            warnOverflow(lightPicks.size());
+            warnOverflow(instancePicks.size());
             return;
         }
     }

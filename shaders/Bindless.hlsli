@@ -173,8 +173,10 @@ float4 mkShadowGather(uint index, float2 uv, float receiver)
     return g_directDepth.GatherCmpRed(g_shadowCompare, uv, receiver);
 }
 #else
-// DX12/Vulkan: the plain array access (indices may be non-uniform: material textures differ per pixel)
-ByteAddressBuffer mkBuffer(uint index) { return g_buffers[index]; }
+// DX12/Vulkan: the plain array access (indices may be non-uniform: material textures differ per pixel).
+// mkBuffer is the upload ring, slot 0 on every backend (Device::uploadBufferIndex): a constant index, which old Adreno compilers
+// need (Vulkan 1.1 drivers fail the forward shaders on a dynamically indexed storage buffer array)
+ByteAddressBuffer mkBuffer(uint index) { return g_buffers[0]; }
 uint mkBufferLoad(uint index, uint offset) { return g_buffers[index].Load(offset); }
 uint4 mkBufferLoad4(uint index, uint offset) { return g_buffers[index].Load4(offset); }
 float4 mkSample2D(uint index, SamplerState s, float2 uv) { return g_textures[NonUniformResourceIndex(index)].Sample(s, uv); }

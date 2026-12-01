@@ -50,7 +50,7 @@ struct FrameConstants // 672 bytes (Renderer.cpp FrameConstants)
     uint4 env;          // x = sky cube, y = reflection cube (g_cubes), z = reflection mip count, w = present
     float4 envParams;   // x = intensity, y = cos(rotation), z = sin(rotation)
     float4 sh[9];       // ambient SH (rgb)
-    uint4 probes;       // x = reflection probe table ring offset, y = count (32-byte entries: position xyz, cube index | mip count << 24, box half size xyz, 0)
+    uint4 probes;       // y = reflection probe count (the CPU picks one per instance: the per-instance picks)
     uint4 lights;       // x = point light table ring offset, y = count (32-byte entries: position xyz, range, color rgb (× intensity), 0)
     float4x4 shadowViewProj[2]; // per cascade world → shadow clip
     float4 shadowForward; // camera forward direction (cascade selection)
@@ -84,7 +84,7 @@ struct PushConstants
     uint frameOffset;    // FrameConstants offset
     uint instanceOffset; // offset of this draw's Instance array
     uint debugView;      // render::DebugView: 0 none, 1 wireframe, 2 normals, 3 LOD, 4 overdraw, 5 budget, 6 material features, 7+ DEBUG_VIEWS only
-    uint lightOffset;    // ring offset of 8 point light indices per instance (bytes, 0xFF = end)
+    uint lightOffset;    // ring offset of the per-instance picks (12 bytes: 8 point light indices (0xFF = end), reflection probe cube + 1)
     uint paletteOffset;  // skinned mesh: ring offset of the joint palette (three rows per joint = 48 bytes)
     uint highlight;      // material table index + 1 to tint (Look Dev [Materials] page), 0 = none
     uint pad;
@@ -214,27 +214,6 @@ float3 unpackAlbedo(uint c)
     return srgb * srgb; // sRGB -> linear approximation (gamma 2.0)
 }
 
-// The reflection probe whose influence box contains the instance position with the closest center (one probe per object, no blending). 0 if none
-uint nearestProbe(FrameConstants frame, float3 position)
-{
-    ByteAddressBuffer b = mkBuffer(pc.ring);
-    uint best = 0;
-    float bestDistance = 3.4e38;
-    for (uint i = 0; i < frame.probes.y; ++i)
-    {
-        uint o = frame.probes.x + i * 32;
-        float3 d = loadFloat3(b, o) - position;
-        float distance = dot(d, d);
-        if (all(abs(d) <= loadFloat3(b, o + 16)) && distance < bestDistance)
-        {
-            bestDistance = distance;
-            best = b.Load(o + 12) + 1; // distinguish from 0 (cube index 0 can exist)
-        }
-    }
-    return best;
-}
-
-// Vertex transform (shared by the main and outline passes). For outline, inflate along the normal; collapse vertices of materials without an outline
 VSOutput transformVertex(VSInput input, bool outline)
 {
     Instance inst = loadInstance(input.instanceId);
@@ -279,8 +258,12 @@ VSOutput transformVertex(VSInput input, bool outline)
     o.uv = input.uv;
     o.flags = inst.flags;
     o.material = input.material.x;
-    o.probe = nearestProbe(frame, inst.position);
-    o.lights = frame.lights.y != 0 ? mkBuffer(pc.ring).Load2(pc.lightOffset + input.instanceId * 8) : uint2(0xFFFFFFFFu, 0xFFFFFFFFu);
+    // Lights and reflection probe picked per instance on the CPU (Renderer::drawInstances)
+    uint3 picks = uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0u);
+    if (frame.lights.y != 0 || frame.probes.y != 0)
+        picks = mkBuffer(pc.ring).Load3(pc.lightOffset + input.instanceId * 12);
+    o.lights = picks.xy;
+    o.probe = picks.z;
     return o;
 }
 

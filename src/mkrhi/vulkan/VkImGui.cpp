@@ -1,4 +1,4 @@
-// Debug UI (Dear ImGui) Vulkan drawing backend. Draws into the overlay view (no gamma conversion) with dynamic rendering.
+// Debug UI (Dear ImGui) Vulkan drawing backend. Draws into the overlay view (no gamma conversion) in the overlay render pass.
 #include "Vk.h"
 
 #include <imgui.h>
@@ -18,11 +18,9 @@ bool imguiInit(Device& device) {
     info.DescriptorPoolSize = 64; // fonts + user textures
     info.MinImageCount = 2;
     info.ImageCount = static_cast<u32>(m->swapImages.size());
-    info.UseDynamicRendering = true;
-    VkPipelineRenderingCreateInfoKHR& rendering = info.PipelineInfoMain.PipelineRenderingCreateInfo;
-    rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR;
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachmentFormats = &m->swapchainFormat;
+    // The overlay pass (CommandList::beginOverlay): any render pass with the same color format is compatible
+    info.PipelineInfoMain.RenderPass = m->renderPass(m->swapchainFormat, VK_FORMAT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD,
+                                                     VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE);
     return ImGui_ImplVulkan_Init(&info);
 }
 

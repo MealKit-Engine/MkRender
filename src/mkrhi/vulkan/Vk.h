@@ -1,6 +1,7 @@
 #pragma once
 
-// Vulkan backend internals (only rhi/vulkan/ files include this). Vulkan 1.3 + descriptor indexing + dynamic rendering + synchronization2.
+// Vulkan backend internals (only rhi/vulkan/ files include this). Vulkan 1.1 + descriptor indexing + demote to helper (core or extensions),
+// render passes and Vulkan 1.0 barriers (no dynamic rendering or synchronization2, so 1.1 phones run it too).
 // Built without the SDK: headers in third_party/vulkan-headers, the loader (vulkan-1.dll, libvulkan.so.1) loaded at runtime by volk, memory via VMA.
 #include "mkrhi/Rhi.h"
 
@@ -8,6 +9,8 @@
 
 #if defined(_WIN32)
 #define MKRHI_VULKAN_LOADER "vulkan-1.dll"
+#elif defined(__ANDROID__)
+#define MKRHI_VULKAN_LOADER "libvulkan.so"
 #else
 #define MKRHI_VULKAN_LOADER "libvulkan.so.1"
 #endif
@@ -109,6 +112,7 @@ struct Device::Impl {
         VkImageView depthView = VK_NULL_HANDLE;
         u32 width = 0, height = 0;
         bool depthOnly = false; // createDepthTarget: the depth image is textures[texture - 1] itself
+        VkFormat format = VK_FORMAT_UNDEFINED; // color format (render pass key)
     };
     std::vector<TargetEntry> targets;
     std::vector<std::pair<u32, u64>> imguiTextures; // Texture::id → debug UI descriptor set (imguiTextureId)
@@ -121,6 +125,22 @@ struct Device::Impl {
     f64 timestampMsPerTick = 0.0;
     u64 timestampMask = ~0ull; // timestampValidBits
     GpuTimes gpuTimes;
+    // Render passes and framebuffers made on first use (renderPass/beginPass); framebuffers go with their views (forgetView)
+    struct RenderPassEntry {
+        VkFormat color, depth;
+        VkAttachmentLoadOp colorLoad, depthLoad;
+        VkAttachmentStoreOp depthStore;
+        VkRenderPass pass;
+    };
+    std::vector<RenderPassEntry> renderPasses;
+    struct FramebufferEntry {
+        VkRenderPass pass;
+        VkImageView color, depth;
+        u32 width, height;
+        VkFramebuffer framebuffer;
+    };
+    std::vector<FramebufferEntry> framebuffers;
+    bool bcTextures = true; // textureCompressionBC: without it BC7/BC5 are decoded to RGBA8 at load
     bool memoryBudget = false;
     bool fillModeNonSolid = false;
     bool samplerAnisotropy = false; // wireframe pipelines (filled faces if absent) // VK_EXT_memory_budget (if absent, VMA estimates from its own allocations)
@@ -140,6 +160,11 @@ struct Device::Impl {
     bool createSwapchain();
     void destroySwapchain();
     void endRendering();
+    VkRenderPass renderPass(VkFormat color, VkFormat depth, VkAttachmentLoadOp colorLoad, VkAttachmentLoadOp depthLoad,
+                            VkAttachmentStoreOp depthStore);
+    void beginPass(VkRenderPass pass, VkImageView color, VkImageView depth, u32 width, u32 height, const f32* clearColor, f32 clearDepth);
+    void forgetView(VkImageView view);
+    std::string createSurface(void* window);
     void beginOverlay();
     VkCommandBuffer beginImmediate();
     void endImmediate(VkCommandBuffer cmd);

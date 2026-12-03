@@ -239,7 +239,10 @@ int main() {
     }
     device.waitIdle();
     const GpuTimes& times = device.gpuTimes();
-    if (times.valid) {
+    // Virtual GPUs (MoltenVK on a CI runner) report timestamp support but every value reads 0
+    if (times.valid && times.frameMs == 0.0f && times.timerMs[0] == 0.0f) {
+        std::printf("  GPU timers read 0 on this device, not checked\n");
+    } else if (times.valid) {
         // A section can measure 0 where timestamps are coarse (browsers quantize them)
         check(times.frameMs > 0.0f && times.timerMs[0] >= 0.0f && times.timerMs[0] <= times.frameMs, "GPU timers: frame and section times");
         std::printf("  GPU frame %.4f ms, timer 0 %.4f ms\n", times.frameMs, times.timerMs[0]);

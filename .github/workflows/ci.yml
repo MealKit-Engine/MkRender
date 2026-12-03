@@ -19,8 +19,16 @@ jobs:
           # vcvars64 into the job environment
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^[^=]+=' } | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      # The Windows SDK dxc can't produce SPIR-V: the pinned official release (the same as MealKit's cmake/Dxc.cmake)
+      - name: DXC
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip -OutFile dxc.zip
+          if ((Get-FileHash dxc.zip -Algorithm SHA256).Hash -ne "ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1") { throw "DXC hash mismatch" }
+          Expand-Archive dxc.zip "$env:RUNNER_TEMP/dxc"
+          "MKRENDER_DXC=$("$env:RUNNER_TEMP/dxc/bin/x64/dxc.exe".Replace('\','/'))" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKRHI_BACKEND=${{ matrix.backend }}
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKRHI_BACKEND=${{ matrix.backend }} -DMKRENDER_DXC="${{ env.MKRENDER_DXC }}"
       - name: Build
         run: cmake --build build
       - name: Test (no GPU)

@@ -6,6 +6,19 @@ namespace {
 // When new text is shown on screen, add its Korean here: mkrender_strings_test fails on tr("...") text without a line.
 // Korean follows engine docs/TOOL_DESIGN.md section 4: short, plain words, sentences in 해요체, buttons and menu items a verb noun
 constexpr mkkit::Translation kKorean[] = {
+    // Composition
+    {"Composition", "조합"},
+    {"Saved to assets/game.compose at once. Takes effect at the next play.", "assets/game.compose에 바로 저장해요. 다음 플레이부터 적용돼요."},
+    {"No list of the game's systems yet: open the project in the MealKit editor once, or run <game>_headless --write-kinds.", "게임의 시스템 목록이 아직 없어요. MealKit 에디터에서 프로젝트를 한 번 열거나 <game>_headless --write-kinds를 실행하세요."},
+    {"Undo last change", "마지막 변경 되돌리기"},
+    {"Events: %s", "이벤트: %s"},
+    {"Take this system off the kind", "이 종류에서 시스템 빼기"},
+    {"The game code has no such system", "게임 코드에 없는 시스템이에요"},
+    {"Add system...", "시스템 붙이기..."},
+    {"%s from", "%s 받는 곳"},
+    {"(its own setting)", "(자기 설정값)"},
+    {"Back to the default", "기본값으로 되돌리기"},
+    {"assets/tables/flow.table names no object yet", "assets/tables/flow.table에 적힌 오브젝트 이름이 아직 없어요"},
     {"Outside the RGB range: shown with less chroma", "RGB 범위 밖: 채도를 낮춰 표시해요"},
     {"Autosaved to %s", "%s에 자동 저장했어요"},
     {"Path", "경로"},

@@ -204,6 +204,13 @@ bool inputString(const char* label, std::string& value) {
 // Label on the left, widget filling the rest: the shared form row (mkkit/Form.h), so every Mk tool lines up the same way
 void row(const char* label) { form::label(label); }
 
+bool readText(const std::string& path, std::string& out) {
+    std::ifstream in(pathOf(path), std::ios::binary);
+    if (!in) return false;
+    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
 struct CaptureJob {
     App* app;
     std::string path;
@@ -1950,6 +1957,7 @@ void App::frame(f64 dt) {
     }
     drawInspector();
     drawEnvironment();
+    drawComposition();
     drawLookDev();
     drawStats();
     drawOverlay();
@@ -1985,6 +1993,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Assets", leftBottom);
     ImGui::DockBuilderDockWindow("###Inspector", right);
     ImGui::DockBuilderDockWindow("###Environment", right);
+    ImGui::DockBuilderDockWindow("###Composition", right);
     ImGui::DockBuilderDockWindow("###Look Dev", right);
     ImGui::DockBuilderFinish(dockspace);
 }
@@ -2080,6 +2089,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Hierarchy"), "###Hierarchy"),
         window(trn("Inspector"), "###Inspector"),
         window(trn("Environment"), "###Environment"),
+        window(trn("Composition"), "###Composition"),
         window(trn("Assets"), "###Assets"),
         window(trn("Stats"), "###Stats"),
         window(trn("Look Dev"), "###Look Dev"),
@@ -2727,6 +2737,20 @@ void App::drawFields(Entity& e) {
         } else if (kf && kf->type == "vec3" &&
                    std::sscanf(value.c_str(), "%f %f %f", &v3[0], &v3[1], &v3[2]) == 3) {
             if (ImGui::DragFloat3("##v", v3, 0.05f)) value = floatsText(v3, 3);
+        } else if (kf && kf->hint.find("pick=list:flow.from") != std::string::npos) {
+            // The names flow rows listen to; a new name can still be typed before its row exists
+            ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - ImGui::GetFrameHeight());
+            inputString("##v", value);
+            ImGui::SameLine(0.0f, 0.0f);
+            if (ImGui::BeginCombo("##names", "", ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft)) {
+                std::string table;
+                readText(utf8Of(pathOf(m_project) / "assets" / "tables" / "flow.table"), table);
+                const std::set<std::string> names = flowSources(table);
+                if (names.empty()) ImGui::TextDisabled("%s", tr("assets/tables/flow.table names no object yet"));
+                for (const std::string& name : names)
+                    if (ImGui::Selectable(name.c_str(), name == value)) value = name;
+                ImGui::EndCombo();
+            }
         } else if (kf && (kf->type == "string" || kf->type == "row" || kf->type == "text")) {
             inputString("##v", value);
         } else if (e.is(kKindCamera) && key == "body") enumCombo(bodies, 7);
@@ -2886,6 +2910,193 @@ void App::drawInspector() {
 
             form::section(tr("Fields"));
             drawFields(e);
+        }
+    }
+    ImGui::End();
+}
+
+void App::writeCompose(const std::string& text) {
+    if (text == m_compose) return;
+    const std::string path = utf8Of(pathOf(m_project) / "assets" / "game.compose");
+    std::ofstream out(pathOf(path), std::ios::binary);
+    out << text;
+    out.close();
+    if (!out) {
+        log("Cannot write " + path);
+        return;
+    }
+    m_compose = text;
+    m_composeTime = fileTime(path);
+}
+
+void App::drawComposeSetting(const std::string& kind, const ComposeUse& use, const KindField& field) {
+    const std::string* set = nullptr;
+    for (const auto& [key, value] : use.settings)
+        if (key == field.path) set = &value;
+    std::string value = set ? *set : field.value;
+    const std::string id = kind + "/" + use.system + "/" + field.path;
+    ImGui::PushID(field.path.c_str());
+    // Parts of a list ("effect[1].percent") share their list's label, so the path tells them apart
+    row(field.path.find('[') == std::string::npos ? field.label.c_str() : field.path.c_str());
+    ImGui::SetItemTooltip("%s (%s)", field.path.c_str(), field.type.c_str());
+    ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
+    const auto apply = [&](const std::string& text) {
+        m_composeUndo.push_back(m_compose);
+        writeCompose(composeSet(m_compose, kind, use.system, field.path, &text));
+    };
+    if (field.readOnly) {
+        ImGui::TextDisabled("%s", value.c_str());
+    } else if (field.type == "bool") {
+        bool on = value == "true";
+        if (checkbox("##v", &on)) apply(on ? "true" : "false");
+    } else if (field.type == "enum" && !field.enumNames.empty()) {
+        if (ImGui::BeginCombo("##v", value.c_str())) {
+            for (const std::string& name : field.enumNames)
+                if (ImGui::Selectable(name.c_str(), name == value)) apply(name);
+            ImGui::EndCombo();
+        }
+    } else {
+        // Typed values are written when the widget is left, not on every key
+        std::string text = m_composeEditId == id ? m_composeEdit : value;
+        if (inputString("##v", text)) {
+            m_composeEditId = id;
+            m_composeEdit = text;
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit() && m_composeEditId == id) {
+            f32 number = 0.0f;
+            const bool numeric = field.type == "int" || field.type == "uint" || field.type == "float" || field.type == "seconds";
+            if (!numeric || parseFloat(m_composeEdit, number)) apply(m_composeEdit);
+            else log("Not a number: " + m_composeEdit);
+            m_composeEditId.clear();
+        }
+    }
+    if (set) {
+        ImGui::SameLine();
+        if (iconButton(kIconRemove, tr("Back to the default"))) {
+            m_composeUndo.push_back(m_compose);
+            writeCompose(composeSet(m_compose, kind, use.system, field.path, nullptr));
+        }
+    }
+    ImGui::PopID();
+}
+
+void App::drawComposeInput(const ComposeKind& kind, const ComposeUse& use, const std::string& input) {
+    std::string from;
+    for (const auto& [key, value] : use.settings)
+        if (key == input && !value.empty() && value[0] == '@') from = value;
+    ImGui::PushID(input.c_str());
+    row(trf("%s from", input.c_str()).c_str());
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##from", from.empty() ? tr("(its own setting)") : from.c_str() + 1)) {
+        const auto set = [&](const std::string* value) {
+            m_composeUndo.push_back(m_compose);
+            writeCompose(composeSet(m_compose, kind.name, use.system, input, value));
+        };
+        if (ImGui::Selectable(tr("(its own setting)"), from.empty()) && !from.empty()) set(nullptr);
+        for (const ComposeUse& other : kind.uses)
+            for (const SystemInfo& s : m_systems)
+                if (s.name == other.system && other.system != use.system)
+                    for (const std::string& output : s.outputs) {
+                        const std::string value = "@" + s.name + "." + output;
+                        if (ImGui::Selectable(value.c_str() + 1, value == from) && value != from) set(&value);
+                    }
+        ImGui::EndCombo();
+    }
+    ImGui::PopID();
+}
+
+void App::drawComposition() {
+    if (m_composeProject != m_project) {
+        m_composeProject = m_project;
+        m_composeTime = m_systemsTime = {};
+        m_compose.clear();
+        m_systems.clear();
+        m_composeUndo.clear();
+    }
+    if (m_project.empty()) return;
+    // Both files change outside: the MealKit editor reorders the one and writes the other
+    const std::string composePath = utf8Of(pathOf(m_project) / "assets" / "game.compose");
+    if (const auto time = fileTime(composePath); time != m_composeTime) {
+        m_composeTime = time;
+        std::string text;
+        readText(composePath, text);
+        if (text != m_compose) m_composeUndo.clear();
+        m_compose = text;
+    }
+    const std::string systemsPath = utf8Of(pathOf(m_project) / "build" / "editor" / "systems.txt");
+    if (const auto time = fileTime(systemsPath); time != m_systemsTime) {
+        m_systemsTime = time;
+        std::string error;
+        if (!loadSystems(systemsPath, m_systems, error)) m_systems.clear();
+    }
+    if (m_compose.empty()) return;
+
+    if (const ImGuiWindow* inspector = ImGui::FindWindowByName("###Inspector"); inspector && inspector->DockId)
+        ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
+    if (ImGui::Begin(panelTitle(kIconTree, "Composition").c_str())) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", tr("Saved to assets/game.compose at once. Takes effect at the next play."));
+        ImGui::PopStyleColor();
+        if (m_systems.empty())
+            ImGui::TextWrapped("%s", tr("No list of the game's systems yet: open the project in the MealKit editor once, or run <game>_headless --write-kinds."));
+        ImGui::BeginDisabled(m_composeUndo.empty());
+        if (ImGui::Button(tr("Undo last change"))) {
+            const std::string previous = m_composeUndo.back();
+            m_composeUndo.pop_back();
+            writeCompose(previous);
+        }
+        ImGui::EndDisabled();
+        const std::vector<ComposeKind> composed = composeKinds(m_compose); // a copy: edits below rewrite the text
+        const auto info = [this](const std::string& name) -> const SystemInfo* {
+            for (const SystemInfo& s : m_systems)
+                if (s.name == name) return &s;
+            return nullptr;
+        };
+        for (const ComposeKind& kind : composed) {
+            ImGui::PushID(kind.name.c_str());
+            form::section(kind.name.c_str());
+            for (const ComposeUse& use : kind.uses) {
+                ImGui::PushID(use.system.c_str());
+                const SystemInfo* system = info(use.system);
+                const bool open = ImGui::TreeNodeEx("##use", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap, "%s", use.system.c_str());
+                if (system && !system->events.empty() && ImGui::IsItemHovered()) {
+                    std::string list;
+                    for (const std::string& e : system->events) list += (list.empty() ? "" : ", ") + e;
+                    ImGui::SetTooltip(tr("Events: %s"), list.c_str());
+                }
+                ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::GetFrameHeight());
+                if (iconButton(kIconRemove, tr("Take this system off the kind"))) {
+                    m_composeUndo.push_back(m_compose);
+                    writeCompose(composeRemove(m_compose, kind.name, use.system));
+                }
+                if (!m_systems.empty() && (!system || !system->component))
+                    ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", tr("The game code has no such system"));
+                if (open) {
+                    if (system) {
+                        for (const std::string& input : system->inputs) drawComposeInput(kind, use, input);
+                        for (const KindField& field : system->fields) {
+                            const bool fed = std::any_of(use.settings.begin(), use.settings.end(), [&](const auto& set) {
+                                return set.first == field.path && !set.second.empty() && set.second[0] == '@';
+                            });
+                            if (!fed) drawComposeSetting(kind.name, use, field); // else its input row says where from
+                        }
+                    }
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##add", tr("Add system..."), ImGuiComboFlags_HeightLarge)) {
+                for (const SystemInfo& s : m_systems) {
+                    const bool used = std::any_of(kind.uses.begin(), kind.uses.end(), [&](const ComposeUse& u) { return u.system == s.name; });
+                    if (s.component && !used && ImGui::Selectable(s.name.c_str())) {
+                        m_composeUndo.push_back(m_compose);
+                        writeCompose(composeAdd(m_compose, kind.name, s.name));
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::PopID();
         }
     }
     ImGui::End();

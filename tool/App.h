@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Assets.h"
+#include "ComposeFile.h"
 #include "SceneFile.h"
 
 #include "mkrender/DrawList.h"
@@ -171,6 +172,17 @@ private:
     void drawInspector();
     void drawFields(Entity& e);
     void drawEnvironment();
+    // Composition (only for projects with assets/game.compose): the systems of each object kind and their settings, written to
+    // the file at once. The systems to choose from come from build/editor/systems.txt.
+    void drawComposition();
+    void drawComposeSetting(const std::string& kind, const ComposeUse& use, const KindField& field);
+    void drawComposeInput(const ComposeKind& kind, const ComposeUse& use, const std::string& input); // which output feeds it
+    void writeCompose(const std::string& text);
+    std::string m_compose;                // assets/game.compose, empty without the file
+    std::vector<std::string> m_composeUndo;
+    std::filesystem::file_time_type m_composeTime{}, m_systemsTime{};
+    std::vector<SystemInfo> m_systems;
+    std::string m_composeProject, m_composeEdit, m_composeEditId; // the project they are of; text being typed and its widget
     void drawStats();
     void drawOverlay();
     void drawGizmo();

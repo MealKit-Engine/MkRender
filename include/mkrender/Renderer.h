@@ -115,6 +115,7 @@ static_assert(sizeof(Sprite) == 96, "Sprite must match the HLSL layout");
 inline constexpr u32 kSpriteFlipX = 1u;
 inline constexpr u32 kSpriteFlipY = 2u;
 inline constexpr u32 kSpritePoint = 4u; // nearest texel (pixel art) instead of linear filtering
+inline constexpr u32 kSpriteLit = 8u;   // multiplied by ambient plus the frame's point lights (FrameParams::lights, no shadows); unlit sprites never read them
 inline constexpr u32 kMaxSpritesPerFrame = 8192; // beyond this, the last in draw order are dropped (640 KB of the upload ring)
 
 // Screen area (pixels) to draw 3D in. Whole window if width is 0.

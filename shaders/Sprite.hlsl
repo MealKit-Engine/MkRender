@@ -2,6 +2,8 @@
 // tested without writes, already sorted back to front. One instance = one quad (6 vertices via SV_VertexID, no vertex
 // buffer). Textures hold premultiplied alpha in sRGB (render/Sprites.h), so the output is premultiplied too.
 // The effects (render::Sprite brightness ... mosaic) are Scratch's graphic effects, in its order; all 0 skips them.
+// Flag 8 (kSpriteLit) lights the sprite: ambient (the sky/ground colours' mean, or the HDRI's average) plus every point light of the frame
+// (the same table and falloff as Forward.hlsl, no normals: a sprite faces the camera). Without the flag the pixel shader never reads the lights.
 
 #include "Bindless.hlsli"
 
@@ -65,6 +67,7 @@ struct VSOutput
     nointerpolation float4 uvRect : TEXCOORD2; // u0 v0 u1 v1
     nointerpolation float4 effects : TEXCOORD3;
     nointerpolation float brightness : TEXCOORD4;
+    float3 worldPos : TEXCOORD5;
 };
 
 VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
@@ -90,6 +93,7 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     o.uvRect = s.uv;
     o.effects = s.effects;
     o.brightness = s.brightness;
+    o.worldPos = world;
     return o;
 }
 
@@ -161,6 +165,31 @@ float3 recolor(float4 texel, float hueShift, float brightness)
     return srgbToLinear(c) * texel.a;
 }
 
+// Ambient + point lights at a world position (FrameConstants offsets: skyColor 112, groundColor 128, env 288, envParams 304, sh[0] 320, lights 480)
+float3 spriteLight(float3 worldPos)
+{
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    uint f = pc.frameOffset;
+    float3 ambient;
+    if (b.Load(f + 300) != 0) // an HDRI: its average (SH band 0) times the intensity
+        ambient = max(loadFloat4(b, f + 320).rgb * 0.282095, 0.0) * loadFloat4(b, f + 304).x;
+    else
+        ambient = 0.5 * (loadFloat4(b, f + 112).rgb + loadFloat4(b, f + 128).rgb);
+    uint2 lights = b.Load2(f + 480); // x = table offset, y = count
+    float3 sum = ambient;
+    [loop] for (uint i = 0; i < lights.y; ++i)
+    {
+        uint o = lights.x + i * 32;
+        float4 pr = loadFloat4(b, o);
+        float3 radiance = loadFloat3(b, o + 16);
+        float3 toLight = pr.xyz - worldPos;
+        float d2 = dot(toLight, toLight);
+        float window = saturate(1.0 - (d2 * d2) / (pr.w * pr.w * pr.w * pr.w));
+        sum += radiance * (window * window / (d2 + 1.0));
+    }
+    return sum;
+}
+
 float4 PSMain(VSOutput input) : SV_Target
 {
     float hueShift = input.effects.x, fisheye = input.effects.y, whirl = input.effects.z, mosaic = input.effects.w;
@@ -188,5 +217,7 @@ float4 PSMain(VSOutput input) : SV_Target
     float a = texel.a * input.color.a;
     if (a <= 0.002) discard;
     if (hueShift != 0.0 || input.brightness != 0.0) texel.rgb = recolor(texel, hueShift, input.brightness);
-    return float4(texel.rgb * input.color.rgb * input.color.a, a);
+    float3 rgb = texel.rgb * input.color.rgb * input.color.a;
+    if (input.texFlags.y & 8) rgb *= spriteLight(input.worldPos);
+    return float4(rgb, a);
 }

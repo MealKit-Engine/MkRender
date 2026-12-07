@@ -80,11 +80,13 @@ struct Particle {
     f32 size = 0.1f;   // diameter (meters)
     u32 color = 0xFFFFFFFF; // sRGB RGBA8 (rgba()), straight alpha
     f32 rotation = 0.0f; // radians (in screen space)
-    u32 flags = 0;       // kParticleAdditive
+    u32 flags = 0;       // kParticleAdditive; bits 16..31 = soft fade distance in millimeters (kParticleSoftShift, 0 = hard edge)
     f32 softness = 0.5f; // edge blur 0 (hard circle) .. 1 (blurs from the center)
 };
 static_assert(sizeof(Particle) == 32, "Particle must match the HLSL layout");
 inline constexpr u32 kParticleAdditive = 1u;
+inline constexpr u32 kParticleSoftShift = 16u; // flags >> 16: distance (mm, up to 65.5 m) over which the particle fades in front of a surface
+inline constexpr u32 particleSoftFlags(f32 meters) { return meters <= 0.0f ? 0u : (meters >= 65.5f ? 65500u : static_cast<u32>(meters * 1000.0f + 0.5f)) << kParticleSoftShift; }
 inline constexpr u32 kMaxParticlesPerFrame = 16384; // beyond this, from the front (upload ring 512 KB)
 
 // One sprite (96 bytes like HLSL Sprite, shaders/Sprite.hlsl): a textured quad in the world on the plane of its rotation
@@ -359,6 +361,10 @@ public:
     void setToonRamp(const Image* ramp);
     // Point lights used per object (project setting pointLightsPerObject, 1..kMaxLightsPerObject, default 4)
     void setLightsPerObject(u32 count);
+    // Opt-in (off by default, no cost when off): the scene pass stores its depth and particles with a fade distance
+    // (kParticleSoftShift) fade out where they meet a surface. Takes effect from the next frame's scene pass. Not on WebGPU yet
+    void setSoftParticles(bool enabled);
+    bool softParticlesSupported() const; // false on a backend that can't read the scene depth (WebGPU): setSoftParticles then does nothing
     // Sun shadows (project setting). When size/cascade count change, a new shadow map is made (the old one remains)
     void setShadows(const ShadowSettings& shadows);
     const ShadowSettings& shadows() const;

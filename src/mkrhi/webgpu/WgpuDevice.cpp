@@ -1133,6 +1133,8 @@ RenderTarget Device::createDepthTarget(u32 width, u32 height) {
     return {static_cast<u32>(m->targets.size())};
 }
 
+u32 Device::depthTextureIndex(RenderTarget) const { return 0; } // no depth read yet
+
 Texture Device::renderTargetTexture(RenderTarget target) const { return {target ? m->targets[target.id - 1].texture : 0}; }
 
 // ---------------------------------------------------------------- pipelines
@@ -1470,7 +1472,7 @@ void CommandList::beginOverlay() {
     m->backDrawn = true;
 }
 
-void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth) {
+void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth, bool /*keepDepth*/) {
     Device::Impl* m = m_device->impl();
     const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
     wgpu::RenderPassDepthStencilAttachment depth;
@@ -1498,6 +1500,10 @@ void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 
     }
     m->beginPass(rp, t.texture, t.width, t.height);
 }
+
+// Soft particles are not on WebGPU yet: depthTextureIndex is 0, so the renderer never calls these
+void CommandList::beginDepthRead(RenderTarget) {}
+void CommandList::endDepthRead(RenderTarget) {}
 
 void CommandList::endTarget(RenderTarget) { m_device->impl()->endPass(); } // WebGPU tracks texture usage itself
 

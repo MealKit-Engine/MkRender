@@ -112,6 +112,7 @@ struct Device::Impl {
         VkImage depthImage = VK_NULL_HANDLE;
         VmaAllocation depthAllocation = VK_NULL_HANDLE;
         VkImageView depthView = VK_NULL_HANDLE;
+        u32 depthSlot = 0; // scene targets: bindless slot of the depth view (read in DEPTH_STENCIL_READ_ONLY_OPTIMAL)
         u32 width = 0, height = 0;
         bool depthOnly = false; // createDepthTarget: the depth image is textures[texture - 1] itself
         VkFormat format = VK_FORMAT_UNDEFINED; // color format (render pass key)
@@ -132,6 +133,7 @@ struct Device::Impl {
         VkFormat color, depth;
         VkAttachmentLoadOp colorLoad, depthLoad;
         VkAttachmentStoreOp depthStore;
+        bool depthReadOnly; // depth bound in DEPTH_STENCIL_READ_ONLY_OPTIMAL (sampled in the same pass)
         VkRenderPass pass;
     };
     std::vector<RenderPassEntry> renderPasses;
@@ -163,7 +165,7 @@ struct Device::Impl {
     void destroySwapchain();
     void endRendering();
     VkRenderPass renderPass(VkFormat color, VkFormat depth, VkAttachmentLoadOp colorLoad, VkAttachmentLoadOp depthLoad,
-                            VkAttachmentStoreOp depthStore);
+                            VkAttachmentStoreOp depthStore, bool depthReadOnly = false);
     void beginPass(VkRenderPass pass, VkImageView color, VkImageView depth, u32 width, u32 height, const f32* clearColor, f32 clearDepth);
     void forgetView(VkImageView view);
     std::string createSurface(void* window);

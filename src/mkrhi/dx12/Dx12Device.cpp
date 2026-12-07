@@ -807,8 +807,8 @@ RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) 
         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
         HR(m->device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&target.dsvHeap)));
         D3D12_RESOURCE_DESC dd = td;
-        dd.Format = kDepthFormat;
-        dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+        dd.Format = DXGI_FORMAT_R32_TYPELESS; // writes use the D32 view, soft particles read an R32 view
+        dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         D3D12_CLEAR_VALUE depthClear{};
         depthClear.Format = kDepthFormat;
         HR(m->device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_DEPTH_WRITE,
@@ -817,6 +817,16 @@ RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) 
         dsv.Format = kDepthFormat;
         dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
         m->device->CreateDepthStencilView(target.depth.Get(), &dsv, target.dsvHeap->GetCPUDescriptorHandleForHeapStart());
+        HR(m->device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&target.dsvReadHeap)));
+        dsv.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
+        m->device->CreateDepthStencilView(target.depth.Get(), &dsv, target.dsvReadHeap->GetCPUDescriptorHandleForHeapStart());
+        target.depthSlot = m->allocTextureSlot();
+        D3D12_SHADER_RESOURCE_VIEW_DESC ds{};
+        ds.Format = DXGI_FORMAT_R32_FLOAT;
+        ds.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        ds.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        ds.Texture2D.MipLevels = 1;
+        m->device->CreateShaderResourceView(target.depth.Get(), &ds, m->srvCpu(target.depthSlot));
     }
 
     m->textures.push_back(std::move(color));
@@ -832,6 +842,7 @@ void Device::destroyRenderTarget(RenderTarget target) {
     m->waitIdle();
     Impl::TextureEntry& color = m->textures[t.texture - 1];
     m->freeTextureSlot(color.slot);
+    if (t.depthSlot) m->freeTextureSlot(t.depthSlot);
     color = {};
     t = {};
 }
@@ -876,6 +887,12 @@ RenderTarget Device::createDepthTarget(u32 width, u32 height) {
     target.texture = static_cast<u32>(m->textures.size());
     m->targets.push_back(std::move(target));
     return {static_cast<u32>(m->targets.size())};
+}
+
+// g_textures[] starts at descriptor slot kMaxBuffers (like textureIndex); 0 = no readable depth. The slot follows the target's color slot, so it is never 0 here
+u32 Device::depthTextureIndex(RenderTarget target) const {
+    const u32 slot = target ? m->targets[target.id - 1].depthSlot : 0;
+    return slot ? slot - kMaxBuffers : 0;
 }
 
 Texture Device::renderTargetTexture(RenderTarget target) const { return {target ? m->targets[target.id - 1].texture : 0}; }
@@ -1218,7 +1235,7 @@ void CommandList::beginOverlay() {
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
 }
 
-void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth) {
+void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth, bool /*keepDepth: depth always stays in DX12*/) {
     Device::Impl* m = m_device->impl();
     ID3D12GraphicsCommandList* list = m->list.Get();
     const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
@@ -1243,6 +1260,31 @@ void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 
         list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     }
     if (clearColor) list->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
+}
+
+// Soft particles: the depth becomes readable by pixel shaders while still bound read-only for the depth test
+void CommandList::beginDepthRead(RenderTarget target) {
+    Device::Impl* m = m_device->impl();
+    const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
+    if (!t.dsvReadHeap) return;
+    const D3D12_RESOURCE_BARRIER toRead = transition(t.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                                     D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    m->list->ResourceBarrier(1, &toRead);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = t.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    const D3D12_CPU_DESCRIPTOR_HANDLE dsv = t.dsvReadHeap->GetCPUDescriptorHandleForHeapStart();
+    m->list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
+}
+
+void CommandList::endDepthRead(RenderTarget target) {
+    Device::Impl* m = m_device->impl();
+    const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
+    if (!t.dsvReadHeap) return;
+    const D3D12_RESOURCE_BARRIER toWrite = transition(t.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                                      D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    m->list->ResourceBarrier(1, &toWrite);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = t.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    const D3D12_CPU_DESCRIPTOR_HANDLE dsv = t.dsvHeap->GetCPUDescriptorHandleForHeapStart();
+    m->list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
 }
 
 void CommandList::endTarget(RenderTarget target) {

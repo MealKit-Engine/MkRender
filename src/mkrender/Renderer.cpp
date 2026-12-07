@@ -63,8 +63,27 @@ struct FrameConstants {
     f32 shadowForward[4]; // camera forward direction xyz (cascade selection: forward distance), 0
     f32 shadowSplits[4];  // cascade 0 end distance, last cascade end distance, world size of cascade 0/1 texels (normal offset)
     u32 shadow[4];        // shadow map texture (bindless), cascade count (0 = no shadows), size of one cascade, 0
+    f32 depthParams[4];   // scene depth → view depth (soft particles, linearDepthParams): perspective: x = a, y = b, w = 1 (b / (z - a)); orthographic: z = 1 / scale, w = 0 (-z / scale)
 };
-static_assert(sizeof(FrameConstants) == 672);
+static_assert(sizeof(FrameConstants) == 688);
+
+// Depth buffer value → view depth in meters, from viewProj alone (row vectors: clip.z = p·col2 + m32, clip.w = p·col3 + m33).
+// Perspective: col2.xyz = (P22/P23)·col3.xyz, so z = a + b / w with a = col2·col3 / |col3|², b = m32 − a·m33, and w / |col3| is the
+// view depth. Orthographic (col3.xyz = 0): z changes by |col2| per meter, reversed-Z (farther = smaller), so −z / |col2| up to a constant
+void linearDepthParams(const f32 m[4][4], f32 out[4]) {
+    const f32 c2[3] = {m[0][2], m[1][2], m[2][2]}, c3[3] = {m[0][3], m[1][3], m[2][3]};
+    const f32 c3c3 = c3[0] * c3[0] + c3[1] * c3[1] + c3[2] * c3[2];
+    const f32 c2c2 = c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2];
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    if (c3c3 > 1e-12f) {
+        const f32 a = (c2[0] * c3[0] + c2[1] * c3[1] + c2[2] * c3[2]) / c3c3;
+        out[0] = a;
+        out[1] = (m[3][2] - a * m[3][3]) / std::sqrt(c3c3);
+        out[3] = 1.0f;
+    } else if (c2c2 > 1e-12f) {
+        out[2] = 1.0f / std::sqrt(c2c2);
+    }
+}
 
 // 4×4 inverse (row-major, row vector convention kept). Identity for singular matrices
 void invert(const f32 m[16], f32 out[16]) {
@@ -345,6 +364,10 @@ struct Renderer::Impl {
 
     // The main view 3D target is bound on first draw (so the shadow pass can draw to another target first)
     bool sceneBound = false;
+    // Soft particles (opt-in, Renderer::setSoftParticles): the scene pass keeps its depth so the particle pass can read it
+    bool softParticles = false;
+    mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
+    f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
     f32 sceneViewport[4] = {};
     bool sceneSky = false;
@@ -921,7 +944,12 @@ void Renderer::Impl::ensureScene() {
     shadowPending = false; // no shadow map drawing after binding the main view (this frame's is empty or already drawn)
     mkrhi::CommandList& cmd = device.cmd();
     beginPass(GpuPass::Opaque);
-    cmd.beginTarget(mainChain.scene, sceneClear, 0.0f); // HDR scene target, reversed-Z: far is 0
+    cmd.beginTarget(mainChain.scene, sceneClear, 0.0f, softParticles); // HDR scene target, reversed-Z: far is 0
+    depthTarget = softParticles && device.depthTextureIndex(mainChain.scene) ? mainChain.scene : mkrhi::RenderTarget{};
+    depthViewport[0] = sceneViewport[0] * sceneScale;
+    depthViewport[1] = sceneViewport[1] * sceneScale;
+    depthViewport[2] = std::max(1.0f, sceneViewport[2] * sceneScale);
+    depthViewport[3] = std::max(1.0f, sceneViewport[3] * sceneScale);
     cmd.useTextures(sceneTextures.data(), static_cast<u32>(sceneTextures.size()));
     cmd.setViewport(sceneViewport[0] * sceneScale, sceneViewport[1] * sceneScale, std::max(1.0f, sceneViewport[2] * sceneScale),
                     std::max(1.0f, sceneViewport[3] * sceneScale));
@@ -1099,6 +1127,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     std::memcpy(fc.wind, windValues, sizeof(windValues));
     fc.style[0] = device.textureIndex(toonRamp);
     invert(&p.viewProj.m[0][0], fc.invViewProj);
+    linearDepthParams(p.viewProj.m, fc.depthParams);
     if (p.environment && p.environment <= environments.size()) {
         const Environment& e = environments[p.environment - 1];
         const u32 env[4] = {e.sky, e.reflect, e.reflectMips, 1u};
@@ -1448,13 +1477,18 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
 
     const Vec3 sky = p.fogColor;
     const f32 clear[4] = {sky.x, sky.y, sky.z, 1.0f};
-    cmd.beginTarget(chain.scene, clear, 0.0f);
+    cmd.beginTarget(chain.scene, clear, 0.0f, m->softParticles);
+    m->depthTarget = m->softParticles && m->device.depthTextureIndex(chain.scene) ? chain.scene : mkrhi::RenderTarget{};
+    m->depthViewport[0] = m->depthViewport[1] = 0.0f;
+    m->depthViewport[2] = static_cast<f32>(chain.width);
+    m->depthViewport[3] = static_cast<f32>(chain.height);
     cmd.useTextures(m->lastFrameTextures.data(), static_cast<u32>(m->lastFrameTextures.size()));
     const f32 rect[4] = {0.0f, 0.0f, static_cast<f32>(chain.width), static_cast<f32>(chain.height)};
     cmd.setViewport(rect[0], rect[1], rect[2], rect[3]);
     m->drawSky(p);
     cmd.setPipeline(m->scenePipeline());
     list.submit(*this);
+    m->depthTarget = {};
     cmd.endTarget(chain.scene);
     m->runPost(chain, p.post, rect, target, false, p.time);
 
@@ -1604,16 +1638,35 @@ void Renderer::drawParticles(const Particle* particles, u32 count) {
         return;
     }
     std::memcpy(cpu, particles, bytes);
+    // Soft particles: only when the scene pass kept its depth and a particle has a fade distance. Otherwise the shader sees
+    // depthTexture 0 and skips the fade (no pass over the upload copy: that memory may be write-combined, slow to read back)
+    bool soft = false;
+    if (m->depthTarget) {
+        for (u32 i = 0; i < count && !soft; ++i) soft = (particles[i].flags >> kParticleSoftShift) != 0;
+    }
     mkrhi::CommandList& cmd = m->device.cmd();
     const bool vfxPass = m->openPass == static_cast<i32>(GpuPass::Opaque); // offscreen (lookdev) isn't measured separately
     if (vfxPass) m->beginPass(GpuPass::Vfx);
     cmd.setPipeline(m->particles);
-    const ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->frameOffset), static_cast<u32>(offset), 0, 0};
+    ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->frameOffset), static_cast<u32>(offset), 0, 0};
+    if (soft) {
+        cmd.beginDepthRead(m->depthTarget);
+        cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+        cmd.setPipeline(m->particles);
+        push.debugView = m->device.depthTextureIndex(m->depthTarget); // Particle.hlsl: depth texture
+    }
     cmd.pushConstants(&push, sizeof(push));
     cmd.draw(6, count);
+    if (soft) cmd.endDepthRead(m->depthTarget);
     cmd.setPipeline(m->scenePipeline()); // if more 3D is drawn after (drawToTarget etc.)
     m->stats.drawCalls += 1; // the Vfx section lasts until beginOverlay (UI) (particles are last in DrawList::submit)
 }
+
+void Renderer::setSoftParticles(bool enabled) {
+    if (m) m->softParticles = enabled;
+}
+
+bool Renderer::softParticlesSupported() const { return m && m->device.depthTextureIndex(m->mainChain.scene) != 0; }
 
 void Renderer::drawSprites(const Sprite* sprites, u32 count) {
     if (!m || !m->inFrame || !sprites || count == 0) return;

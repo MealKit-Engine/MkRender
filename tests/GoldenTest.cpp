@@ -319,6 +319,8 @@ struct Shot {
     bool sprites; // the 2D front view with sprites instead of the 3D scene
     DebugView view = DebugView{}; // an editor view mode (DebugView::None is an X11 macro here) (built with MKRENDER_DEBUG_VIEWS)
     bool effects = false;         // sprites: the sprite effects instead
+    bool bigParticles = false;    // 3D: large particles cutting into the floor (soft particle shots)
+    bool soft = false;            // Renderer::setSoftParticles(true) with a fade distance on those particles
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -326,6 +328,8 @@ constexpr Shot kShots[] = {
     {"lit_unlit", LightingModel::Unlit, false},
     {"sprites", LightingModel::Unlit, true},
     {"sprite_effects", LightingModel::Unlit, true, DebugView{}, true},
+    {"particles_hard", LightingModel::Pbr, false, DebugView{}, false, true, false},
+    {"particles_soft", LightingModel::Pbr, false, DebugView{}, false, true, true},
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -363,6 +367,20 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);
+    if (shot.bigParticles) {
+        // three large discs that cut through the floor: with soft particles the cut line fades, without it stays a hard line
+        std::vector<Particle> big;
+        for (int i = 0; i < 3; ++i) {
+            Particle p;
+            p.position = {1.6f + 1.1f * static_cast<f32>(i), 0.3f, -2.6f + 0.5f * static_cast<f32>(i)};
+            p.size = 2.2f;
+            p.color = rgba(255, 70, 50, 235);
+            p.softness = 0.1f;
+            if (shot.soft) p.flags |= particleSoftFlags(0.8f);
+            big.push_back(p);
+        }
+        list.addParticles(big.data(), big.size());
+    }
 }
 
 // ---------------------------------------------------------------- images
@@ -522,10 +540,16 @@ int main(int argc, char** argv) {
         bool done = false;
     } captured;
     int failures = 0;
+    Image hardParticles; // particles_hard's capture, compared with particles_soft
     DrawList list;
     std::vector<PointLight> lights;
     for (const Shot& shot : kShots) {
+        if (shot.soft && !renderer.softParticlesSupported()) {
+            std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
+            continue;
+        }
         renderer.setLightingModel(shot.lighting);
+        renderer.setSoftParticles(shot.soft);
         captured = {};
         for (int frame = 0; frame < kFrames; ++frame) {
             pumpMessages(window);
@@ -580,6 +604,19 @@ int main(int argc, char** argv) {
             const bool ok = inspected && worst <= 3;
             std::printf("%s %s: pixel inspector (final color within %d of the capture)\n", ok ? "OK  " : "FAIL", shot.name, worst);
             failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "particles_hard") == 0) hardParticles = captured.image;
+        if (std::strcmp(shot.name, "particles_soft") == 0 && !hardParticles.rgba.empty()) {
+            // The fade must change the picture where the discs meet the floor, and nowhere else much
+            size_t differing = 0;
+            for (size_t i = 0; i + 3 < hardParticles.rgba.size() && i + 3 < captured.image.rgba.size(); i += 4) {
+                int worst = 0;
+                for (int c = 0; c < 3; ++c) worst = std::max(worst, std::abs(static_cast<int>(hardParticles.rgba[i + c]) - static_cast<int>(captured.image.rgba[i + c])));
+                differing += worst > 12 ? 1 : 0;
+            }
+            const bool changed = differing >= 300 && differing < static_cast<size_t>(kWidth) * kHeight / 4;
+            std::printf("%s particles_soft: %zu pixels differ from particles_hard (expected 300 up to a quarter of the image)\n", changed ? "OK  " : "FAIL", differing);
+            failures += changed ? 0 : 1;
         }
         const std::filesystem::path golden = goldenDir / (std::string(shot.name) + ".png");
         if (update) {

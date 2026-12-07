@@ -10,17 +10,20 @@ struct Particle // 32 bytes (render::Particle)
     float size;     // diameter (meters)
     uint color;     // sRGB RGBA8, straight alpha
     float rotation; // radians
-    uint flags;     // 1 = additive
+    uint flags;     // bit 0 = additive, bits 16..31 = soft fade distance in millimeters (0 = hard edge)
     float softness; // edge blur 0..1
 };
 
 struct PushConstants // same layout as Renderer.cpp ForwardPush
 {
     uint ring;
-    uint frameOffset;    // FrameConstants (Forward.hlsl): viewProj 0, cameraPos 64, fogColor 160
+    uint frameOffset;    // FrameConstants (Forward.hlsl): viewProj 0, cameraPos 64, fogColor 160, depthParams 672
     uint particleOffset; // Particle array offset
+    uint depthTexture;   // soft particles: scene depth (g_textures index), 0 = not readable this draw
     uint3 pad;
-    uint2 pad2;
+    uint pad2;
+    float4 pad3;
+    float4 pad4;
 };
 [[vk::push_constant]] ConstantBuffer<PushConstants> pc : register(b0);
 
@@ -44,6 +47,7 @@ struct VSOutput
     float2 local : LOCAL; // -1..1 (inside the quad)
     nointerpolation float4 color : COLOR; // linear rgb, alpha
     nointerpolation float2 style : STYLE; // x = additive, y = blur
+    nointerpolation float soft : SOFT;    // fade distance (meters), 0 = off
     float fog : FOG;
 };
 
@@ -74,8 +78,17 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     float3 srgb = float3(p.color & 0xFF, (p.color >> 8) & 0xFF, (p.color >> 16) & 0xFF) / 255.0;
     o.color = float4(srgb * srgb, (p.color >> 24) / 255.0); // sRGB -> linear approximation (same as Forward.hlsl)
     o.style = float2(p.flags & 1, saturate(p.softness));
+    o.soft = float(p.flags >> 16) * 0.001;
     o.fog = exp(-fogDensity * length(cameraPos - p.position)); // 1 = no fog
     return o;
+}
+
+// View depth (meters) of a depth buffer value, from FrameConstants.depthParams (Renderer.cpp linearDepthParams): perspective b / (z − a),
+// orthographic −z / scale. Only differences are used, so the orthographic constant doesn't matter. Two divides instead of two
+// inverse view-projections per pixel; the fade is measured along the view direction (like Unity), not along the pixel's ray
+float linearDepth(float4 params, float z)
+{
+    return params.w > 0.5 ? params.y / (z - params.x) : -z * params.z;
 }
 
 float4 PSMain(VSOutput input) : SV_Target
@@ -83,6 +96,14 @@ float4 PSMain(VSOutput input) : SV_Target
     float d = length(input.local);
     if (d >= 1.0) discard;
     float a = input.color.a * (1.0 - smoothstep(1.0 - max(input.style.y, 0.02), 1.0, d)) * input.fog;
+    if (input.soft > 0.0 && pc.depthTexture != 0)
+    {
+        // Soft particle: fade out over `soft` meters in front of the surface behind (the depth is read-only bound, so the test still works)
+        float4 params = loadFloat4(mkBuffer(pc.ring), pc.frameOffset + 672);
+        float sceneZ = mkLoad2D(pc.depthTexture, int2(input.position.xy), 0).r;
+        float behind = linearDepth(params, sceneZ) - linearDepth(params, input.position.z); // sky (z = 0 with an infinite far plane): +inf → no fade
+        a *= saturate(behind / input.soft);
+    }
     float3 rgb = input.color.rgb * a;
     return float4(rgb, input.style.x > 0.5 ? 0.0 : a);
 }

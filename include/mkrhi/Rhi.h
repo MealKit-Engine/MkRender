@@ -228,7 +228,13 @@ public:
     // Binds an offscreen target. If clearColor is nullptr, color isn't cleared and contents are kept (post passes, bloom additive blend).
     // Depth is always cleared to clearDepth. When done, endTarget returns it to the shader-readable state.
     // To draw to the back buffer after that, call beginOverlay again. Depth-only targets don't use clearColor
-    void beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth);
+    // keepDepth: a Scene target's depth is stored when the pass ends (otherwise it is dropped), so beginDepthRead can read it
+    void beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth, bool keepDepth = false);
+    // Soft particles: rebinds a Scene target (begun with keepDepth) with its depth read-only, so shaders may sample the depth
+    // (Device::depthTextureIndex) while depth testing against it. Draw pipelines with depthWrite off only. endDepthRead goes back
+    // to the normal bound target (color and depth kept)
+    void beginDepthRead(RenderTarget target);
+    void endDepthRead(RenderTarget target);
     void endTarget(RenderTarget target);
     void setViewport(f32 x, f32 y, f32 width, f32 height); // back buffer pixels, top-left origin (scissor too)
     // Graphics or compute pipeline (the kind it was created as). A compute pipeline ends the bound target like copies do
@@ -309,6 +315,7 @@ public:
     void destroyRenderTarget(RenderTarget target);
     // Depth-only offscreen target (shadow maps, Target::Shadow pipelines). renderTargetTexture reads that depth as R32 float
     RenderTarget createDepthTarget(u32 width, u32 height);
+    u32 depthTextureIndex(RenderTarget target) const; // Scene targets: g_textures[] index of the depth (R32 float, readable in beginDepthRead), 0 if none
     Texture renderTargetTexture(RenderTarget target) const; // color (depth for depth-only targets, initial state ShaderRead)
     Pipeline createPipeline(const PipelineDesc& desc);
     Pipeline createComputePipeline(const ComputePipelineDesc& desc);

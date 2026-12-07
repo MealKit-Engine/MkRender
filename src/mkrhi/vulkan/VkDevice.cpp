@@ -418,9 +418,10 @@ void Device::Impl::beginOverlay() {
 // Render passes stand in for dynamic rendering (not on 1.1 phones): one per attachment format and load/store combination,
 // made on first use. Attachments stay in their attachment layouts; the explicit barriers around a pass do the transitions
 VkRenderPass Device::Impl::renderPass(VkFormat color, VkFormat depth, VkAttachmentLoadOp colorLoad, VkAttachmentLoadOp depthLoad,
-                                      VkAttachmentStoreOp depthStore) {
+                                      VkAttachmentStoreOp depthStore, bool depthReadOnly) {
     for (const RenderPassEntry& e : renderPasses)
-        if (e.color == color && e.depth == depth && e.colorLoad == colorLoad && e.depthLoad == depthLoad && e.depthStore == depthStore)
+        if (e.color == color && e.depth == depth && e.colorLoad == colorLoad && e.depthLoad == depthLoad && e.depthStore == depthStore &&
+            e.depthReadOnly == depthReadOnly)
             return e.pass;
     VkAttachmentDescription attachments[2] = {};
     u32 count = 0;
@@ -449,7 +450,9 @@ VkRenderPass Device::Impl::renderPass(VkFormat color, VkFormat depth, VkAttachme
         a.storeOp = depthStore;
         a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        a.initialLayout = a.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        a.initialLayout = a.finalLayout =
+            depthReadOnly ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depthRef.layout = a.initialLayout;
         depthRef.attachment = count++;
         subpass.pDepthStencilAttachment = &depthRef;
     }
@@ -474,7 +477,7 @@ VkRenderPass Device::Impl::renderPass(VkFormat color, VkFormat depth, VkAttachme
     ci.pDependencies = dependencies;
     VkRenderPass pass = VK_NULL_HANDLE;
     VK(vkCreateRenderPass(device, &ci, nullptr, &pass));
-    renderPasses.push_back({color, depth, colorLoad, depthLoad, depthStore, pass});
+    renderPasses.push_back({color, depth, colorLoad, depthLoad, depthStore, depthReadOnly, pass});
     return pass;
 }
 
@@ -1214,7 +1217,7 @@ RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) 
         di.arrayLayers = 1;
         di.samples = VK_SAMPLE_COUNT_1_BIT;
         di.tiling = VK_IMAGE_TILING_OPTIMAL;
-        di.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        di.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT; // sampled: soft particles (beginDepthRead)
         VK(vmaCreateImage(m->allocator, &di, &aci, &target.depthImage, &target.depthAllocation, nullptr));
         target.depthView = createView(m->device, target.depthImage, kDepthFormat, VK_IMAGE_ASPECT_DEPTH_BIT);
     }
@@ -1239,6 +1242,13 @@ RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) 
     write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     write.pImageInfo = &imageInfo;
     vkUpdateDescriptorSets(m->device, 1, &write, 0, nullptr);
+    if (target.depthImage) {
+        target.depthSlot = m->allocTextureSlot();
+        const VkDescriptorImageInfo depthInfo{VK_NULL_HANDLE, target.depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        write.dstArrayElement = target.depthSlot;
+        write.pImageInfo = &depthInfo;
+        vkUpdateDescriptorSets(m->device, 1, &write, 0, nullptr);
+    }
     m->textures.push_back(color);
     target.texture = static_cast<u32>(m->textures.size());
     m->targets.push_back(target);
@@ -1257,6 +1267,7 @@ void Device::destroyRenderTarget(RenderTarget target) {
     Impl::TextureEntry& color = m->textures[t.texture - 1];
     vkDestroyImageView(m->device, color.view, nullptr);
     vmaDestroyImage(m->allocator, color.image, color.allocation);
+    if (t.depthSlot) m->freeTextureSlots.push_back(t.depthSlot);
     m->freeTextureSlots.push_back(color.slot);
     color = {};
     t = {};
@@ -1404,6 +1415,8 @@ Texture Device::createTexture(const TextureInit& given) {
     m->textures.push_back(entry);
     return {static_cast<u32>(m->textures.size())};
 }
+
+u32 Device::depthTextureIndex(RenderTarget target) const { return target ? m->targets[target.id - 1].depthSlot : 0; }
 
 u32 Device::textureIndex(Texture texture) const { return m->textures[texture.id - 1].slot; }
 
@@ -1798,7 +1811,7 @@ GpuMemory Device::gpuMemory() const {
 
 void CommandList::beginOverlay() { m_device->impl()->beginOverlay(); }
 
-void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth) {
+void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth, bool keepDepth) {
     Device::Impl* m = m_device->impl();
     m->endRendering();
     VkCommandBuffer list = m->current();
@@ -1820,8 +1833,36 @@ void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 
     // If not cleared, color contents are kept. Scene depth is cleared and not stored
     const VkAttachmentLoadOp colorLoad = clearColor ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     m->beginPass(m->renderPass(t.format, t.depthImage ? kDepthFormat : VK_FORMAT_UNDEFINED, colorLoad, VK_ATTACHMENT_LOAD_OP_CLEAR,
-                               VK_ATTACHMENT_STORE_OP_DONT_CARE),
+                               keepDepth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE),
                  image.view, t.depthImage ? t.depthView : VK_NULL_HANDLE, t.width, t.height, clearColor, clearDepth);
+    m->bound = Device::Impl::Bound::Target;
+}
+
+// Soft particles: ends the scene pass and binds the same color + the depth it stored (beginTarget keepDepth) read-only, so the
+// particle shader can sample the depth it also tests against. endDepthRead puts the normal pass back (color and depth loaded).
+void CommandList::beginDepthRead(RenderTarget target) {
+    Device::Impl* m = m_device->impl();
+    m->endRendering();
+    const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
+    if (!t.depthImage) return;
+    imageBarrier(m->current(), t.depthImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    m->beginPass(m->renderPass(t.format, kDepthFormat, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD,
+                               VK_ATTACHMENT_STORE_OP_STORE, true),
+                 m->textures[t.texture - 1].view, t.depthView, t.width, t.height, nullptr, 0.0f);
+    m->bound = Device::Impl::Bound::Target;
+}
+
+void CommandList::endDepthRead(RenderTarget target) {
+    Device::Impl* m = m_device->impl();
+    m->endRendering();
+    const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
+    if (!t.depthImage) return;
+    imageBarrier(m->current(), t.depthImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    m->beginPass(m->renderPass(t.format, kDepthFormat, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD,
+                               VK_ATTACHMENT_STORE_OP_STORE),
+                 m->textures[t.texture - 1].view, t.depthView, t.width, t.height, nullptr, 0.0f);
     m->bound = Device::Impl::Bound::Target;
 }
 

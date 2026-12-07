@@ -33,7 +33,7 @@ struct Instance // 48 bytes (render::InstanceData)
                      // bit16~23: flash, bit24~31: dissolve progress (render::instanceFlash/instanceDissolve)
 };
 
-struct FrameConstants // 672 bytes (Renderer.cpp FrameConstants)
+struct FrameConstants // 688 bytes (Renderer.cpp FrameConstants)
 {
     float4x4 viewProj;
     float4 cameraPos;
@@ -56,6 +56,7 @@ struct FrameConstants // 672 bytes (Renderer.cpp FrameConstants)
     float4 shadowForward; // camera forward direction (cascade selection)
     float4 shadowSplits;  // x = cascade 0 end distance, y = last cascade end distance, z/w = world size of a cascade 0/1 texel
     uint4 shadow;         // x = shadow map (bindless), y = cascade count (0 = none), z = size of one cascade
+    float4 depthParams;   // depth buffer value → view depth (Particle.hlsl linearDepth)
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
@@ -123,6 +124,7 @@ FrameConstants loadFrame()
     f.shadowForward = loadFloat4(b, o + 624);
     f.shadowSplits = loadFloat4(b, o + 640);
     f.shadow = b.Load4(o + 656);
+    f.depthParams = loadFloat4(b, o + 672);
     return f;
 }
 

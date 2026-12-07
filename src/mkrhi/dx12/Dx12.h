@@ -102,6 +102,8 @@ struct Device::Impl {
         u32 texture = 0; // textures index (Texture::id)
         ComPtr<ID3D12Resource> depth;
         ComPtr<ID3D12DescriptorHeap> rtvHeap, dsvHeap;
+        ComPtr<ID3D12DescriptorHeap> dsvReadHeap; // scene targets: DSV with READ_ONLY_DEPTH (soft particles, beginDepthRead)
+        u32 depthSlot = 0; // scene targets: heap slot of the R32 depth SRV
         bool depthOnly = false; // createDepthTarget: depth is textures[texture - 1] itself (R32 SRV)
     };
     std::vector<TargetEntry> targets;

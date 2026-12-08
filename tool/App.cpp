@@ -3312,11 +3312,12 @@ void App::drawOverlay() {
             const std::vector<Vec3> local = parsePathPoints(e.field("points"));
             const bool closed = e.field("closed") == "true" && local.size() >= 3;
             const ImU32 color = selected ? selectedColor : IM_COL32(120, 230, 160, 200);
-            std::vector<Vec3> world;
+            std::vector<Vec3> world, curve; // world: the control points (handles); curve: what the engine walks (the smooth sampling, or the same points)
             for (const Vec3& p : local) world.push_back(w.position + rotate(w.rotation, {p.x * w.scale.x, p.y * w.scale.y, p.z * w.scale.z}));
-            for (size_t i = 0; i + 1 < world.size() + (closed ? 1u : 0u); ++i) {
+            curve = e.field("smooth") == "true" ? smoothPathPoints(world, closed, std::atoi(e.field("smoothSteps").empty() ? "8" : e.field("smoothSteps").c_str())) : world;
+            for (size_t i = 0; i + 1 < curve.size() + (closed ? 1u : 0u); ++i) {
                 f32 ax, ay, bx, by;
-                if (!project(world[i], ax, ay) || !project(world[(i + 1) % world.size()], bx, by)) continue;
+                if (!project(curve[i], ax, ay) || !project(curve[(i + 1) % curve.size()], bx, by)) continue;
                 dl->AddLine({ax, ay}, {bx, by}, color, selected ? 2.0f : 1.5f);
                 const f32 dx = bx - ax, dy = by - ay, len = std::hypot(dx, dy); // a small arrow in the middle shows the walking direction
                 if (len > 24.0f) {
@@ -4134,6 +4135,14 @@ void App::drawPathInspector(Entity& e) {
     bool closed = e.field("closed") == "true";
     row(tr("Closed loop"));
     if (checkbox("##closed", &closed)) e.setField("closed", closed ? "true" : "false");
+    bool smooth = e.field("smooth") == "true";
+    row(tr("Smooth curve"));
+    if (checkbox("##smooth", &smooth)) e.setField("smooth", smooth ? "true" : "false");
+    if (smooth) {
+        int steps = e.field("smoothSteps").empty() ? 8 : std::atoi(e.field("smoothSteps").c_str());
+        row(tr("Smooth steps"));
+        if (ImGui::DragInt("##smoothSteps", &steps, 0.1f, 2, 32)) e.setField("smoothSteps", std::to_string(std::clamp(steps, 2, 32)));
+    }
     std::vector<Vec3> points = parsePathPoints(e.field("points"));
     bool changed = false;
     f32 length = 0.0f; // in the object's own scale, like the engine's table (whole millimeters, rounded per segment)

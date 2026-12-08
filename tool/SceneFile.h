@@ -150,5 +150,7 @@ TextFields defaultFields(const std::string& kind);
 // A path object's points text ("x y z; x y z"); a piece without three numbers is skipped
 std::vector<Vec3> parsePathPoints(const std::string& text);
 std::string formatPathPoints(const std::vector<Vec3>& points);
+// The Catmull-Rom curve the engine builds for a smooth path (scene::smoothPathPoints: same formula, steps clamped to 2..32)
+std::vector<Vec3> smoothPathPoints(const std::vector<Vec3>& control, bool closed, int steps);
 
 } // namespace mkrender::tool

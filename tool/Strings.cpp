@@ -23,6 +23,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"Autosaved to %s", "%s에 자동 저장했어요"},
     {"Path", "경로"},
     {"Closed loop", "닫힌 고리"},
+    {"Smooth curve", "부드러운 곡선"},
+    {"Smooth steps", "곡선 분할 수"},
     {"Points", "점"},
     {"Add point", "점 추가"},
     {"Remove point", "점 지우기"},

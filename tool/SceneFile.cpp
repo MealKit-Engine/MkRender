@@ -709,6 +709,30 @@ std::string formatSolidTiles(const std::set<int>& tiles) {
     return out;
 }
 
+std::vector<Vec3> smoothPathPoints(const std::vector<Vec3>& control, bool closed, int steps) {
+    const size_t n = control.size();
+    if (n < 3) return control;
+    steps = std::clamp(steps, 2, 32);
+    const size_t segments = closed ? n : n - 1;
+    auto at = [&](long i) {
+        if (closed) return control[static_cast<size_t>(((i % static_cast<long>(n)) + static_cast<long>(n)) % static_cast<long>(n))];
+        return control[static_cast<size_t>(std::clamp<long>(i, 0, static_cast<long>(n) - 1))];
+    };
+    std::vector<Vec3> out;
+    for (size_t i = 0; i < segments; ++i) {
+        const Vec3 p0 = at(static_cast<long>(i) - 1), p1 = at(static_cast<long>(i)), p2 = at(static_cast<long>(i) + 1), p3 = at(static_cast<long>(i) + 2);
+        for (int k = 0; k < steps; ++k) {
+            const f32 t = static_cast<f32>(k) / static_cast<f32>(steps), t2 = t * t, t3 = t2 * t;
+            const f32 w0 = 0.5f * (-t3 + 2.0f * t2 - t), w1 = 0.5f * (3.0f * t3 - 5.0f * t2 + 2.0f), w2 = 0.5f * (-3.0f * t3 + 4.0f * t2 + t),
+                      w3 = 0.5f * (t3 - t2);
+            out.push_back({p0.x * w0 + p1.x * w1 + p2.x * w2 + p3.x * w3, p0.y * w0 + p1.y * w1 + p2.y * w2 + p3.y * w3,
+                           p0.z * w0 + p1.z * w1 + p2.z * w2 + p3.z * w3});
+        }
+    }
+    if (!closed) out.push_back(control.back());
+    return out;
+}
+
 std::vector<Vec3> parsePathPoints(const std::string& text) {
     std::vector<Vec3> points;
     size_t start = 0;

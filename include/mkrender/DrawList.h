@@ -109,15 +109,19 @@ public:
             renderer.addCulled(static_cast<u32>(m_buckets[mesh].size() - visible.size()));
             if (visible.empty()) continue;
             const auto dist2 = [&](const InstanceData& inst) { return lengthSq(inst.position - eye); };
+            const bool blend = renderer.meshBlend(static_cast<MeshId>(mesh));
             if (visible.size() <= kSortedBucketMax)
-                std::sort(visible.begin(), visible.end(),
-                          [&](const InstanceData& a, const InstanceData& b) { return dist2(a) < dist2(b); });
+                std::sort(visible.begin(), visible.end(), [&](const InstanceData& a, const InstanceData& b) {
+                    return blend ? dist2(a) > dist2(b) : dist2(a) < dist2(b); // translucent: far to near
+                });
             f32 nearest = dist2(visible[0]);
             for (const InstanceData& inst : visible) nearest = std::min(nearest, dist2(inst));
-            m_order.push_back({renderer.meshAlphaClip(static_cast<MeshId>(mesh)), nearest, static_cast<u32>(mesh)});
+            m_order.push_back({blend ? 2u : renderer.meshAlphaClip(static_cast<MeshId>(mesh)) ? 1u : 0u, nearest, static_cast<u32>(mesh)});
         }
         std::sort(m_order.begin(), m_order.end(), [](const Order& a, const Order& b) {
-            return a.alphaClip != b.alphaClip ? b.alphaClip : a.dist2 != b.dist2 ? a.dist2 < b.dist2 : a.mesh < b.mesh;
+            if (a.rank != b.rank) return a.rank < b.rank; // opaque, then alpha clip, then translucent
+            if (a.dist2 != b.dist2) return a.rank == 2 ? a.dist2 > b.dist2 : a.dist2 < b.dist2;
+            return a.mesh < b.mesh;
         });
         for (const Order& o : m_order) {
             const auto& visible = m_cull.visible[o.mesh];
@@ -170,7 +174,7 @@ private:
     std::vector<Particle> m_particles;
     mutable CullScratch m_cull; // submit's culling buffers (reused between frames)
     struct Order {
-        bool alphaClip;
+        u32 rank;  // 0 opaque, 1 alpha clip, 2 translucent
         f32 dist2; // nearest visible instance
         u32 mesh;
     };

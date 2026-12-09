@@ -506,7 +506,7 @@ struct Loader {
         if (m.has_clearcoat) warn("clearcoat");
         if (m.has_transmission || m.has_diffuse_transmission || m.has_volume) warn("transmission");
         if (m.has_sheen) warn("sheen");
-        if (m.alpha_mode == cgltf_alpha_mode_blend) warn("alpha blend (drawn opaque)");
+        if (m.alpha_mode == cgltf_alpha_mode_blend) warn("alpha blend (translucent magic, static meshes only)");
         if (m.double_sided) warn("double sided (back faces are culled)");
         if (m.occlusion_texture.texture) warn("occlusion texture");
     }
@@ -592,6 +592,7 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
             md.normalTexture = loader.texture(m->normal_texture, 2);
             md.normalScale = m->normal_texture.scale;
             if (m->alpha_mode == cgltf_alpha_mode_mask) md.alphaCutoff = std::max(m->alpha_cutoff, 1e-3f);
+            if (m->alpha_mode == cgltf_alpha_mode_blend) md.features |= kMaterialBlend;
             std::vector<std::string> problems;
             applyMaterialExtras(m->extras.data, md, problems);
             for (const std::string& p : problems) out.warnings.push_back("material " + name + ": " + p);

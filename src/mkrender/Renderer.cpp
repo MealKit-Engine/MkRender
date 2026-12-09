@@ -13,6 +13,7 @@
 #if MKRENDER_DEBUG_VIEWS
 #include "g_ForwardDebugPS.h"
 #endif
+#include "g_ForwardMagicPS.h"
 #include "g_ForwardPbrPS.h"
 #include "g_ForwardToonPS.h"
 #include "g_ForwardUnlitPS.h"
@@ -252,6 +253,7 @@ struct GpuMesh {
     BoundingSphere bounds;
     bool outline = false; // at least one outline material: drawn once more with the outline pass
     bool skinned = false; // 32-byte vertices (GpuVertex + SkinWeights), drawn with the skin pipeline
+    bool blend = false;   // a kMaterialBlend material (static meshes only): PSMagic pipeline, drawn last back to front, no shadow
     bool alphaClip = false; // an alpha mask or dissolve material (discard turns off early depth: DrawList draws it last)
     std::vector<u16> materials; // material indices its vertices use (updateMaterial recomputes outline/alphaClip)
     Vec3 boxCenter, boxExtent; // GpuVertex position quantization box (ForwardPush)
@@ -278,6 +280,8 @@ struct Renderer::Impl {
     CullScratch shadowCull; // drawShadows' per-cascade culling buffers (reused between frames)
     mkrhi::Pipeline forward[kLightingModelCount]; // one per lighting model (init builds all: switching doesn't hitch)
     mkrhi::Pipeline outline;                      // outline pass (inverted hull)
+    mkrhi::Pipeline magic;                        // translucent magic meshes (PSMagic: premultiplied blend, no depth writes, both faces)
+    mkrhi::PipelineDesc magicDesc;
     // Skinned mesh variants (only the vertex shader differs: SKINNED=1). The two view modes only in debug UI builds
     mkrhi::Pipeline forwardSkin[kLightingModelCount], outlineSkin, shadowSkin, wireSkin, overdrawSkin;
     mkrhi::PipelineDesc forwardSkinDesc[kLightingModelCount], outlineSkinDesc, shadowSkinDesc;
@@ -471,6 +475,7 @@ struct Renderer::Impl {
         }
         const Reload others[] = {
             {"Forward.hlsl", &outline, &outlineDesc, "VSOutline", "PSOutline", ""},
+            {"Forward.hlsl", &magic, &magicDesc, "VSMain", "PSMagic", "LIGHTING_MODEL=1"},
             {"Forward.hlsl", &outlineSkin, &outlineSkinDesc, "VSOutline", "PSOutline", "SKINNED=1"},
             {"Forward.hlsl", &shadowPipeline, &shadowDesc, "VSShadow", "PSShadow", ""},
             {"Forward.hlsl", &shadowSkin, &shadowSkinDesc, "VSShadow", "PSShadow", "SKINNED=1"},
@@ -592,6 +597,12 @@ bool Renderer::init(const RendererDesc& desc) {
     m->outlineDesc.ps = {g_OutlinePS, sizeof(g_OutlinePS)};
     m->outlineDesc.cullFront = true; // only the back faces of the inflated hull: doesn't cover the object in front, remains as a rim around it
     m->outline = m->device.createPipeline(m->outlineDesc);
+    m->magicDesc = forward;
+    m->magicDesc.ps = {g_ForwardMagicPS, sizeof(g_ForwardMagicPS)};
+    m->magicDesc.cullBack = false;
+    m->magicDesc.premultipliedBlend = true;
+    m->magicDesc.depthWrite = false;
+    m->magic = m->device.createPipeline(m->magicDesc);
     if (m->debugViews) {
         m->forwardWire = m->device.createPipeline(m->wireDesc());
         m->forwardOverdraw = m->device.createPipeline(m->overdrawDesc());
@@ -789,11 +800,12 @@ void Renderer::updateMaterial(u32 index, const MaterialData& d) {
     m->materials[index] = toGpu(d);
     for (GpuMesh& mesh : m->meshes) {
         if (std::find(mesh.materials.begin(), mesh.materials.end(), index) == mesh.materials.end()) continue;
-        mesh.outline = mesh.alphaClip = false;
+        mesh.outline = mesh.alphaClip = mesh.blend = false;
         for (u16 i : mesh.materials) {
             const MaterialGpu& mat = m->materials[i];
             mesh.outline |= (mat.features & kMaterialOutline) != 0;
             mesh.alphaClip |= mat.alphaCutoff > 0.0f || (mat.features & kMaterialDissolve) != 0;
+            mesh.blend |= !mesh.skinned && (mat.features & kMaterialBlend) != 0;
         }
     }
 }
@@ -862,6 +874,7 @@ MeshId Renderer::createMesh(const MeshData& data) {
         const MaterialGpu& mat = m->materials[v.material];
         mesh.outline |= (mat.features & kMaterialOutline) != 0;
         mesh.alphaClip |= mat.alphaCutoff > 0.0f || (mat.features & kMaterialDissolve) != 0;
+        mesh.blend |= !mesh.skinned && (mat.features & kMaterialBlend) != 0;
     }
     m->meshes.push_back(mesh);
     return static_cast<MeshId>(m->meshes.size() - 1);
@@ -1048,7 +1061,7 @@ void Renderer::drawShadows(const DrawList& list) {
         cullInstances(*this, buckets, meshCount, frustum, [&](size_t mesh) { return m->meshes[mesh].bounds; }, m->shadowCull);
         for (size_t mesh = 0; mesh < meshCount; ++mesh) {
             const std::vector<InstanceData>& visible = m->shadowCull.visible[mesh];
-            if (visible.empty()) continue;
+            if (visible.empty() || m->meshes[mesh].blend) continue; // translucent magic casts no shadow
             const u64 bytes = visible.size() * sizeof(InstanceData);
             u64 offset = 0;
             u8* cpu = m->device.allocUpload(bytes, kRingAlignment, &offset);
@@ -1608,7 +1621,9 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
     push.paletteOffset = paletteOffset;
     push.highlight = highlight;
     mesh.setBox(push);
+    const bool magicDrawn = mesh.blend && debugView == DebugView::None;
     if (mesh.skinned) cmd.setPipeline(scenePipeline(true));
+    else if (magicDrawn) cmd.setPipeline(magic);
     cmd.pushConstants(&push, sizeof(push));
     cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
     cmd.setIndexBuffer(mesh.indexBuffer);
@@ -1621,7 +1636,7 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
         cmd.drawIndexed(mesh.indexCount, count);
         cmd.setPipeline(scenePipeline());
         stats.drawCalls += 1;
-    } else if (mesh.skinned) {
+    } else if (mesh.skinned || magicDrawn) {
         cmd.setPipeline(scenePipeline());
     }
 }
@@ -1892,6 +1907,7 @@ const RenderStats& Renderer::stats() const {
 BoundingSphere Renderer::meshBounds(MeshId mesh) const {
     return m && mesh < m->meshes.size() ? m->meshes[mesh].bounds : BoundingSphere{};
 }
+bool Renderer::meshBlend(MeshId mesh) const { return m && mesh < m->meshes.size() && m->meshes[mesh].blend; }
 bool Renderer::meshAlphaClip(MeshId mesh) const { return m && mesh < m->meshes.size() && m->meshes[mesh].alphaClip; }
 Vec3 Renderer::cameraPos() const { return m ? m->cameraPos : Vec3{}; }
 Vec3 Renderer::cameraForward() const { return m ? m->cameraForward : Vec3{0.0f, 0.0f, 1.0f}; }

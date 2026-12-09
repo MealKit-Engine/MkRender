@@ -18,7 +18,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.15.0 LANGUAGES C CXX)
+project(mkrender VERSION 0.16.0 LANGUAGES C CXX)
 
 set(MKRHI_BACKEND "DX12" CACHE STRING "mkrhi graphics backend (DX12, Vulkan or WebGPU)")
 set_property(CACHE MKRHI_BACKEND PROPERTY STRINGS DX12 Vulkan WebGPU)
@@ -278,6 +278,7 @@ if(MKRENDER_DXC)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardPbrPS LIGHTING_MODEL=0)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardToonPS LIGHTING_MODEL=1)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardUnlitPS LIGHTING_MODEL=2)
+    mkrender_shader(Forward.hlsl PSMagic ps_6_6 g_ForwardMagicPS LIGHTING_MODEL=1)
     if(MKRENDER_DEBUG_VIEWS)
         mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardDebugPS LIGHTING_MODEL=0 DEBUG_VIEWS=1)
     endif()

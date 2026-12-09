@@ -48,6 +48,7 @@ inline constexpr u32 kMaterialOutline = 1u;  // inverted hull pass (the mesh is 
 inline constexpr u32 kMaterialWind = 2u;     // wind sway, strength in vertex color alpha
 inline constexpr u32 kMaterialRim = 4u;      // rim light
 inline constexpr u32 kMaterialDissolve = 8u; // disappears by the instance's dissolve progress (instanceDissolve)
+inline constexpr u32 kMaterialBlend = 16u;   // translucent magic: base color alpha blends, the emissive color glows (PSMagic); set for glTF alphaMode BLEND
 
 // glTF PBR metallic-roughness range plus the style features. Colors are linear (shaders/Forward.hlsl Material, 64 bytes on the GPU)
 struct MaterialData {

@@ -22,6 +22,7 @@ static const uint kMaterialOutline = 1u; // render::kMaterial* (Renderer.h)
 static const uint kMaterialWind = 2u;
 static const uint kMaterialRim = 4u;
 static const uint kMaterialDissolve = 8u;
+static const uint kMaterialBlend = 16u;
 
 struct Instance // 48 bytes (render::InstanceData)
 {
@@ -638,6 +639,33 @@ float4 PSMain(VSOutput input) : SV_Target
         color = lerp(color, float3(0.1, 0.9, 1.0), 0.55) + float3(0.0, 0.05, 0.08);
 
     return finishColor(frame, input, color);
+}
+
+// Translucent magic (kMaterialBlend meshes, drawn after everything opaque, back to front, no depth writes, premultiplied blend).
+// Not lit by the sun: the material's emissive color is the glow. Energy bands climb the surface, sparkles drift, the edges seen at a
+// grazing angle glow and turn opaque. The base color alpha is how see-through the middle is (1 stays solid, like a frame)
+float4 PSMagic(VSOutput input) : SV_Target
+{
+    FrameConstants frame = loadFrame();
+    Material mat = loadMaterial(frame, input.material);
+    float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
+    float3 n = normalize(input.normal);
+    float3 v = normalize(frame.cameraPos.xyz - input.worldPos);
+    float ndv = abs(dot(n, v));
+    float fres = pow(1.0 - ndv, 3.0);
+    float t = frame.wind.w;
+    float3 p = input.worldPos;
+    float bands = 0.5 + 0.5 * sin(p.y * 5.0 - t * 2.2 + (p.x + p.z) * 1.3);
+    bands = pow(bands, 3.0);
+    float sparkle = valueNoise(p * 6.0 + float3(0.0, -t * 1.4, 0.0));
+    sparkle = smoothstep(0.62, 0.95, sparkle);
+    float see = 1.0 - base.a; // how see-through this material is
+    float alpha = saturate(base.a + see * (0.05 + fres * 0.7 + bands * 0.15 + sparkle * 0.3));
+    float3 albedo = input.albedo * base.rgb;
+    float3 glow = mat.emissive * (0.12 + 0.55 * bands + 0.8 * sparkle + 1.4 * fres);
+    float3 color = albedo * (0.25 + 0.5 * ambientLight(frame, n)) * alpha + glow * (0.2 + 0.4 * see);
+    float fogAmount = exp(-distance(p, frame.cameraPos.xyz) * frame.fogColor.a); // premultiplied: fog only dims what is added
+    return float4(color * fogAmount, alpha * fogAmount);
 }
 
 // Outline (inverted hull): discard front faces, draw only inflated back faces in a solid color. Alpha mask/dissolve cut the same as the main pass

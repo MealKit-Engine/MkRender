@@ -345,6 +345,8 @@ public:
     BoundingSphere meshBounds(MeshId mesh) const;
     // An alpha mask or dissolve material in the mesh (DrawList::submit draws these buckets last)
     bool meshAlphaClip(MeshId mesh) const;
+    // A kMaterialBlend material in the (static) mesh: DrawList::submit draws these buckets after everything else, back to front
+    bool meshBlend(MeshId mesh) const;
     Vec3 cameraPos() const; // this frame's FrameParams::cameraPos (front-to-back order)
     Vec3 cameraForward() const; // this frame's FrameParams::cameraForward (sprite back-to-front order)
     // Frustum of this frame's viewProj (made by beginFrame). DrawList::submit filters instances with it

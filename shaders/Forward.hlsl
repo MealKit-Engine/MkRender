@@ -23,6 +23,7 @@ static const uint kMaterialWind = 2u;
 static const uint kMaterialRim = 4u;
 static const uint kMaterialDissolve = 8u;
 static const uint kMaterialBlend = 16u;
+static const uint kMaterialDoubleSided = 32u;
 
 struct Instance // 48 bytes (render::InstanceData)
 {
@@ -485,15 +486,20 @@ float4 finishColor(FrameConstants frame, VSOutput input, float3 color)
     return float4(lerp(lerp(frame.fogColor.rgb, color, fog), frame.screenTint.rgb, frame.screenTint.a), 1.0);
 }
 
-float4 PSMain(VSOutput input) : SV_Target
+float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
 {
     FrameConstants frame = loadFrame();
     Material mat = loadMaterial(frame, input.material);
+    // Meshes with a double-sided material are drawn without culling: other materials of the mesh still drop their back faces
+    if (!isFront && !(mat.features & kMaterialDoubleSided))
+        discard;
     float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
     if (mat.alphaCutoff > 0.0 && base.a < mat.alphaCutoff)
         discard;
     float edge = dissolveEdge(mat, input);
     float3 n = normalize(input.normal);
+    if (!isFront)
+        n = -n; // back face of a double-sided material: light it as the side the camera sees
     if (mat.textures.y != kNoTexture)
     {
         float2 xy = (sampleTexture(mat.textures.y, input.uv, float4(0.5, 0.5, 1, 1)).xy * 2.0 - 1.0) * mat.normalScale;

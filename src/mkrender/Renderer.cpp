@@ -254,6 +254,7 @@ struct GpuMesh {
     bool outline = false; // at least one outline material: drawn once more with the outline pass
     bool skinned = false; // 32-byte vertices (GpuVertex + SkinWeights), drawn with the skin pipeline
     bool blend = false;   // a kMaterialBlend material (static meshes only): PSMagic pipeline, drawn last back to front, no shadow
+    bool doubleSided = false; // a kMaterialDoubleSided material: drawn with the no-cull pipeline (the pixel shader drops back faces of the other materials)
     bool alphaClip = false; // an alpha mask or dissolve material (discard turns off early depth: DrawList draws it last)
     std::vector<u16> materials; // material indices its vertices use (updateMaterial recomputes outline/alphaClip)
     Vec3 boxCenter, boxExtent; // GpuVertex position quantization box (ForwardPush)
@@ -283,6 +284,8 @@ struct Renderer::Impl {
     mkrhi::Pipeline magic;                        // translucent magic meshes (PSMagic: premultiplied blend, no depth writes, both faces)
     mkrhi::PipelineDesc magicDesc;
     // Skinned mesh variants (only the vertex shader differs: SKINNED=1). The two view modes only in debug UI builds
+    mkrhi::Pipeline forwardTwo[kLightingModelCount], forwardTwoSkin[kLightingModelCount]; // same shaders, back faces not culled (meshes with a double-sided material)
+    mkrhi::PipelineDesc forwardTwoDesc[kLightingModelCount], forwardTwoSkinDesc[kLightingModelCount];
     mkrhi::Pipeline forwardSkin[kLightingModelCount], outlineSkin, shadowSkin, wireSkin, overdrawSkin;
     mkrhi::PipelineDesc forwardSkinDesc[kLightingModelCount], outlineSkinDesc, shadowSkinDesc;
     mkrhi::Pipeline forwardWire, forwardOverdraw; // editor view modes (debug UI builds only, PBR shader)
@@ -472,6 +475,8 @@ struct Renderer::Impl {
         for (u32 i = 0; i < kLightingModelCount; ++i) {
             reloads.push_back({"Forward.hlsl", &forward[i], &forwardDesc[i], "VSMain", "PSMain", kLightingDefines[i]});
             reloads.push_back({"Forward.hlsl", &forwardSkin[i], &forwardSkinDesc[i], "VSMain", "PSMain", kSkinDefines[i]});
+            reloads.push_back({"Forward.hlsl", &forwardTwo[i], &forwardTwoDesc[i], "VSMain", "PSMain", kLightingDefines[i]});
+            reloads.push_back({"Forward.hlsl", &forwardTwoSkin[i], &forwardTwoSkinDesc[i], "VSMain", "PSMain", kSkinDefines[i]});
         }
         const Reload others[] = {
             {"Forward.hlsl", &outline, &outlineDesc, "VSOutline", "PSOutline", ""},
@@ -536,10 +541,11 @@ struct Renderer::Impl {
         uploads.erase(uploads.begin(), uploads.begin() + static_cast<std::ptrdiff_t>(done));
     }
 
-    mkrhi::Pipeline& scenePipeline(bool skinned = false) {
+    mkrhi::Pipeline& scenePipeline(bool skinned = false, bool twoSided = false) {
 #if MKRENDER_DEBUG_VIEWS
         if (debugView >= DebugView::BaseColor) return skinned ? forwardDebugSkin : forwardDebug;
 #endif
+        if (twoSided && debugView == DebugView::None) return skinned ? forwardTwoSkin[static_cast<u32>(lighting)] : forwardTwo[static_cast<u32>(lighting)];
         if (skinned)
             return debugView == DebugView::Wireframe ? wireSkin
                    : debugView == DebugView::Overdraw ? overdrawSkin
@@ -640,6 +646,12 @@ bool Renderer::init(const RendererDesc& desc) {
     for (u32 i = 0; i < kLightingModelCount; ++i) {
         m->forwardSkinDesc[i] = skinnedDesc(m->forwardDesc[i], skinVS);
         m->forwardSkin[i] = m->device.createPipeline(m->forwardSkinDesc[i]);
+        m->forwardTwoDesc[i] = m->forwardDesc[i];
+        m->forwardTwoDesc[i].cullBack = false;
+        m->forwardTwo[i] = m->device.createPipeline(m->forwardTwoDesc[i]);
+        m->forwardTwoSkinDesc[i] = m->forwardSkinDesc[i];
+        m->forwardTwoSkinDesc[i].cullBack = false;
+        m->forwardTwoSkin[i] = m->device.createPipeline(m->forwardTwoSkinDesc[i]);
     }
     m->outlineSkinDesc = skinnedDesc(m->outlineDesc, {g_OutlineSkinVS, sizeof(g_OutlineSkinVS)});
     m->outlineSkin = m->device.createPipeline(m->outlineSkinDesc);
@@ -800,12 +812,13 @@ void Renderer::updateMaterial(u32 index, const MaterialData& d) {
     m->materials[index] = toGpu(d);
     for (GpuMesh& mesh : m->meshes) {
         if (std::find(mesh.materials.begin(), mesh.materials.end(), index) == mesh.materials.end()) continue;
-        mesh.outline = mesh.alphaClip = mesh.blend = false;
+        mesh.outline = mesh.alphaClip = mesh.blend = mesh.doubleSided = false;
         for (u16 i : mesh.materials) {
             const MaterialGpu& mat = m->materials[i];
             mesh.outline |= (mat.features & kMaterialOutline) != 0;
             mesh.alphaClip |= mat.alphaCutoff > 0.0f || (mat.features & kMaterialDissolve) != 0;
             mesh.blend |= !mesh.skinned && (mat.features & kMaterialBlend) != 0;
+            mesh.doubleSided |= (mat.features & kMaterialDoubleSided) != 0;
         }
     }
 }
@@ -875,6 +888,7 @@ MeshId Renderer::createMesh(const MeshData& data) {
         mesh.outline |= (mat.features & kMaterialOutline) != 0;
         mesh.alphaClip |= mat.alphaCutoff > 0.0f || (mat.features & kMaterialDissolve) != 0;
         mesh.blend |= !mesh.skinned && (mat.features & kMaterialBlend) != 0;
+        mesh.doubleSided |= (mat.features & kMaterialDoubleSided) != 0;
     }
     m->meshes.push_back(mesh);
     return static_cast<MeshId>(m->meshes.size() - 1);
@@ -1622,8 +1636,9 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
     push.highlight = highlight;
     mesh.setBox(push);
     const bool magicDrawn = mesh.blend && debugView == DebugView::None;
-    if (mesh.skinned) cmd.setPipeline(scenePipeline(true));
-    else if (magicDrawn) cmd.setPipeline(magic);
+    const bool twoSided = mesh.doubleSided && !magicDrawn && debugView == DebugView::None;
+    if (magicDrawn) cmd.setPipeline(magic);
+    else if (mesh.skinned || twoSided) cmd.setPipeline(scenePipeline(mesh.skinned, twoSided));
     cmd.pushConstants(&push, sizeof(push));
     cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
     cmd.setIndexBuffer(mesh.indexBuffer);
@@ -1636,7 +1651,7 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
         cmd.drawIndexed(mesh.indexCount, count);
         cmd.setPipeline(scenePipeline());
         stats.drawCalls += 1;
-    } else if (mesh.skinned || magicDrawn) {
+    } else if (mesh.skinned || magicDrawn || twoSided) {
         cmd.setPipeline(scenePipeline());
     }
 }

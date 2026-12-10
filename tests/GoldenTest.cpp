@@ -126,6 +126,23 @@ MeshData sphereMesh(u16 material, u32 rings = 24, u32 segments = 48) {
     return m;
 }
 
+// A square facing +z (normal +z, 1 x 1 around the origin); the camera of the 3D shots sees its back
+MeshData quadMesh(u16 material, f32 x0, f32 x1) {
+    MeshData m;
+    const f32 corners[4][2] = {{x0, -0.5f}, {x1, -0.5f}, {x1, 0.5f}, {x0, 0.5f}};
+    for (const auto& c : corners) {
+        Vertex v;
+        v.position = {c[0], c[1], 0.0f};
+        v.normal = {0, 0, 1};
+        v.uv = packUv(0.5f, 0.5f);
+        v.material = material;
+        m.vertices.push_back(v);
+    }
+    m.indices = {0, 1, 2, 0, 2, 3};
+    fixWinding(m);
+    return m;
+}
+
 Quat axisAngle(Vec3 axis, f32 angle) {
     const Vec3 a = normalize(axis);
     const f32 s = std::sin(angle * 0.5f);
@@ -145,6 +162,7 @@ Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFar) {
 // ---------------------------------------------------------------- scene
 
 struct SceneIds {
+    MeshId quadOne = kNoMesh, quadTwo = kNoMesh, quadMixed = kNoMesh; // back faces: single-sided, double-sided, one mesh with both
     MeshId box = kNoMesh, ball = kNoMesh, metalBall = kNoMesh, toonBox = kNoMesh, glowBox = kNoMesh;
     u32 spriteTexture = 0, smallTexture = 0;
 };
@@ -189,6 +207,18 @@ SceneIds makeScene(Renderer& r) {
     glow.baseColor[0] = 0.2f, glow.baseColor[1] = 0.2f, glow.baseColor[2] = 0.2f;
     glow.emissive[0] = 6.0f, glow.emissive[1] = 2.0f, glow.emissive[2] = 0.5f; // over the bloom threshold
     const u16 glowId = static_cast<u16>(r.createMaterial(glow));
+    MaterialData twoSided = rough;
+    twoSided.baseColor[0] = 0.9f, twoSided.baseColor[1] = 0.3f, twoSided.baseColor[2] = 0.3f;
+    twoSided.features = kMaterialDoubleSided;
+    const u16 twoId = static_cast<u16>(r.createMaterial(twoSided));
+    ids.quadOne = r.createMesh(quadMesh(roughId, -0.5f, 0.5f));
+    ids.quadTwo = r.createMesh(quadMesh(twoId, -0.5f, 0.5f));
+    MeshData mixed = quadMesh(roughId, -0.5f, 0.0f);
+    const MeshData right = quadMesh(twoId, 0.0f, 0.5f);
+    const u32 base = static_cast<u32>(mixed.vertices.size());
+    mixed.vertices.insert(mixed.vertices.end(), right.vertices.begin(), right.vertices.end());
+    for (u32 i : right.indices) mixed.indices.push_back(base + i);
+    ids.quadMixed = r.createMesh(mixed);
     ids.box = r.createMesh(boxMesh(roughId));
     ids.ball = r.createMesh(sphereMesh(roughId));
     ids.metalBall = r.createMesh(sphereMesh(metalId));
@@ -227,6 +257,15 @@ void fill3d(DrawList& list, const SceneIds& ids) {
         particles.push_back(p);
     }
     list.addParticles(particles.data(), particles.size());
+}
+
+void fillDoubleSided(DrawList& list, const SceneIds& ids) {
+    // floor, then three quads seen from behind: the single-sided one vanishes, the double-sided one is drawn (lit as the seen side),
+    // the mixed mesh shows only its double-sided half
+    list.add(ids.box, {{0, -0.25f, 0}, rgba(200, 200, 205), {}, {12, 0.5f, 12}, kInstanceChecker});
+    list.add(ids.quadOne, {{-1.6f, 0.6f, 0}, rgba(255, 255, 255), {}, {1.2f, 1.2f, 1.2f}});
+    list.add(ids.quadTwo, {{0, 0.6f, 0}, rgba(255, 255, 255), {}, {1.2f, 1.2f, 1.2f}});
+    list.add(ids.quadMixed, {{1.6f, 0.6f, 0}, rgba(255, 255, 255), {}, {1.2f, 1.2f, 1.2f}});
 }
 
 void fillSprites(DrawList& list, const SceneIds& ids) {
@@ -321,6 +360,7 @@ struct Shot {
     bool effects = false;         // sprites: the sprite effects instead
     bool bigParticles = false;    // 3D: large particles cutting into the floor (soft particle shots)
     bool soft = false;            // Renderer::setSoftParticles(true) with a fade distance on those particles
+    bool doubleSided = false;     // 3D: quads seen from behind (kMaterialDoubleSided)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -330,6 +370,8 @@ constexpr Shot kShots[] = {
     {"sprite_effects", LightingModel::Unlit, true, DebugView{}, true},
     {"particles_hard", LightingModel::Pbr, false, DebugView{}, false, true, false},
     {"particles_soft", LightingModel::Pbr, false, DebugView{}, false, true, true},
+    {"double_sided", LightingModel::Pbr, false, DebugView{}, false, false, false, true},
+    {"double_sided_toon", LightingModel::Toon, false, DebugView{}, false, false, false, true},
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -364,7 +406,8 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
 }
 
 void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
-    if (shot.effects) fillSpriteEffects(list, ids);
+    if (shot.doubleSided) fillDoubleSided(list, ids);
+    else if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);
     if (shot.bigParticles) {

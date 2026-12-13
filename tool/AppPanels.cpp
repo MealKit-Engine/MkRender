@@ -1,0 +1,861 @@
+// MkRender window: Hierarchy, Inspector, Composition, Environment, Stats, viewport overlay.
+#include "AppShared.h"
+
+namespace mkrender::tool {
+void App::drawHierarchy() {
+    if (ImGui::Begin(panelTitle(kIconTree, "Hierarchy").c_str())) {
+        updateBadges();
+        if (iconButton(kIconAdd, tr("Add object"))) ImGui::OpenPopup("add");
+        if (ImGui::BeginPopup("add")) {
+            drawAddMenu();
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        const auto matches = [](const Entity& e, const std::string& filter) {
+            return lower(e.name).find(filter) != std::string::npos || lower(e.kind).find(filter) != std::string::npos;
+        };
+        const std::string typed = lower(m_filter);
+        const int shown = static_cast<int>(std::count_if(m_scene.entities.begin(), m_scene.entities.end(),
+                                                         [&](const Entity& e) { return matches(e, typed); }));
+        mkkit::searchField("##filter", trf("Search (%s)", keysOf("Search").c_str()).c_str(), m_filter, sizeof(m_filter),
+                           {.shown = shown, .total = static_cast<int>(m_scene.entities.size()), .focus = m_focusSearch == 1});
+        if (m_focusSearch == 1) m_focusSearch = 0;
+        ImGui::Separator();
+        if (ImGui::BeginChild("tree")) {
+            const std::string filter = lower(m_filter);
+            if (!filter.empty()) {
+                if (shown == 0 && !m_scene.entities.empty()) mkkit::noMatches();
+                for (const Entity& e : m_scene.entities) {
+                    if (!matches(e, filter)) continue;
+                    ImGui::PushID(static_cast<int>(e.id));
+                    if (ImGui::Selectable(e.name.c_str(), isSelected(e.id))) clickSelect(e.id, ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl);
+                    ImGui::PopID();
+                }
+            } else {
+                // Folders (top-level objects only), then the objects without one, in file order
+                std::set<std::string> folders;
+                for (const Entity& e : m_scene.entities)
+                    if (!e.parent && !e.folder.empty()) folders.insert(e.folder);
+                for (const std::string& folder : folders) {
+                    const bool open = ImGui::TreeNodeEx(folder.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth, "[%s]", folder.c_str());
+                    if (ImGui::BeginDragDropTarget()) {
+                        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragEntity)) {
+                            const u32 id = *static_cast<const u32*>(p->Data);
+                            reparent(id, 0);
+                            if (Entity* moved = m_scene.find(id)) moved->folder = folder;
+                        }
+                        ImGui::EndDragDropTarget();
+                    }
+                    if (open) {
+                        for (size_t i = 0; i < m_scene.entities.size(); ++i)
+                            if (!m_scene.entities[i].parent && m_scene.entities[i].folder == folder) drawTreeNode(m_scene.entities[i]);
+                        ImGui::TreePop();
+                    }
+                }
+                for (size_t i = 0; i < m_scene.entities.size(); ++i)
+                    if (!m_scene.entities[i].parent && m_scene.entities[i].folder.empty()) drawTreeNode(m_scene.entities[i]);
+            }
+            if (m_scene.entities.empty()) {
+                const ImVec2 at = ImGui::GetCursorPos();
+                mkkit::emptyState(tr("No objects in this scene yet."), [&] {
+                    if (actionButton(kIconAdd, tr("Add object"))) ImGui::OpenPopup("addEmpty");
+                    if (ImGui::BeginPopup("addEmpty")) {
+                        drawAddMenu();
+                        ImGui::EndPopup();
+                    }
+                });
+                ImGui::SetCursorPos(at); // the empty space below still covers the panel (drops, right click)
+                ImGui::SetNextItemAllowOverlap();
+            }
+            // Empty space: drop to move to the top level, click to clear the selection, right-click to add
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            ImGui::InvisibleButton("##empty", {std::max(1.0f, avail.x), std::max(ImGui::GetFrameHeight(), avail.y)});
+            if (ImGui::IsItemClicked()) m_selected = 0;
+            if (ImGui::BeginPopupContextItem("emptyctx")) {
+                if (beginIconMenu(kIconAdd, tr("Add object"))) {
+                    drawAddMenu();
+                    ImGui::EndMenu();
+                }
+                if (menuItem(kIconFrame, tr("Frame selection"), keysOf("Frame selection").c_str(), false, m_selected != 0)) frameSelected();
+                ImGui::EndPopup();
+            }
+            if (ImGui::BeginDragDropTarget()) {
+                if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragEntity)) {
+                    const u32 id = *static_cast<const u32*>(p->Data);
+                    reparent(id, 0);
+                    if (Entity* moved = m_scene.find(id)) moved->folder.clear();
+                }
+                ImGui::EndDragDropTarget();
+            }
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------- Inspector
+
+void App::drawFields(Entity& e) {
+    // Typed widgets from the value text: numbers, true/false, #RRGGBB colors, enum names of known kinds, else text
+    static const char* bodies[] = {"ThirdPerson", "FirstPerson", "TopDown", "Orbit", "Rail", "Fixed", "Free"};
+    static const char* eases[] = {"EaseInOut", "Linear", "Cut"};
+    int remove = -1;
+    for (size_t i = 0; i < e.fields.size(); ++i) {
+        auto& [key, value] = e.fields[i];
+        ImGui::PushID(static_cast<int>(i));
+        const KindField* kf = findKindField(e.kind, key);
+        row(kf && !kf->label.empty() ? kf->label.c_str() : key.c_str());
+        if (kf) ImGui::SetItemTooltip("%s\n%s (%s)%s", kf->label.c_str(), key.c_str(), kf->type.c_str(), kf->view ? tr(", view only") : "");
+        ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
+        f32 number = 0.0f;
+        u8 color[4];
+        const auto enumCombo = [&](const char* const* names, int count) {
+            if (ImGui::BeginCombo("##v", value.c_str())) {
+                for (int k = 0; k < count; ++k)
+                    if (ImGui::Selectable(names[k], value == names[k])) value = names[k];
+                ImGui::EndCombo();
+            }
+        };
+        std::vector<const char*> enumNames;
+        if (kf)
+            for (const std::string& n : kf->enumNames) enumNames.push_back(n.c_str());
+        f32 v3[3];
+        if (kf && kf->readOnly) {
+            ImGui::TextDisabled("%s", value.c_str());
+        } else if (kf && kf->type == "enum" && !enumNames.empty()) {
+            enumCombo(enumNames.data(), static_cast<int>(enumNames.size()));
+        } else if (kf && kf->type == "bool") {
+            bool on = value == "true";
+            if (checkbox("##v", &on)) value = on ? "true" : "false";
+        } else if (kf && kf->type == "color") {
+            if (!parseColorText(value, color)) color[0] = color[1] = color[2] = color[3] = 255;
+            f32 c[4] = {color[0] / 255.0f, color[1] / 255.0f, color[2] / 255.0f, color[3] / 255.0f};
+            if (colorEdit("##v", c, ImGuiColorEditFlags_AlphaPreviewHalf)) {
+                for (int k = 0; k < 4; ++k) color[k] = static_cast<u8>(std::lround(std::clamp(c[k], 0.0f, 1.0f) * 255.0f));
+                value = colorText(color);
+            }
+        } else if (kf && (kf->type == "int" || kf->type == "uint")) {
+            parseFloat(value, number);
+            int n = static_cast<int>(number);
+            if (ImGui::DragInt("##v", &n, 0.1f, kf->type == "uint" ? 0 : INT_MIN, INT_MAX)) value = std::to_string(n);
+        } else if (kf && (kf->type == "float" || kf->type == "seconds")) {
+            parseFloat(value, number);
+            if (ImGui::DragFloat("##v", &number, std::max(0.01f, std::abs(number) * 0.01f), kf->type == "seconds" ? 0.0f : 0.0f, 0.0f,
+                                 kf->type == "seconds" ? "%.3f s" : "%.3f"))
+                value = floatText(kf->type == "seconds" ? std::max(0.0f, number) : number);
+        } else if (kf && kf->type == "vec3" &&
+                   std::sscanf(value.c_str(), "%f %f %f", &v3[0], &v3[1], &v3[2]) == 3) {
+            if (ImGui::DragFloat3("##v", v3, 0.05f)) value = floatsText(v3, 3);
+        } else if (kf && kf->hint.find("pick=list:flow.from") != std::string::npos) {
+            // The names flow rows listen to; a new name can still be typed before its row exists
+            ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - ImGui::GetFrameHeight());
+            inputString("##v", value);
+            ImGui::SameLine(0.0f, 0.0f);
+            if (ImGui::BeginCombo("##names", "", ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft)) {
+                std::string table;
+                readText(utf8Of(pathOf(m_project) / "assets" / "tables" / "flow.table"), table);
+                const std::set<std::string> names = flowSources(table);
+                if (names.empty()) ImGui::TextDisabled("%s", tr("assets/tables/flow.table names no object yet"));
+                for (const std::string& name : names)
+                    if (ImGui::Selectable(name.c_str(), name == value)) value = name;
+                ImGui::EndCombo();
+            }
+        } else if (kf && (kf->type == "string" || kf->type == "row" || kf->type == "text")) {
+            inputString("##v", value);
+        } else if (e.is(kKindCamera) && key == "body") enumCombo(bodies, 7);
+        else if (e.is(kKindCamera) && key == "ease") enumCombo(eases, 3);
+        else if (value == "true" || value == "false") {
+            bool on = value == "true";
+            if (checkbox("##v", &on)) value = on ? "true" : "false";
+        } else if (parseColorText(value, color)) {
+            f32 c[4] = {color[0] / 255.0f, color[1] / 255.0f, color[2] / 255.0f, color[3] / 255.0f};
+            if (colorEdit("##v", c, ImGuiColorEditFlags_AlphaPreviewHalf)) {
+                for (int k = 0; k < 4; ++k) color[k] = static_cast<u8>(std::lround(std::clamp(c[k], 0.0f, 1.0f) * 255.0f));
+                value = colorText(color);
+            }
+        } else if (parseFloat(value, number) && value.find_first_of(".eE") == std::string::npos) {
+            int n = static_cast<int>(number);
+            if (ImGui::DragInt("##v", &n, 0.1f)) value = std::to_string(n);
+        } else if (parseFloat(value, number)) {
+            if (ImGui::DragFloat("##v", &number, std::max(0.01f, std::abs(number) * 0.01f), 0.0f, 0.0f, "%.3f")) value = floatText(number);
+        } else {
+            inputString("##v", value);
+        }
+        ImGui::SameLine();
+        if (iconButton(kIconRemove, tr("Remove this field line"))) remove = static_cast<int>(i);
+        ImGui::PopID();
+    }
+    if (remove >= 0) e.fields.erase(e.fields.begin() + remove);
+    if (const KindInfo* k = findKind(e.kind)) {
+        size_t missing = 0;
+        for (const KindField& f : k->fields) missing += e.field(f.path).empty() && std::none_of(e.fields.begin(), e.fields.end(), [&](const auto& l) { return l.first == f.path; });
+        if (missing && ImGui::Button(trf("Add %d missing fields with defaults", static_cast<int>(missing)).c_str()))
+            for (const KindField& f : k->fields)
+                if (std::none_of(e.fields.begin(), e.fields.end(), [&](const auto& l) { return l.first == f.path; })) e.fields.push_back({f.path, f.value});
+    }
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(tr("Add field")).x - ImGui::GetStyle().FramePadding.x * 4);
+    ImGui::InputTextWithHint("##newfield", tr("field name"), m_newField, sizeof(m_newField));
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Add field")) && m_newField[0] && !std::strchr(m_newField, ' ')) {
+        e.setField(m_newField, "");
+        m_newField[0] = '\0';
+    }
+}
+
+void App::drawInspector() {
+    if (ImGui::Begin(panelTitle(kIconInspector, "Inspector").c_str())) {
+        Entity* found = m_scene.find(m_selected);
+        if (!found) {
+            ImGui::TextDisabled(tr("Select an object in the hierarchy or the viewport."));
+            ImGui::TextDisabled(tr("%zu objects in the scene"), m_scene.entities.size());
+        } else {
+            Entity& e = *found;
+            if (m_selection.size() > 1) ImGui::TextColored({1.0f, 0.8f, 0.4f, 1.0f}, tr("%zu objects selected (editing the last one; the gizmo moves all)"), m_selection.size());
+            ImGui::TextDisabled(tr("id %u"), e.id);
+            row(tr("Name"));
+            inputString("##name", e.name);
+            row(tr("Kind"));
+            const KindInfo* current = findKind(e.kind);
+            const std::string kindText = current && current->label != e.kind ? current->label + "  (" + e.kind + ")" : e.kind;
+            if (ImGui::BeginCombo("##kind", kindText.c_str())) {
+                for (const KindInfo& k : kinds())
+                    if (ImGui::Selectable(k.label.c_str(), e.kind == k.name) && e.kind != k.name) {
+                        e.kind = k.name;
+                        for (const auto& [key, value] : defaultFields(k.name))
+                            if (e.field(key).empty()) e.setField(key, value);
+                    }
+                ImGui::Separator();
+                ImGui::TextDisabled(tr("Game kind (typed name):"));
+                static char custom[64];
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+                if (ImGui::InputText("##custom", custom, sizeof(custom), ImGuiInputTextFlags_EnterReturnsTrue) && std::isalpha(static_cast<unsigned char>(custom[0]))) {
+                    e.kind = custom;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndCombo();
+            }
+            if (!findKind(e.kind))
+                ImGui::TextDisabled(m_kindsLoaded ? tr("Unknown kind: not in the project's object kinds; fields are kept as text.")
+                                                  : tr("Game kind: fields are kept as text (no build/editor/kinds.txt yet: open the project in the editor once, or run <game>_headless --write-kinds)."));
+            if (e.parent) {
+                const Entity* parent = m_scene.find(e.parent);
+                row(tr("Parent"));
+                ImGui::TextUnformatted(parent ? parent->name.c_str() : "?");
+                ImGui::SameLine();
+                if (ImGui::SmallButton(tr("Unparent"))) reparent(e.id, 0);
+            } else {
+                row(tr("Folder"));
+                inputString("##folder", e.folder);
+            }
+
+            form::section(tr("Transform (parent-relative)"));
+            row(tr("Position"));
+            ImGui::DragFloat3("##pos", &e.position.x, 0.05f, 0.0f, 0.0f, "%.3f");
+            if (m_eulerFor != e.id) m_euler = toEuler(e.rotation);
+            row(tr("Rotation"));
+            if (ImGui::DragFloat3("##rot", &m_euler.x, 0.5f, 0.0f, 0.0f, "%.1f")) e.rotation = fromEuler(m_euler);
+            m_eulerFor = ImGui::IsItemActive() ? e.id : 0;
+            row(tr("Scale"));
+            ImGui::DragFloat3("##scale", &e.scale.x, 0.02f, 0.0f, 0.0f, "%.3f");
+
+            form::section(tr("Look"));
+            const KindInfo* info = findKind(e.kind);
+            const bool modelKind = !info || (!info->marker && !info->area && !e.is(kKindTerrain) && !e.is(kKindScatter) && !e.is(kKindSprite));
+            if (modelKind) {
+                row(tr("Model"));
+                if (ImGui::BeginCombo("##model", e.model.empty() ? tr("(box)") : e.model.c_str(), ImGuiComboFlags_HeightLarge)) {
+                    static char search[64];
+                    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+                    ImGui::SetNextItemWidth(-1);
+                    ImGui::InputTextWithHint("##search", tr("Search"), search, sizeof(search));
+                    if (ImGui::Selectable(tr("(box)"), e.model.empty())) e.model.clear();
+                    const std::string s = lower(search);
+                    for (const std::string& m : m_assets.modelFiles())
+                        if ((s.empty() || lower(m).find(s) != std::string::npos) && ImGui::Selectable(m.c_str(), m == e.model)) e.model = m;
+                    ImGui::EndCombo();
+                }
+                if (!e.model.empty()) {
+                    const ModelEntry& m = m_assets.model(e.model);
+                    if (m.ok) ImGui::TextDisabled(tr("%u triangles, %u materials, %u textures"), m.triangles, m.materials, m.textures);
+                    else ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", m.error.c_str());
+                    for (const std::string& w : m.warnings) ImGui::TextDisabled("%s", w.c_str());
+                }
+            }
+            f32 c[4];
+            colorToFloats(e.color, c);
+            row(tr("Color"));
+            if (colorEdit("##color", c, ImGuiColorEditFlags_AlphaPreviewHalf)) e.color = floatsToColor(c);
+            bool checker = (e.flags & kInstanceChecker) != 0;
+            row(tr("Checker"));
+            if (checkbox("##checker", &checker)) e.flags = checker ? e.flags | kInstanceChecker : e.flags & ~kInstanceChecker;
+            if (e.is(kKindScatter) || e.is(kKindTerrain)) drawBrushInspector(e);
+            if (e.is(kKindSprite)) drawSpriteInspector(e);
+            if (e.is(kKindTilemap)) drawTilemapInspector(e);
+            if (e.is(kKindPath)) drawPathInspector(e);
+            if (!e.model.empty()) {
+                const ModelEntry& m = m_assets.model(e.model);
+                if (m.ok && m.skinned()) {
+                    std::string anim = e.field("anim");
+                    const std::string clipName = anim.substr(0, anim.find(' '));
+                    row(tr("Clip"));
+                    if (ImGui::BeginCombo("##clip", clipName.empty() ? tr("(rest pose)") : clipName.c_str())) {
+                        if (ImGui::Selectable(tr("(rest pose)"), clipName.empty())) e.setField("anim", "");
+                        for (const AnimationClip& c : m.clips)
+                            if (ImGui::Selectable(c.name.c_str(), c.name == clipName))
+                                e.setField("anim", c.name + (anim.find(' ') != std::string::npos ? anim.substr(anim.find(' ')) : std::string()));
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SetItemTooltip(tr("The anim field (\"<clip> [offset seconds]\"), played in a loop like in the game view"));
+                }
+            }
+            if (e.is(kKindTerrain)) ImGui::TextDisabled(tr("The heightmap fills the object's box (scale)."));
+            if (e.is(kKindProbe)) {
+                ImGui::BeginDisabled(bakingProbes() || m_project.empty());
+                if (ImGui::Button(tr("Bake this probe"))) bakeProbes(e.id);
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::TextDisabled(e.field("bake").empty() ? tr("not baked") : tr("box = influence area"));
+            }
+
+            form::section(tr("Fields"));
+            drawFields(e);
+        }
+    }
+    ImGui::End();
+}
+
+void App::writeCompose(const std::string& text) {
+    if (text == m_compose) return;
+    const std::string path = utf8Of(pathOf(m_project) / "assets" / "game.compose");
+    std::ofstream out(pathOf(path), std::ios::binary);
+    out << text;
+    out.close();
+    if (!out) {
+        log("Cannot write " + path);
+        return;
+    }
+    m_compose = text;
+    m_composeTime = fileTime(path);
+}
+
+void App::drawComposeSetting(const std::string& kind, const ComposeUse& use, const KindField& field) {
+    const std::string* set = nullptr;
+    for (const auto& [key, value] : use.settings)
+        if (key == field.path) set = &value;
+    std::string value = set ? *set : field.value;
+    const std::string id = kind + "/" + use.system + "/" + field.path;
+    ImGui::PushID(field.path.c_str());
+    // Parts of a list ("effect[1].percent") share their list's label, so the path tells them apart
+    row(field.path.find('[') == std::string::npos ? field.label.c_str() : field.path.c_str());
+    ImGui::SetItemTooltip("%s (%s)", field.path.c_str(), field.type.c_str());
+    ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
+    const auto apply = [&](const std::string& text) {
+        m_composeUndo.push_back(m_compose);
+        writeCompose(composeSet(m_compose, kind, use.system, field.path, &text));
+    };
+    if (field.readOnly) {
+        ImGui::TextDisabled("%s", value.c_str());
+    } else if (field.type == "bool") {
+        bool on = value == "true";
+        if (checkbox("##v", &on)) apply(on ? "true" : "false");
+    } else if (field.type == "enum" && !field.enumNames.empty()) {
+        if (ImGui::BeginCombo("##v", value.c_str())) {
+            for (const std::string& name : field.enumNames)
+                if (ImGui::Selectable(name.c_str(), name == value)) apply(name);
+            ImGui::EndCombo();
+        }
+    } else {
+        // Typed values are written when the widget is left, not on every key
+        std::string text = m_composeEditId == id ? m_composeEdit : value;
+        if (inputString("##v", text)) {
+            m_composeEditId = id;
+            m_composeEdit = text;
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit() && m_composeEditId == id) {
+            f32 number = 0.0f;
+            const bool numeric = field.type == "int" || field.type == "uint" || field.type == "float" || field.type == "seconds";
+            if (!numeric || parseFloat(m_composeEdit, number)) apply(m_composeEdit);
+            else log("Not a number: " + m_composeEdit);
+            m_composeEditId.clear();
+        }
+    }
+    if (set) {
+        ImGui::SameLine();
+        if (iconButton(kIconRemove, tr("Back to the default"))) {
+            m_composeUndo.push_back(m_compose);
+            writeCompose(composeSet(m_compose, kind, use.system, field.path, nullptr));
+        }
+    }
+    ImGui::PopID();
+}
+
+void App::drawComposeInput(const ComposeKind& kind, const ComposeUse& use, const std::string& input) {
+    std::string from;
+    for (const auto& [key, value] : use.settings)
+        if (key == input && !value.empty() && value[0] == '@') from = value;
+    ImGui::PushID(input.c_str());
+    row(trf("%s from", input.c_str()).c_str());
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##from", from.empty() ? tr("(its own setting)") : from.c_str() + 1)) {
+        const auto set = [&](const std::string* value) {
+            m_composeUndo.push_back(m_compose);
+            writeCompose(composeSet(m_compose, kind.name, use.system, input, value));
+        };
+        if (ImGui::Selectable(tr("(its own setting)"), from.empty()) && !from.empty()) set(nullptr);
+        for (const ComposeUse& other : kind.uses)
+            for (const SystemInfo& s : m_systems)
+                if (s.name == other.system && other.system != use.system)
+                    for (const std::string& output : s.outputs) {
+                        const std::string value = "@" + s.name + "." + output;
+                        if (ImGui::Selectable(value.c_str() + 1, value == from) && value != from) set(&value);
+                    }
+        ImGui::EndCombo();
+    }
+    ImGui::PopID();
+}
+
+void App::drawComposition() {
+    if (m_composeProject != m_project) {
+        m_composeProject = m_project;
+        m_composeTime = m_systemsTime = {};
+        m_compose.clear();
+        m_systems.clear();
+        m_composeUndo.clear();
+    }
+    if (m_project.empty()) return;
+    // Both files change outside: the MealKit editor reorders the one and writes the other
+    const std::string composePath = utf8Of(pathOf(m_project) / "assets" / "game.compose");
+    if (const auto time = fileTime(composePath); time != m_composeTime) {
+        m_composeTime = time;
+        std::string text;
+        readText(composePath, text);
+        if (text != m_compose) m_composeUndo.clear();
+        m_compose = text;
+    }
+    const std::string systemsPath = utf8Of(pathOf(m_project) / "build" / "editor" / "systems.txt");
+    if (const auto time = fileTime(systemsPath); time != m_systemsTime) {
+        m_systemsTime = time;
+        std::string error;
+        if (!loadSystems(systemsPath, m_systems, error)) m_systems.clear();
+    }
+    if (m_compose.empty()) return;
+
+    if (const ImGuiWindow* inspector = ImGui::FindWindowByName("###Inspector"); inspector && inspector->DockId)
+        ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
+    if (ImGui::Begin(panelTitle(kIconTree, "Composition").c_str())) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", tr("Saved to assets/game.compose at once. Takes effect at the next play."));
+        ImGui::PopStyleColor();
+        if (m_systems.empty())
+            ImGui::TextWrapped("%s", tr("No list of the game's systems yet: open the project in the MealKit editor once, or run <game>_headless --write-kinds."));
+        ImGui::BeginDisabled(m_composeUndo.empty());
+        if (ImGui::Button(tr("Undo last change"))) {
+            const std::string previous = m_composeUndo.back();
+            m_composeUndo.pop_back();
+            writeCompose(previous);
+        }
+        ImGui::EndDisabled();
+        const std::vector<ComposeKind> composed = composeKinds(m_compose); // a copy: edits below rewrite the text
+        const auto info = [this](const std::string& name) -> const SystemInfo* {
+            for (const SystemInfo& s : m_systems)
+                if (s.name == name) return &s;
+            return nullptr;
+        };
+        for (const ComposeKind& kind : composed) {
+            ImGui::PushID(kind.name.c_str());
+            form::section(kind.name.c_str());
+            for (const ComposeUse& use : kind.uses) {
+                ImGui::PushID(use.system.c_str());
+                const SystemInfo* system = info(use.system);
+                const bool open = ImGui::TreeNodeEx("##use", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_AllowOverlap, "%s", use.system.c_str());
+                if (system && !system->events.empty() && ImGui::IsItemHovered()) {
+                    std::string list;
+                    for (const std::string& e : system->events) list += (list.empty() ? "" : ", ") + e;
+                    ImGui::SetTooltip(tr("Events: %s"), list.c_str());
+                }
+                ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::GetFrameHeight());
+                if (iconButton(kIconRemove, tr("Take this system off the kind"))) {
+                    m_composeUndo.push_back(m_compose);
+                    writeCompose(composeRemove(m_compose, kind.name, use.system));
+                }
+                if (!m_systems.empty() && (!system || !system->component))
+                    ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", tr("The game code has no such system"));
+                if (open) {
+                    if (system) {
+                        for (const std::string& input : system->inputs) drawComposeInput(kind, use, input);
+                        for (const KindField& field : system->fields) {
+                            const bool fed = std::any_of(use.settings.begin(), use.settings.end(), [&](const auto& set) {
+                                return set.first == field.path && !set.second.empty() && set.second[0] == '@';
+                            });
+                            if (!fed) drawComposeSetting(kind.name, use, field); // else its input row says where from
+                        }
+                    }
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
+            }
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::BeginCombo("##add", tr("Add system..."), ImGuiComboFlags_HeightLarge)) {
+                for (const SystemInfo& s : m_systems) {
+                    const bool used = std::any_of(kind.uses.begin(), kind.uses.end(), [&](const ComposeUse& u) { return u.system == s.name; });
+                    if (s.component && !used && ImGui::Selectable(s.name.c_str())) {
+                        m_composeUndo.push_back(m_compose);
+                        writeCompose(composeAdd(m_compose, kind.name, s.name));
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::PopID();
+        }
+    }
+    ImGui::End();
+}
+
+void App::drawEnvironment() {
+    if (ImGui::Begin(panelTitle(kIconBrightness, "Environment").c_str())) {
+        Environment& env = m_scene.environment;
+        form::section(tr("Sun"));
+        const Vec3 d = normalize(env.sunDirection);
+        f32 azimuth = std::atan2(d.x, d.z) / kDeg, elevation = std::asin(std::clamp(d.y, -1.0f, 1.0f)) / kDeg;
+        row(tr("Azimuth"));
+        bool sun = form::slider("##az", &azimuth, -180.0f, 180.0f, tr("%.1f deg"));
+        row(tr("Elevation"));
+        sun |= form::slider("##el", &elevation, -10.0f, 90.0f, tr("%.1f deg"));
+        if (sun) env.sunDirection = {std::cos(elevation * kDeg) * std::sin(azimuth * kDeg), std::sin(elevation * kDeg), std::cos(elevation * kDeg) * std::cos(azimuth * kDeg)};
+        row(tr("Sun color"));
+        colorEdit("##suncolor", &env.sunColor.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR, true);
+        form::section(tr("Sky and fog (linear)"));
+        row(tr("Sky"));
+        colorEdit("##sky", &env.skyColor.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float, true);
+        row(tr("Ground"));
+        colorEdit("##ground", &env.groundColor.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float, true);
+        row(tr("Fog color"));
+        colorEdit("##fog", &env.fogColor.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float, true);
+        row(tr("Fog density"));
+        ImGui::DragFloat("##fogd", &env.fogDensity, 0.0002f, 0.0f, 1.0f, "%.4f");
+        // A file picker over the project's files of one kind (assets/textures/**.hdr, assets/lut/**.cube) plus free text
+        const auto filePicker = [&](const char* id, std::string& value, const char* extension, const char* folder) {
+            bool changed = false;
+            ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
+            changed |= inputString(id, value);
+            ImGui::SameLine();
+            if (ImGui::BeginCombo((std::string(id) + "pick").c_str(), nullptr, ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft)) {
+                if (ImGui::Selectable(tr("(none)"), value.empty())) value.clear(), changed = true;
+                for (const std::string& f : m_assets.files(extension))
+                    if (f.rfind(folder, 0) == 0 && ImGui::Selectable(f.c_str(), f == value)) value = f, changed = true;
+                ImGui::EndCombo();
+            }
+            return changed;
+        };
+        form::section(tr("Sky HDRI"));
+        row(tr("HDRI file"));
+        filePicker("##hdri", env.hdri, ".hdr", "textures/");
+        if (!env.hdri.empty()) {
+            row(tr("Intensity"));
+            ImGui::DragFloat("##hdrii", &env.hdriIntensity, 0.01f, 0.0f, 16.0f);
+            row(tr("Rotation"));
+            ImGui::DragFloat("##hdrir", &env.hdriRotation, 0.5f, -360.0f, 360.0f, tr("%.1f deg"));
+            if (!m_environmentId) ImGui::TextDisabled(tr("Not loaded (see the log): the sky/ground colors are shown."));
+            else ImGui::TextDisabled(tr("Baked once into build/cache/environments (the engine reads the same file)."));
+        }
+        form::section(tr("Reflection probes"));
+        u32 probes = 0, baked = 0;
+        for (const Entity& e : m_scene.entities)
+            if (e.is(kKindProbe)) ++probes, baked += e.field("bake").empty() ? 0u : 1u;
+        ImGui::Text(tr("%u in the scene, %u baked, %u drawn"), probes, baked, static_cast<u32>(m_probeList.size()));
+        ImGui::BeginDisabled(probes == 0 || bakingProbes() || m_project.empty());
+        if (ImGui::Button(tr("Bake probes"))) bakeProbes();
+        ImGui::EndDisabled();
+        if (ImGui::BeginPopupContextItem("bakectx")) {
+            environmentMenuItems();
+            ImGui::EndPopup();
+        }
+        if (bakingProbes()) {
+            ImGui::SameLine();
+            ImGui::TextDisabled(tr("%u left"), static_cast<u32>(m_probeQueue.size()));
+        }
+        form::section(tr("Post-processing"));
+        const auto boolRow = [&](const char* key, const char* label) {
+            bool on = env.postValue(key) != "false";
+            row(label);
+            if (checkbox((std::string("##") + key).c_str(), &on)) env.setPost(key, on ? "true" : "false");
+        };
+        const auto floatRow = [&](const char* key, const char* label, f32 lo, f32 hi) {
+            f32 v = 0.0f;
+            parseFloat(env.postValue(key), v);
+            row(label);
+            if (form::slider((std::string("##") + key).c_str(), &v, lo, hi, "%.3f")) env.setPost(key, floatText(v));
+        };
+        boolRow("toneMapping", tr("Tone mapping"));
+        boolRow("punchy", tr("Punchy look"));
+        floatRow("exposure", tr("Exposure"), -4.0f, 4.0f);
+        floatRow("bloomIntensity", tr("Bloom"), 0.0f, 1.0f);
+        floatRow("bloomThreshold", tr("Bloom threshold"), 0.0f, 8.0f);
+        Vec3 tint{1, 1, 1};
+        parseVec3(env.postValue("bloomTint"), tint);
+        row(tr("Bloom tint"));
+        if (colorEdit("##tint", &tint.x, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float, true)) env.setPost("bloomTint", floatsText(&tint.x, 3));
+        floatRow("vignette", tr("Vignette"), 0.0f, 1.0f);
+        floatRow("vignetteSmoothness", tr("Vignette start"), 0.0f, 1.0f);
+        floatRow("grain", tr("Film grain"), 0.0f, 1.0f);
+        floatRow("chromaticAberration", tr("Chromatic aberr."), 0.0f, 0.03f);
+        std::string lut = env.postValue("lut");
+        row(tr("Color LUT"));
+        if (filePicker("##lut", lut, ".cube", "lut/")) env.setPost("lut", lut);
+        ImGui::BeginDisabled(m_project.empty());
+        if (iconButton(kIconCamera, tr("Grading capture"), tr("The view without LUT to art/grading, to grade in an image editor"))) requestGradingCapture();
+        ImGui::EndDisabled();
+        // One literal: the translation table and its test match whole strings
+        ImGui::SetItemTooltip("%s", tr("Saves the view without the LUT to art/grading/<scene>.png with a neutral.cube beside it:\ngrade both in Resolve or Photoshop, export a .cube into assets/lut and pick it here."));
+        if (ImGui::BeginPopupContextItem("gradingctx")) {
+            environmentMenuItems();
+            ImGui::EndPopup();
+        }
+        // The panel's actions on a right click anywhere that isn't a field (TOOL_DESIGN section 1 "second way in")
+        if (ImGui::BeginPopupContextWindow("envctx", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+            environmentMenuItems();
+            ImGui::EndPopup();
+        }
+    }
+    ImGui::End();
+}
+
+void App::environmentMenuItems() {
+    u32 probes = 0;
+    for (const Entity& e : m_scene.entities) probes += e.is(kKindProbe) ? 1u : 0u;
+    if (menuItem(kIconRefresh, tr("Bake probes"), nullptr, false, probes > 0 && !bakingProbes() && !m_project.empty())) bakeProbes();
+    if (menuItem(kIconCamera, tr("Grading capture"), nullptr, false, !m_project.empty())) requestGradingCapture();
+}
+
+void App::drawStats() {
+    if (ImGui::Begin(panelTitle(kIconPerformance, "Stats").c_str())) {
+        const RenderStats& s = m_renderer->stats();
+        ImGui::Text(tr("%.0f fps, %u draw calls, %u instances"), m_fps, s.drawCalls, s.instances);
+        if (s.gpuValid) ImGui::Text(tr("GPU %.2f ms (opaque %.2f, shadow %.2f, post %.2f)"), s.gpuFrameMs, s.gpuPassMs[0], s.gpuPassMs[1], s.gpuPassMs[2]);
+        bool vsync = m_renderer->vsync();
+        if (checkbox(tr("VSync"), &vsync)) m_renderer->setVsync(vsync);
+        form::section(tr("Log"));
+        if (ImGui::BeginChild("log", {0, 0}, ImGuiChildFlags_Borders)) {
+            for (const std::string& w : m_warnings) ImGui::TextColored({1.0f, 0.75f, 0.3f, 1.0f}, "%s", w.c_str());
+            for (const std::string& line : m_log) ImGui::TextUnformatted(line.c_str());
+            if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------- Viewport
+
+void App::drawOverlay() {
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    dl->PushClipRect({m_uiX, m_uiY}, {m_uiX + m_uiW, m_uiY + m_uiH}, true);
+    const auto boxLines = [&](const Transform& w, Vec3 lo, Vec3 hi, ImU32 color, f32 thickness) {
+        Vec3 corners[8];
+        for (int i = 0; i < 8; ++i) {
+            const Vec3 l{(i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z};
+            corners[i] = w.position + rotate(w.rotation, {l.x * w.scale.x, l.y * w.scale.y, l.z * w.scale.z});
+        }
+        static const int edges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        for (const auto& edge : edges) {
+            f32 ax, ay, bx, by;
+            if (project(corners[edge[0]], ax, ay) && project(corners[edge[1]], bx, by)) dl->AddLine({ax, ay}, {bx, by}, color, thickness);
+        }
+    };
+    const ImU32 selectedColor = IM_COL32(255, 200, 60, 255);
+    if (m_showGrid) { // lines on y = 0 around the pivot, every grid step, brighter every 10
+        const f32 step = std::max(m_gridStep, 0.01f) * (m_distance > 400.0f * m_gridStep ? 10.0f : 1.0f);
+        const int half = 40;
+        // 3D: the y = 0 floor; 2D: the z = 0 plane the game plays on (second coordinate is y)
+        const f32 cx = std::round(m_pivot.x / step) * step, cz = std::round((m_view2d ? m_pivot.y : m_pivot.z) / step) * step;
+        const auto at = [&](f32 u, f32 v) { return m_view2d ? Vec3{u, v, 0.0f} : Vec3{u, 0.0f, v}; };
+        for (int i = -half; i <= half; ++i) {
+            const f32 o = static_cast<f32>(i) * step;
+            for (int axis = 0; axis < 2; ++axis) {
+                const bool major = std::llround(((axis ? cx : cz) + o) / step) % 10 == 0;
+                const ImU32 c = major ? IM_COL32(255, 255, 255, 50) : IM_COL32(255, 255, 255, 22);
+                const int segments = 8;
+                for (int s = 0; s < segments; ++s) {
+                    const f32 t0 = -half * step + 2.0f * half * step * s / segments, t1 = -half * step + 2.0f * half * step * (s + 1) / segments;
+                    const Vec3 a = axis ? at(cx + o, cz + t0) : at(cx + t0, cz + o);
+                    const Vec3 b = axis ? at(cx + o, cz + t1) : at(cx + t1, cz + o);
+                    f32 ax, ay, bx, by;
+                    if (project(a, ax, ay) && project(b, bx, by)) dl->AddLine({ax, ay}, {bx, by}, c, 1.0f);
+                }
+            }
+        }
+    }
+    for (const Entity& e : m_scene.entities) {
+        if (m_hidden.count(e.id)) continue;
+        const Transform w = worldTransform(m_scene, e);
+        const bool selected = isSelected(e.id);
+        if (e.is(kKindCamera) && (m_showMarkers || selected)) { // frustum: looks along +z of the object
+            f32 fov = 0.0f;
+            parseFloat(e.field("fov"), fov);
+            if (fov <= 0.0f) fov = 50.0f;
+            const f32 len = 2.0f, hy = std::tan(fov * kDeg * 0.5f) * len, hx = hy * 16.0f / 9.0f;
+            const Vec3 corners[4] = {{-hx, -hy, len}, {hx, -hy, len}, {hx, hy, len}, {-hx, hy, len}};
+            ImVec2 sc[4];
+            bool ok[4];
+            f32 ox, oy;
+            const bool origin = project(w.position, ox, oy);
+            const ImU32 c = selected ? selectedColor : IM_COL32(150, 220, 150, 170);
+            for (int i = 0; i < 4; ++i) ok[i] = project(w.position + rotate(w.rotation, corners[i]), sc[i].x, sc[i].y);
+            for (int i = 0; i < 4; ++i) {
+                if (ok[i] && origin) dl->AddLine({ox, oy}, sc[i], c, 1.0f);
+                if (ok[i] && ok[(i + 1) % 4]) dl->AddLine(sc[i], sc[(i + 1) % 4], c, 1.0f);
+            }
+        }
+        if (isArea(e)) {
+            const KindInfo* kindInfo = findKind(e.kind);
+            const bool game = !kindInfo || kindInfo->game;
+            if (m_showMarkers || selected)
+                boxLines(w, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f},
+                         selected ? selectedColor : game ? IM_COL32(255, 150, 220, 150) : IM_COL32(120, 200, 255, 160), selected ? 2.0f : 1.0f);
+            f32 x, y;
+            if ((selected || ImGui::GetIO().KeyAlt) && project(w.position, x, y)) dl->AddText({x, y}, IM_COL32(230, 230, 230, 230), e.name.c_str());
+            continue;
+        }
+        if (e.is(kKindPath)) { // the polyline through the points (and back to the first when closed); handles come from drawPathHandles
+            if (!m_showMarkers && !selected) continue;
+            const std::vector<Vec3> local = parsePathPoints(e.field("points"));
+            const bool closed = e.field("closed") == "true" && local.size() >= 3;
+            const ImU32 color = selected ? selectedColor : IM_COL32(120, 230, 160, 200);
+            std::vector<Vec3> world, curve; // world: the control points (handles); curve: what the engine walks (the smooth sampling, or the same points)
+            for (const Vec3& p : local) world.push_back(w.position + rotate(w.rotation, {p.x * w.scale.x, p.y * w.scale.y, p.z * w.scale.z}));
+            curve = e.field("smooth") == "true" ? smoothPathPoints(world, closed, std::atoi(e.field("smoothSteps").empty() ? "8" : e.field("smoothSteps").c_str())) : world;
+            for (size_t i = 0; i + 1 < curve.size() + (closed ? 1u : 0u); ++i) {
+                f32 ax, ay, bx, by;
+                if (!project(curve[i], ax, ay) || !project(curve[(i + 1) % curve.size()], bx, by)) continue;
+                dl->AddLine({ax, ay}, {bx, by}, color, selected ? 2.0f : 1.5f);
+                const f32 dx = bx - ax, dy = by - ay, len = std::hypot(dx, dy); // a small arrow in the middle shows the walking direction
+                if (len > 24.0f) {
+                    const ImVec2 mid{(ax + bx) * 0.5f, (ay + by) * 0.5f}, dir{dx / len, dy / len};
+                    dl->AddTriangleFilled({mid.x + dir.x * 5.0f, mid.y + dir.y * 5.0f}, {mid.x - dir.x * 4.0f - dir.y * 4.0f, mid.y - dir.y * 4.0f + dir.x * 4.0f},
+                                          {mid.x - dir.x * 4.0f + dir.y * 4.0f, mid.y - dir.y * 4.0f - dir.x * 4.0f}, color);
+                }
+            }
+            for (size_t i = 0; i < world.size(); ++i) {
+                f32 x, y;
+                if (!project(world[i], x, y)) continue;
+                dl->AddCircleFilled({x, y}, selected ? 4.0f : 3.0f, color);
+                if (selected) dl->AddText({x + 7.0f, y - 7.0f}, IM_COL32(230, 230, 230, 230), std::to_string(i + 1).c_str());
+            }
+            continue;
+        }
+        if (isMarker(e) || e.is(kKindScatter) || (e.is(kKindSprite) && spriteSheet(e).image.empty())) {
+            if (!m_showMarkers && !selected) continue;
+            f32 x, y;
+            if (!project(w.position, x, y)) continue;
+            ImU32 color = IM_COL32(200, 200, 200, 230);
+            const char* glyph = "?";
+            if (e.is(kKindSpawn)) color = IM_COL32(255, 220, 90, 240), glyph = "S";
+            else if (e.is(kKindPointLight)) {
+                u8 c[4] = {255, 214, 160, 255};
+                parseColorText(e.field("color"), c);
+                color = IM_COL32(c[0], c[1], c[2], 240);
+                glyph = "L";
+                if (selected && !findKindField(e.kind, "range")) { // range circle on the ground plane (with a kinds file: the range handle)
+                    f32 range = 6.0f;
+                    parseFloat(e.field("range"), range);
+                    ImVec2 prev{};
+                    bool havePrev = false;
+                    for (int i = 0; i <= 48; ++i) {
+                        const f32 a = static_cast<f32>(i) / 48.0f * 2.0f * kPi;
+                        f32 px, py;
+                        const bool ok = project(w.position + Vec3{std::cos(a) * range, 0.0f, std::sin(a) * range}, px, py);
+                        if (ok && havePrev) dl->AddLine(prev, {px, py}, color, 1.5f);
+                        prev = {px, py};
+                        havePrev = ok;
+                    }
+                }
+            } else if (e.is(kKindCamera)) color = IM_COL32(150, 220, 150, 240), glyph = "C";
+            else if (e.is(kKindScatter)) color = IM_COL32(120, 200, 120, 200), glyph = "#";
+            else if (e.is(kKindSprite)) color = IM_COL32(220, 160, 240, 220), glyph = "I";
+            const f32 r = 9.0f;
+            dl->AddCircleFilled({x, y}, r, IM_COL32(20, 20, 24, 200));
+            dl->AddCircle({x, y}, r, selected ? selectedColor : color, 0, selected ? 2.5f : 1.5f);
+            const ImVec2 size = ImGui::CalcTextSize(glyph);
+            dl->AddText({x - size.x * 0.5f, y - size.y * 0.5f}, color, glyph);
+            if (selected || ImGui::GetIO().KeyAlt) dl->AddText({x + r + 3.0f, y - size.y * 0.5f}, IM_COL32(230, 230, 230, 230), e.name.c_str());
+            continue;
+        }
+        if (selected) {
+            Vec3 lo, hi;
+            if (entityBounds(e, lo, hi)) {
+                if (e.is(kKindTerrain)) boxLines({w.position, {}, w.scale}, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, selectedColor, 1.5f);
+                else boxLines(w, lo, hi, selectedColor, 1.5f);
+            }
+        }
+    }
+    if (m_boxSelecting) {
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        const ImVec2 lo(std::min(m_clickX, mouse.x), std::min(m_clickY, mouse.y)), hi(std::max(m_clickX, mouse.x), std::max(m_clickY, mouse.y));
+        dl->AddRectFilled(lo, hi, IM_COL32(90, 150, 255, 40));
+        dl->AddRect(lo, hi, IM_COL32(90, 150, 255, 200));
+    }
+    dl->PopClipRect();
+}
+
+void App::drawViewportMenu() {
+    if (!ImGui::BeginPopup("##viewctx")) return;
+    if (beginIconMenu(kIconAdd, tr("Add here"))) {
+        drawAddMenu(&m_menuPoint);
+        ImGui::EndMenu();
+    }
+    const bool any = m_selected != 0;
+    ImGui::Separator();
+    if (menuItem(kIconFrame, tr("Frame selection"), keysOf("Frame selection").c_str(), false, any)) frameSelected();
+    if (menuItem(kIconCopy, tr("Duplicate"), keysOf("Duplicate").c_str(), false, any)) duplicateSelected();
+    if (menuItem(kIconDelete, tr("Delete"), keysOf("Delete").c_str(), false, any)) deleteSelected();
+    if (menuItem(kIconHide, tr("Hide"), keysOf("Hide").c_str(), false, any)) setHidden(m_selection, true);
+    if (ImGui::MenuItem(tr("Drop to floor"), "End", false, any)) dropToFloor();
+    ImGui::Separator();
+    if (beginIconMenu(kIconView, tr("View Mode"))) {
+        viewModeItems();
+        ImGui::EndMenu();
+    }
+    if (ImGui::MenuItem(tr("Grid"), "G", &m_showGrid)) savePrefs();
+    if (ImGui::MenuItem(tr("Markers and areas"), nullptr, &m_showMarkers)) savePrefs();
+    ImGui::EndPopup();
+}
+
+void App::drawEmptyView() {
+    if (!m_scene.entities.empty() || m_shot || m_uiW < 240.0f || m_uiH < 160.0f) return;
+    // A window without a background in the middle of the view, sized to the sentence and buttons, so the view still takes the
+    // mouse around it (orbit, right-click menu, drops)
+    const bool firstScreen = m_path.empty();
+    const char* sentence = firstScreen ? tr("Open a scene to edit it, or add an object to start a new one.")
+                                       : tr("This scene has no objects yet. Add one, or drag a model in from Assets.");
+    ImGui::SetNextWindowPos({m_uiX + m_uiW * 0.5f, m_uiY + m_uiH * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+    ImGui::PushFont(nullptr, 18.0f);
+    const f32 width = std::min(ImGui::CalcTextSize(sentence).x, ImGui::GetFontSize() * 24.0f);
+    ImGui::PopFont();
+    ImGui::SetNextWindowContentSize({width, 0.0f});
+    // On the view mode pill's dark glass: a light sky behind white text is unreadable
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.08f, 0.09f, 0.82f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {ImGui::GetFontSize() * 1.5f, ImGui::GetFontSize() * 1.25f});
+    ImGui::Begin("##emptyView", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking |
+                                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings |
+                                             ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    mkkit::emptyState(sentence, [&] {
+        if (firstScreen) {
+            if (actionButton(kIconOpenFile, tr("Open Scene"), true)) openSceneDialog();
+            ImGui::SameLine();
+        }
+        if (actionButton(kIconAdd, tr("Add object"), !firstScreen)) ImGui::OpenPopup("addView");
+        if (ImGui::BeginPopup("addView")) {
+            drawAddMenu();
+            ImGui::EndPopup();
+        }
+        if (m_project.empty()) {
+            ImGui::SameLine();
+            if (actionButton(kIconOpenProject, tr("Open project"))) openProjectDialog();
+        }
+    });
+    ImGui::End();
+}
+
+} // namespace mkrender::tool

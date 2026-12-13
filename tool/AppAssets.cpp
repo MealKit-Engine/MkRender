@@ -1,0 +1,346 @@
+// MkRender window: Look Dev and the Assets panel.
+#include "AppShared.h"
+
+namespace mkrender::tool {
+namespace {
+constexpr f32 kLookFovY = 35.0f * kDeg;
+// The editor's LookdevPanel presets: sun direction and color, sky, ground, background. HDRIs from the project come after them
+struct LookPreset {
+    const char* name;
+    Vec3 sunDirection, sunColor, sky, ground, background;
+};
+constexpr LookPreset kLookPresets[] = {
+    {trn("Neutral studio"), {0.45f, 0.75f, -0.5f}, {1.0f, 1.0f, 1.0f}, {0.32f, 0.32f, 0.34f}, {0.16f, 0.16f, 0.16f}, {0.20f, 0.20f, 0.22f}},
+    {trn("Daylight"), {0.4f, 0.8f, 0.3f}, {1.0f, 0.95f, 0.85f}, {0.18f, 0.36f, 0.85f}, {0.20f, 0.17f, 0.14f}, {0.55f, 0.70f, 0.95f}},
+    {trn("Sunset"), {-0.7f, 0.25f, -0.4f}, {1.0f, 0.55f, 0.30f}, {0.22f, 0.18f, 0.32f}, {0.10f, 0.07f, 0.05f}, {0.32f, 0.22f, 0.28f}},
+    {trn("Night"), {0.2f, 0.6f, -0.6f}, {0.35f, 0.45f, 0.75f}, {0.06f, 0.08f, 0.14f}, {0.02f, 0.02f, 0.03f}, {0.03f, 0.04f, 0.07f}},
+};
+constexpr u32 kLookPresetCount = static_cast<u32>(sizeof(kLookPresets) / sizeof(kLookPresets[0]));
+} // namespace
+
+void App::drawLookDev() {
+    m_lookVisible = false;
+    // First run with a saved layout from before this window: a tab beside the inspector
+    if (!ImGui::FindWindowSettingsByID(ImHashStr("###Look Dev")))
+        if (ImGuiWindow* inspector = ImGui::FindWindowByID(ImHashStr("###Inspector")); inspector && inspector->DockId)
+            ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
+    if (ImGui::Begin(panelTitle(kIconLookDev, "Look Dev").c_str())) {
+        m_lookVisible = true;
+        const bool hdri = m_lookPreset >= kLookPresetCount && m_lookPreset - kLookPresetCount < m_lookHdris.size();
+        row(tr("Light"));
+        if (ImGui::BeginCombo("##light", hdri ? m_lookHdris[m_lookPreset - kLookPresetCount].c_str() : tr(kLookPresets[std::min(m_lookPreset, kLookPresetCount - 1)].name))) {
+            if (ImGui::IsWindowAppearing()) m_lookHdris = m_assets.files(".hdr"); // newly added HDRIs
+            for (u32 i = 0; i < kLookPresetCount; ++i)
+                if (ImGui::Selectable(tr(kLookPresets[i].name), m_lookPreset == i)) m_lookPreset = i;
+            if (!m_lookHdris.empty()) ImGui::Separator();
+            for (u32 i = 0; i < m_lookHdris.size(); ++i)
+                if (ImGui::Selectable(m_lookHdris[i].c_str(), m_lookPreset == kLookPresetCount + i)) m_lookPreset = kLookPresetCount + i;
+            ImGui::EndCombo();
+        }
+        const char* lightingNames[] = {tr("Scene setting"), "Pbr", "Toon", "Unlit"};
+        int lighting = m_lookLighting + 1;
+        row(tr("Lighting model"));
+        if (ImGui::Combo("##lighting", &lighting, lightingNames, 4)) m_lookLighting = lighting - 1;
+        row(tr("Turn"));
+        checkbox("##turn", &m_lookSpin);
+        row(tr("Zoom"));
+        form::slider("##zoom", &m_lookZoom, 0.5f, 3.0f, "%.2f");
+        row(tr("Flash"));
+        form::slider("##flash", &m_lookFlash, 0.0f, 1.0f, "%.2f");
+        row(tr("Dissolve"));
+        form::slider("##dissolve", &m_lookDissolve, 0.0f, 1.0f, "%.2f");
+
+        std::string model = m_lookModel;
+        if (model.empty())
+            if (const Entity* e = m_scene.find(m_selected)) model = e->model;
+        if (model.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", tr("Click a model in Assets > Models, or select an object with a model."));
+            ImGui::PopStyleColor();
+        }
+        else if (!m_lookFound) ImGui::TextDisabled("%s", trf("Cannot load %s", model.c_str()).c_str());
+        else ImGui::TextDisabled("%s", model.c_str());
+
+        // A square fitting the space left; dragging turns the stand and tilts the camera, the wheel zooms
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const f32 side = std::max(64.0f, std::min(avail.x, avail.y));
+        const mkrhi::Texture texture = m_lookTarget ? m_renderer->renderTargetTexture(m_lookTarget) : mkrhi::Texture{};
+        if (texture) ImGui::Image(ImTextureRef(static_cast<ImTextureID>(mkrhi::imguiTextureId(m_renderer->device(), texture))), {side, side});
+        else ImGui::Dummy({side, side});
+        const ImVec2 imageMin = ImGui::GetItemRectMin();
+        if (m_pixelInspect) {
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDown(ImGuiMouseButton_Left) && texture) {
+                const f32 k = static_cast<f32>(kLookSize) / side; // the image is shown at `side` points
+                const ImVec2 mouse = ImGui::GetIO().MousePos;
+                const f32 scale = ImGui::GetIO().DisplayFramebufferScale.x;
+                samplePixel(std::clamp((mouse.x - imageMin.x) * k / scale, 0.0f, (kLookSize - 1) / scale),
+                            std::clamp((mouse.y - imageMin.y) * k / scale, 0.0f, (kLookSize - 1) / scale), true);
+            }
+            if (m_pixelFrom == 2) drawPixelReadout(true);
+        }
+        if (ImGui::IsItemHovered()) {
+            if (!m_pixelInspect && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                const ImVec2 d = ImGui::GetIO().MouseDelta;
+                m_lookYaw -= d.x * 0.01f;
+                m_lookPitch = std::clamp(m_lookPitch + d.y * 0.01f, -0.3f, 1.4f);
+                m_lookSpin = false;
+            }
+            const f32 wheel = ImGui::GetIO().MouseWheel;
+            if (wheel != 0.0f) m_lookZoom = std::clamp(m_lookZoom * (wheel > 0.0f ? 1.1f : 1.0f / 1.1f), 0.5f, 3.0f);
+        }
+    }
+    ImGui::End();
+}
+
+void App::prepareLookDev(f64 dt) {
+    m_lookPending = false;
+    if (!m_lookVisible || m_shot) return;
+    if (m_lookSpin) m_lookYaw += static_cast<f32>(dt) * 0.5f;
+    std::string path = m_lookModel;
+    if (path.empty())
+        if (const Entity* e = m_scene.find(m_selected)) path = e->model;
+    const ModelEntry* model = path.empty() ? nullptr : &m_assets.model(path);
+    m_lookFound = model && model->ok;
+    const bool hdri = m_lookPreset >= kLookPresetCount && m_lookPreset - kLookPresetCount < m_lookHdris.size();
+    const LookPreset& light = kLookPresets[hdri ? 0 : std::min(m_lookPreset, kLookPresetCount - 1)];
+
+    // The camera distance fits the model's box, centered on the stand
+    Vec3 lo{-0.5f, 0.0f, -0.5f}, hi{0.5f, 1.0f, 0.5f};
+    if (m_lookFound) lo = model->boundsMin, hi = model->boundsMax;
+    const Vec3 size = hi - lo;
+    const f32 radius = std::max(0.5f * length(size), 0.05f);
+    const Vec3 center{0.0f, 0.5f * size.y, 0.0f};
+    const f32 distance = radius / std::sin(kLookFovY * 0.5f) * 1.3f / m_lookZoom;
+    const Vec3 eye = center + Vec3{0.0f, std::sin(m_lookPitch), -std::cos(m_lookPitch)} * distance;
+
+    FrameParams& frame = m_lookFrame;
+    frame = FrameParams{};
+    frame.viewport = {0.0f, 0.0f, static_cast<f32>(kLookSize), static_cast<f32>(kLookSize)};
+    frame.viewProj = lookAtLH(eye, center, {0, 1, 0}) * perspectiveReversedZ(kLookFovY, 1.0f, distance * 0.02f, distance * 4.0f);
+    frame.cameraPos = eye;
+    frame.cameraForward = normalize(center - eye);
+    frame.sunDirection = light.sunDirection;
+    frame.sunColor = light.sunColor;
+    frame.skyColor = light.sky;
+    frame.groundColor = light.ground;
+    frame.fogColor = light.background;
+    frame.fogDensity = 0.0f;
+    if (hdri) frame.environment = m_assets.environment(m_lookHdris[m_lookPreset - kLookPresetCount]).id;
+    frame.time = static_cast<f32>(std::fmod(m_time, 4096.0)); // wind sway
+
+    m_lookList.clear();
+    const Quat spin = fromEuler({0.0f, m_lookYaw / kDeg, 0.0f});
+    const f32 plinth = std::max(size.x, size.z) * 0.6f + radius * 0.15f; // the stand: a flat box under the model's feet, turning with it
+    InstanceData stand;
+    stand.position = {0.0f, -radius * 0.05f, 0.0f};
+    stand.color = rgba(150, 154, 166);
+    stand.rotation = spin;
+    stand.scale = {plinth * 2.0f, radius * 0.1f, plinth * 2.0f};
+    m_lookList.add(m_assets.box(), stand);
+    if (m_lookFound) {
+        const Vec3 base{-(lo.x + hi.x) * 0.5f, -lo.y, -(lo.z + hi.z) * 0.5f}; // the box's bottom center onto the stand
+        InstanceData inst;
+        inst.position = rotate(spin, base);
+        inst.rotation = spin;
+        inst.flags = instanceDissolve(instanceFlash(0, m_lookFlash), m_lookDissolve);
+        if (model->skinned()) {
+            restPose(model->skeleton, m_pose);
+            skinPalette(model->skeleton, m_pose, m_palette);
+            m_lookList.addSkinned(model->mesh, inst, m_palette.data(), static_cast<u32>(m_palette.size()));
+        } else {
+            m_lookList.add(model->mesh, inst);
+        }
+    }
+    m_lookDrawLighting = m_lookLighting < 0 ? m_lighting : static_cast<LightingModel>(std::min<i32>(m_lookLighting, static_cast<i32>(kLightingModelCount) - 1));
+    m_lookPending = true;
+}
+
+// ---------------------------------------------------------------- Assets window
+
+void App::placeAsset(const std::string& path, Vec3 at) {
+    const std::string ext = lower(utf8Of(pathOf(path).extension()));
+    if (ext == ".scene") {
+        guarded(Pending::OpenPath, m_assets.resolve(path));
+        return;
+    }
+    if (ext == ".prefab") {
+        Scene prefab;
+        std::string error;
+        if (!loadPrefab(m_assets.resolve(path), prefab, error)) {
+            log("Cannot place " + path + ": " + error);
+            return;
+        }
+        const std::vector<u32> roots = placePrefab(m_scene, prefab, {at, {}, {1, 1, 1}});
+        m_selection = roots;
+        m_selected = roots.empty() ? 0 : roots.back();
+        log("Placed prefab " + path + " (" + std::to_string(prefab.entities.size()) + " objects)");
+        return;
+    }
+    const std::string name = utf8Of(pathOf(path).stem());
+    if (ext == ".png") {
+        Entity& e = addEntity(kKindSprite);
+        e.name = name;
+        e.setField("image", path);
+        e.color = 0xFFFFFFFF;
+        e.position = at;
+        return;
+    }
+    if (ext == ".glb" || ext == ".gltf") {
+        Entity& e = addEntity(kKindDecoration);
+        e.name = name;
+        e.model = path;
+        e.color = 0xFFFFFFFF;
+        e.position = at;
+        const ModelEntry& m = m_assets.model(path);
+        if (m.ok) e.position.y -= m.boundsMin.y; // stand on the point
+    }
+}
+
+void App::findUses(const std::string& path) {
+    m_selection.clear();
+    for (const Entity& e : m_scene.entities) {
+        bool used = e.model == path;
+        for (const auto& [key, value] : e.fields) used |= value == path;
+        if (used) m_selection.push_back(e.id);
+    }
+    m_selected = m_selection.empty() ? 0 : m_selection.back();
+    if (m_scene.environment.hdri == path || m_scene.environment.postValue("lut") == path) log(path + ": used by the scene environment");
+    log(path + ": " + std::to_string(m_selection.size()) + " objects in this scene use it (selected)");
+}
+
+void App::savePrefab(const std::string& name) {
+    const std::string text = writePrefab(m_scene, selectedRoots());
+    if (text.empty() || m_assets.assetsDir().empty()) return;
+    const std::filesystem::path path = pathOf(m_assets.assetsDir()) / "prefabs" / (name + ".prefab");
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+    out.close();
+    log(out ? "Saved prefab " + utf8Of(path) : "Cannot write " + utf8Of(path));
+}
+
+void App::drawAssets() {
+    if (m_prefabPopup) {
+        ImGui::OpenPopup("###saveprefab");
+        m_prefabPopup = false;
+        if (!m_prefabName[0]) {
+            const Entity* e = m_scene.find(m_selected);
+            std::snprintf(m_prefabName, sizeof(m_prefabName), "%s", e ? e->name.c_str() : "prefab");
+        }
+    }
+    if (ImGui::BeginPopupModal((std::string(tr("Save prefab")) + "###saveprefab").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text(tr("Saves the %zu selected objects (with their children) to assets/prefabs/<name>.prefab"), selectedRoots().size());
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        const bool enter = ImGui::InputText(tr("Name"), m_prefabName, sizeof(m_prefabName), ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool valid = m_prefabName[0] && !std::strpbrk(m_prefabName, "\\/:*?\"<>|");
+        ImGui::BeginDisabled(!valid);
+        if (ImGui::Button(tr("Save")) || (enter && valid)) {
+            savePrefab(m_prefabName);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    m_assetsFocused = false;
+    if (ImGui::Begin(panelTitle(kIconFolder, "Assets").c_str())) {
+        m_assetsFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        if (m_assets.assetsDir().empty()) {
+            mkkit::emptyState(tr("Open a project to see its assets."), [&] {
+                if (actionButton(kIconOpenProject, tr("Open project"), true)) openProjectDialog();
+            });
+        } else {
+            const auto panelItems = [&] {
+                if (menuItem(kIconRefresh, tr("Rescan"))) m_assets.rescan();
+                if (ImGui::MenuItem(tr("Pictures"), nullptr, &m_showThumbs)) savePrefs();
+            };
+            if (iconButton(kIconRefresh, tr("Rescan"))) m_assets.rescan();
+            if (ImGui::BeginPopupContextItem("rescanctx")) {
+                panelItems();
+                ImGui::EndPopup();
+            }
+            if (ImGui::BeginPopupContextWindow("assetspanelctx", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+                panelItems();
+                ImGui::EndPopup();
+            }
+            ImGui::SameLine();
+            if (checkbox(tr("Pictures"), &m_showThumbs)) savePrefs();
+            ImGui::SameLine();
+            mkkit::searchField("##assetfilter", tr("Search assets"), m_assetFilter, sizeof(m_assetFilter),
+                               {.shown = m_assetsShown, .total = m_assetsTotal, .focus = m_focusSearch == 2});
+            if (m_focusSearch == 2) m_focusSearch = 0;
+            const std::string filter = lower(m_assetFilter);
+            if (ImGui::BeginTabBar("assetTabs")) {
+                const auto list = [&](const char* tab, const char* ext, const char* hint) {
+                    if (!ImGui::BeginTabItem(tab)) return;
+                    // Scanned when the tab is shown, at most every 2 seconds
+                    static std::map<std::string, std::pair<f64, std::vector<std::string>>> cache;
+                    auto& [scanned, files] = cache[ext];
+                    if (scanned == 0.0 || m_time - scanned > 2.0) {
+                        scanned = m_time;
+                        files = std::string(ext) == ".glb" ? m_assets.modelFiles() : m_assets.files(ext);
+                    }
+                    ImGui::TextDisabled("%s", hint);
+                    const bool models = std::string(ext) == ".glb";
+                    const bool grid = m_showThumbs &&(std::string(ext) == ".glb" || std::string(ext) == ".png");
+                    const f32 cell = ImGui::GetFontSize() * 5.0f, textHeight = ImGui::GetTextLineHeight();
+                    if (ImGui::BeginChild("files")) {
+                        m_assetsTotal = static_cast<int>(files.size());
+                        m_assetsShown = static_cast<int>(std::count_if(files.begin(), files.end(), [&](const std::string& f) {
+                            return filter.empty() || lower(f).find(filter) != std::string::npos;
+                        }));
+                        if (m_assetsShown == 0 && !files.empty()) mkkit::noMatches();
+                        for (const std::string& f : files) {
+                            if (!filter.empty() && lower(f).find(filter) == std::string::npos) continue;
+                            ImGui::PushID(f.c_str());
+                            if (grid) { // picture, then the file name cut to the cell
+                                const ImVec2 at = ImGui::GetCursorScreenPos();
+                                ImGui::Selectable("##cell", models && f == m_lookModel, ImGuiSelectableFlags_AllowDoubleClick, {cell, cell + textHeight});
+                                ImDrawList* draw = ImGui::GetWindowDrawList();
+                                if (const u64 picture = thumbnail(f))
+                                    draw->AddImage(ImTextureRef(static_cast<ImTextureID>(picture)), at, {at.x + cell, at.y + cell});
+                                else
+                                    draw->AddRectFilled(at, {at.x + cell, at.y + cell}, ImGui::GetColorU32(ImGuiCol_FrameBg));
+                                const std::string name = utf8Of(pathOf(f).filename());
+                                draw->PushClipRect({at.x, at.y + cell}, {at.x + cell, at.y + cell + textHeight}, true);
+                                draw->AddText({at.x, at.y + cell}, ImGui::GetColorU32(ImGuiCol_Text), name.c_str());
+                                draw->PopClipRect();
+                                ImGui::SetItemTooltip("%s", f.c_str());
+                            } else {
+                                ImGui::Selectable(f.c_str(), models && f == m_lookModel, ImGuiSelectableFlags_AllowDoubleClick);
+                            }
+                            if (models && ImGui::IsItemClicked()) m_lookModel = f; // Look Dev shows it
+                            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) placeAsset(f, m_pivot);
+                            if (ImGui::BeginDragDropSource()) {
+                                ImGui::SetDragDropPayload(kDragAsset, f.data(), f.size());
+                                ImGui::Text(tr("Place %s"), f.c_str());
+                                ImGui::EndDragDropSource();
+                            }
+                            if (ImGui::BeginPopupContextItem("assetctx")) {
+                                if (menuItem(kIconAdd, tr("Place at the view center"))) placeAsset(f, m_pivot);
+                                if (menuItem(kIconFrame, tr("Find uses in this scene"))) findUses(f);
+                                if (menuItem(kIconCopy, tr("Copy path"))) ImGui::SetClipboardText(f.c_str());
+                                ImGui::EndPopup();
+                            }
+                            ImGui::PopID();
+                            if (grid && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + cell < ImGui::GetWindowPos().x + ImGui::GetContentRegionMax().x)
+                                ImGui::SameLine();
+                        }
+                    }
+                    ImGui::EndChild();
+                    ImGui::EndTabItem();
+                };
+                list(tr("Models"), ".glb", tr("Drag into the view to place, double-click places at the view center"));
+                list(tr("Prefabs"), ".prefab", tr("Placed as plain copies (Edit > Save selection as prefab makes one)"));
+                list(tr("Images"), ".png", tr("Placed as sprites"));
+                list(tr("Scenes"), ".scene", tr("Double-click opens"));
+                ImGui::EndTabBar();
+            }
+        }
+    }
+    ImGui::End();
+}
+
+} // namespace mkrender::tool

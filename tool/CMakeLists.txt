@@ -51,6 +51,13 @@ install(TARGETS MkRender RUNTIME DESTINATION .)
 add_custom_command(TARGET MkRender POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/fluent-icons/FluentSystemIcons-Regular.ttf $<TARGET_FILE_DIR:MkRender>)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/fluent-icons/FluentSystemIcons-Regular.ttf DESTINATION .)
+# UI font (Pretendard), read from beside the icon font
+add_custom_command(TARGET MkRender POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-Regular.ttf
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-SemiBold.ttf $<TARGET_FILE_DIR:MkRender>)
+install(FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-Regular.ttf
+    ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-SemiBold.ttf DESTINATION .)
 
 # Every tr() text of the app has its Korean line (engine docs/TOOL_DESIGN.md section 4)
 if(MKRENDER_BUILD_TESTS)

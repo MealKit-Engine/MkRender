@@ -65,8 +65,9 @@ struct FrameConstants {
     f32 shadowSplits[4];  // cascade 0 end distance, last cascade end distance, world size of cascade 0/1 texels (normal offset)
     u32 shadow[4];        // shadow map texture (bindless), cascade count (0 = no shadows), size of one cascade, 0
     f32 depthParams[4];   // scene depth → view depth (soft particles, linearDepthParams): perspective: x = a, y = b, w = 1 (b / (z - a)); orthographic: z = 1 / scale, w = 0 (-z / scale)
+    f32 heightFog[4];     // density at the base height (0 = off), base height (world y), falloff (1/m), max opacity
 };
-static_assert(sizeof(FrameConstants) == 688);
+static_assert(sizeof(FrameConstants) == 704);
 
 // Depth buffer value → view depth in meters, from viewProj alone (row vectors: clip.z = p·col2 + m32, clip.w = p·col3 + m33).
 // Perspective: col2.xyz = (P22/P23)·col3.xyz, so z = a + b / w with a = col2·col3 / |col3|², b = m32 − a·m33, and w / |col3| is the
@@ -793,6 +794,15 @@ MaterialGpu toGpu(const MaterialData& d) {
     std::memcpy(g.dissolveColor, d.dissolveColor, sizeof(g.dissolveColor));
     g.dissolveEdge = d.dissolveEdge;
     g.windStrength = d.windStrength;
+    if (d.features & kMaterialTerrain) { // the style fields are unused by terrain: they carry the four layers' values (Forward.hlsl terrainSurface)
+        std::memcpy(g.outlineColor, d.terrainTiling, sizeof(g.outlineColor));
+        g.outlineWidth = d.terrainTiling[3];
+        std::memcpy(g.rimColor, d.terrainRoughness, sizeof(g.rimColor));
+        g.rimStrength = d.terrainRoughness[3];
+        std::memcpy(g.dissolveColor, d.terrainRules, sizeof(g.dissolveColor));
+        g.dissolveEdge = d.terrainRules[3];
+        g.features &= ~(kMaterialOutline | kMaterialRim | kMaterialDissolve | kMaterialWind | kMaterialBlend);
+    }
     return g;
 }
 } // namespace
@@ -1155,6 +1165,9 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     fc.style[0] = device.textureIndex(toonRamp);
     invert(&p.viewProj.m[0][0], fc.invViewProj);
     linearDepthParams(p.viewProj.m, fc.depthParams);
+    const f32 heightFog[4] = {std::max(p.heightFogDensity, 0.0f), p.heightFogBase, std::max(p.heightFogFalloff, 1e-3f),
+                              std::clamp(p.heightFogMaxOpacity, 0.0f, 1.0f)};
+    std::memcpy(fc.heightFog, heightFog, sizeof(heightFog));
     if (p.environment && p.environment <= environments.size()) {
         const Environment& e = environments[p.environment - 1];
         const u32 env[4] = {e.sky, e.reflect, e.reflectMips, 1u};

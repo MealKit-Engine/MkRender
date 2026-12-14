@@ -219,7 +219,110 @@ bool chunksOf(const Heightmap& map, const SampleRect& rect, u32& cx0, u32& cz0, 
     return true;
 }
 
-void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out) {
+Splatmap flatSplatmap(u32 size, u32 rgba) {
+    Splatmap map;
+    map.size = std::max(size, 2u);
+    map.texels.assign(static_cast<size_t>(map.size) * map.size, rgba);
+    return map;
+}
+
+bool decodeSplatmap(const u8* png, size_t bytes, Splatmap& out, std::string& error) {
+    int w = 0, h = 0, channels = 0;
+    stbi_uc* pixels = stbi_load_from_memory(png, static_cast<int>(bytes), &w, &h, &channels, 4);
+    if (!pixels) return error = std::string("not a readable PNG (") + stbi_failure_reason() + ")", false;
+    if (w != h || w < 2) {
+        stbi_image_free(pixels);
+        return error = "splat map must be square", false;
+    }
+    out.size = static_cast<u32>(w);
+    out.texels.resize(static_cast<size_t>(w) * h);
+    for (int z = 0; z < h; ++z)
+        std::memcpy(&out.texels[static_cast<size_t>(z) * w], pixels + static_cast<size_t>(h - 1 - z) * w * 4, static_cast<size_t>(w) * 4);
+    stbi_image_free(pixels);
+    return true;
+}
+
+std::vector<u8> encodeSplatmap(const Splatmap& map) {
+    const u32 n = map.size;
+    std::vector<u32> rows(static_cast<size_t>(n) * n);
+    for (u32 z = 0; z < n; ++z) std::memcpy(&rows[static_cast<size_t>(n - 1 - z) * n], &map.texels[static_cast<size_t>(z) * n], n * 4);
+    std::vector<u8> out;
+    stbi_write_png_to_func([](void* context, void* data, int size) {
+        auto* o = static_cast<std::vector<u8>*>(context);
+        o->insert(o->end(), static_cast<u8*>(data), static_cast<u8*>(data) + size);
+    }, &out, static_cast<int>(n), static_cast<int>(n), 4, rows.data(), static_cast<int>(n * 4));
+    return out;
+}
+
+u32 sampleSplatmap(const Splatmap& map, f32 u, f32 v) {
+    if (!map.valid()) return 0x000000FFu;
+    const f32 last = static_cast<f32>(map.size - 1);
+    const f32 fx = std::clamp(u, 0.0f, 1.0f) * last, fz = std::clamp(v, 0.0f, 1.0f) * last;
+    const u32 x0 = static_cast<u32>(fx), z0 = static_cast<u32>(fz);
+    const u32 x1 = std::min(x0 + 1, map.size - 1), z1 = std::min(z0 + 1, map.size - 1);
+    const f32 tx = fx - static_cast<f32>(x0), tz = fz - static_cast<f32>(z0);
+    auto at = [&](u32 x, u32 z, int c) { return static_cast<f32>((map.texels[static_cast<size_t>(z) * map.size + x] >> (c * 8)) & 0xFFu); };
+    u32 out = 0;
+    for (int c = 0; c < 4; ++c) {
+        const f32 a = at(x0, z0, c) + (at(x1, z0, c) - at(x0, z0, c)) * tx;
+        const f32 b = at(x0, z1, c) + (at(x1, z1, c) - at(x0, z1, c)) * tx;
+        out |= static_cast<u32>(std::lround(std::clamp(a + (b - a) * tz, 0.0f, 255.0f))) << (c * 8);
+    }
+    return out;
+}
+
+SampleRect paintSplat(Splatmap& map, Vec3 center, Vec3 size, u32 layer, Vec3 point, f32 radius, f32 amount, bool erase) {
+    SampleRect rect;
+    if (!map.valid() || radius <= 0.0f || layer > 3) return rect;
+    const f32 cells = static_cast<f32>(map.size - 1);
+    const f32 dx = size.x / cells, dz = size.z / cells;
+    const f32 ox = center.x - size.x * 0.5f, oz = center.z - size.z * 0.5f;
+    const i32 last = static_cast<i32>(map.size - 1);
+    const i32 x0 = std::clamp(static_cast<i32>(std::floor((point.x - radius - ox) / dx)), 0, last);
+    const i32 x1 = std::clamp(static_cast<i32>(std::ceil((point.x + radius - ox) / dx)), 0, last);
+    const i32 z0 = std::clamp(static_cast<i32>(std::floor((point.z - radius - oz) / dz)), 0, last);
+    const i32 z1 = std::clamp(static_cast<i32>(std::ceil((point.z + radius - oz) / dz)), 0, last);
+    if (x0 > x1 || z0 > z1) return rect;
+    const u32 target = erase ? 0u : layer;
+    bool touched = false;
+    for (i32 z = z0; z <= z1; ++z)
+        for (i32 x = x0; x <= x1; ++x) {
+            const f32 px = ox + static_cast<f32>(x) * dx - point.x, pz = oz + static_cast<f32>(z) * dz - point.z;
+            const f32 dist = std::sqrt(px * px + pz * pz);
+            if (dist >= radius) continue;
+            const f32 t = 1.0f - dist / radius, k = std::min(1.0f, amount * t * t * (3.0f - 2.0f * t));
+            u32& texel = map.texels[static_cast<size_t>(z) * map.size + x];
+            f32 w[4];
+            for (int c = 0; c < 4; ++c) w[c] = static_cast<f32>((texel >> (c * 8)) & 0xFFu) * (1.0f - k);
+            w[target] += 255.0f * k;
+            f32 sum = w[0] + w[1] + w[2] + w[3];
+            if (sum < 1.0f) w[0] = sum = 255.0f;
+            u32 next = 0, total = 0;
+            for (int c = 0; c < 3; ++c) {
+                const u32 v = static_cast<u32>(std::lround(w[c] * 255.0f / sum));
+                next |= std::min(v, 255u - total) << (c * 8);
+                total += std::min(v, 255u - total);
+            }
+            next |= (255u - total) << 24;
+            if (next == texel) continue;
+            texel = next;
+            touched = true;
+        }
+    if (touched) rect = {static_cast<u32>(x0), static_cast<u32>(z0), static_cast<u32>(x1), static_cast<u32>(z1), false};
+    return rect;
+}
+
+SampleRect splatToSamples(const Splatmap& splat, const Heightmap& map, const SampleRect& rect) {
+    if (rect.empty || !splat.valid() || !map.valid()) return {};
+    const f32 scale = static_cast<f32>(map.size - 1) / static_cast<f32>(splat.size - 1);
+    const u32 last = map.size - 1;
+    return {std::min(static_cast<u32>(std::floor(static_cast<f32>(rect.x0) * scale)), last),
+            std::min(static_cast<u32>(std::floor(static_cast<f32>(rect.z0) * scale)), last),
+            std::min(static_cast<u32>(std::ceil(static_cast<f32>(rect.x1) * scale)), last),
+            std::min(static_cast<u32>(std::ceil(static_cast<f32>(rect.z1) * scale)), last), false};
+}
+
+void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out, const Splatmap* splat, u16 material) {
     out.vertices.clear();
     out.indices.clear();
     out.skin.clear();
@@ -245,6 +348,10 @@ void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod,
         v.position = {g.origin.x + static_cast<f32>(x) * g.dx, g.origin.y + h(x, z) - drop, g.origin.z + static_cast<f32>(z) * g.dz};
         v.normal = n;
         v.uv = packHalf2(static_cast<f32>(x) * uvScale, static_cast<f32>(z) * uvScale);
+        if (splat && splat->valid()) {
+            v.color = sampleSplatmap(*splat, static_cast<f32>(x) * uvScale, static_cast<f32>(z) * uvScale);
+            v.material = material;
+        }
         out.vertices.push_back(v);
     };
     const u32 w = static_cast<u32>(xs.size());
@@ -276,6 +383,27 @@ void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod,
     skirt([&](u32 k) { return k * w + w - 1; }, rows);
 }
 
+namespace {
+f32 hash2(i32 x, i32 z) {
+    u32 h = static_cast<u32>(x) * 0x8da6b343u ^ static_cast<u32>(z) * 0xd8163841u;
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    return static_cast<f32>(h & 0xFFFFFFu) / 16777215.0f;
+}
+} // namespace
+
+f32 valueNoise2(f32 x, f32 z) {
+    const f32 fx = std::floor(x), fz = std::floor(z);
+    const i32 ix = static_cast<i32>(fx), iz = static_cast<i32>(fz);
+    f32 tx = x - fx, tz = z - fz;
+    tx = tx * tx * (3.0f - 2.0f * tx);
+    tz = tz * tz * (3.0f - 2.0f * tz);
+    const f32 a = hash2(ix, iz) + (hash2(ix + 1, iz) - hash2(ix, iz)) * tx;
+    const f32 b = hash2(ix, iz + 1) + (hash2(ix + 1, iz + 1) - hash2(ix, iz + 1)) * tx;
+    return a + (b - a) * tz;
+}
+
 SampleRect applyBrush(Heightmap& map, Vec3 center, Vec3 size, TerrainBrush brush, Vec3 point, f32 radius, f32 amount,
                       u16 flattenTo) {
     SampleRect rect;
@@ -301,6 +429,13 @@ SampleRect applyBrush(Heightmap& map, Vec3 center, Vec3 size, TerrainBrush brush
             switch (brush) {
             case TerrainBrush::Raise: value += amount * weight * kMaxSample; break;
             case TerrainBrush::Lower: value -= amount * weight * kMaxSample; break;
+            case TerrainBrush::Noise: {
+                const f32 wx = (g.origin.x + static_cast<f32>(x) * g.dx) / kNoiseWavelength;
+                const f32 wz = (g.origin.z + static_cast<f32>(z) * g.dz) / kNoiseWavelength;
+                const f32 n = valueNoise2(wx, wz) * 0.65f + valueNoise2(wx * 2.3f + 17.0f, wz * 2.3f - 9.0f) * 0.35f;
+                value += amount * weight * kMaxSample * (n - 0.5f) * 2.0f;
+                break;
+            }
             case TerrainBrush::Flatten: value = lerp(value, static_cast<f32>(flattenTo), std::min(1.0f, amount * weight)); break;
             case TerrainBrush::Smooth: {
                 f32 sum = 0.0f;

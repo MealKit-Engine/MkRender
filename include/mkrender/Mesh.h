@@ -50,6 +50,9 @@ inline constexpr u32 kMaterialRim = 4u;      // rim light
 inline constexpr u32 kMaterialDissolve = 8u; // disappears by the instance's dissolve progress (instanceDissolve)
 inline constexpr u32 kMaterialDoubleSided = 32u; // glTF doubleSided: back faces are drawn (normal flipped), not culled
 inline constexpr u32 kMaterialBlend = 16u;   // translucent magic: base color alpha blends, the emissive color glows (PSMagic); set for glTF alphaMode BLEND
+// Layered terrain: the four texture slots are four layers (RGB albedo, A height), blended by vertex color RGBA weights (the splat map),
+// slope and height rules and the layers' heights; world-space UVs (terrainTiling meters per repeat), normals from the blended height
+inline constexpr u32 kMaterialTerrain = 64u;
 
 // glTF PBR metallic-roughness range plus the style features. Colors are linear (shaders/Forward.hlsl Material, 64 bytes on the GPU)
 struct MaterialData {
@@ -71,6 +74,11 @@ struct MaterialData {
     f32 rimColor[3] = {1, 1, 1};
     f32 dissolveEdge = 0.05f; // glowing width of the disappearing edge (progress units 0..1)
     f32 dissolveColor[3] = {4.0f, 1.6f, 0.4f};
+    // kMaterialTerrain only (per layer 0..3; textures = baseColor, normal, metallicRoughness, emissive slots)
+    f32 terrainTiling[4] = {4.0f, 4.0f, 4.0f, 4.0f};      // meters per texture repeat
+    f32 terrainRoughness[4] = {0.9f, 0.9f, 0.35f, 0.85f};
+    f32 terrainRules[4] = {0.35f, -1000.0f, 0.6f, 0.06f}; // rock slope start (1 - normal y) → layer 3, wet height (world y) → layer 2,
+                                                          // wet band (m), bump height (m)
 };
 
 } // namespace mkrender

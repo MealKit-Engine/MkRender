@@ -494,7 +494,6 @@ constexpr ViewModeInfo kViewModes[] = {
     {"Normals", "Color is the surface direction: red X, green Y, blue Z"},
     {"LOD Level", "LOD 0 green, 1 yellow, 2 red"},
     {"Overdraw", "Brighter where the same pixel is drawn more times"},
-    {"Over Budget", "Red: over the model budget of mealkit.project"},
     {"Material Features", "Outline red, wind green, rim blue, dissolve yellow, none gray"},
     {"Base Color", "The color before lighting: texture times factor"},
     {"Roughness", "White is rough, black is smooth"},

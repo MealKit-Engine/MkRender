@@ -37,13 +37,30 @@ bool terrainHeightAt(const Heightmap& map, Vec3 center, Vec3 size, f32 x, f32 z,
 f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Vec3 dir, f32 maxDistance);
 
 // Chunk meshes (vertices relative to the box center, skirts hide cracks), the engine's view meshes
+// Layer weights (splat map): RGBA8 PNG over the same box, R G B A = weights of the four layers of a kMaterialTerrain material.
+// The image's top row is +z like the heightmap. View only (MealKit: TerrainFields::splatmap, asset/Terrain.h Splatmap)
+struct Splatmap {
+    u32 size = 0;
+    std::vector<u32> texels; // grid order (z = 0 at the -z edge), RGBA8 with R in the low byte
+    bool valid() const { return size >= 2 && texels.size() == static_cast<size_t>(size) * size; }
+};
+Splatmap flatSplatmap(u32 size, u32 rgba = 0x000000FFu);
+bool decodeSplatmap(const u8* png, size_t bytes, Splatmap& out, std::string& error);
+std::vector<u8> encodeSplatmap(const Splatmap& map); // RGBA8 PNG
+u32 sampleSplatmap(const Splatmap& map, f32 u, f32 v); // bilinear at u, v in 0..1 over the box (u along +x, v along +z)
+
 inline constexpr u32 kTerrainChunkCells = 32;
 inline constexpr u32 kTerrainLods = 3;
 u32 terrainChunks(const Heightmap& map); // per side
-void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out);
+// With a splat map, vertex colors are its weights and every vertex uses `material` (a kMaterialTerrain material)
+void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out, const Splatmap* splat = nullptr,
+                       u16 material = 0);
 
 // Brushes
-enum class TerrainBrush : u8 { Raise, Lower, Flatten, Smooth };
+// Noise adds rolling ground (value noise, wavelength noiseWavelength) so painted flats don't stay perfectly flat
+enum class TerrainBrush : u8 { Raise, Lower, Flatten, Smooth, Noise };
+inline constexpr f32 kNoiseWavelength = 7.0f; // m
+f32 valueNoise2(f32 x, f32 z); // smooth value noise 0..1 with integer lattice (same on every machine)
 struct SampleRect {
     u32 x0 = 0, z0 = 0, x1 = 0, z1 = 0; // inclusive
     bool empty = true;
@@ -51,6 +68,11 @@ struct SampleRect {
 // At a world point (x/z) with radius (m) and smooth falloff. amount: fraction of the box height (Raise/Lower) or blend 0..1 (Flatten/Smooth),
 // already times the frame time. Flatten moves toward flattenTo (sample value). Returns the touched samples
 SampleRect applyBrush(Heightmap& map, Vec3 center, Vec3 size, TerrainBrush brush, Vec3 point, f32 radius, f32 amount, u16 flattenTo);
+// Paints layer `layer` (0..3) into the splat map at a world point: weights move toward that layer by amount × falloff, the four always
+// summing to 255. erase moves toward layer 0 instead. Returns the touched texels (in splat texels)
+SampleRect paintSplat(Splatmap& map, Vec3 center, Vec3 size, u32 layer, Vec3 point, f32 radius, f32 amount, bool erase);
+// Heightmap samples a splat texel rect covers (to rebuild the chunks whose vertex weights changed)
+SampleRect splatToSamples(const Splatmap& splat, const Heightmap& map, const SampleRect& rect);
 // Chunks a change touches (a sample is shared by neighbour chunks and changes their normals): inclusive chunk range, false if none
 bool chunksOf(const Heightmap& map, const SampleRect& rect, u32& cx0, u32& cz0, u32& cx1, u32& cz1);
 

@@ -46,7 +46,8 @@ bool validKindName(const char* text) {
 const TextFields& postDefaults() {
     static const TextFields d = {{"toneMapping", "true"}, {"punchy", "true"},      {"exposure", "0"},   {"lut", ""},
                                  {"bloomIntensity", "0.25"}, {"bloomThreshold", "1"}, {"bloomTint", "1 1 1"},
-                                 {"vignette", "0"},      {"vignetteSmoothness", "0.5"}, {"grain", "0"}, {"chromaticAberration", "0"}};
+                                 {"vignette", "0"},      {"vignetteSmoothness", "0.5"}, {"grain", "0"}, {"chromaticAberration", "0"},
+                                 {"heightFogDensity", "0"}, {"heightFogBase", "0"}, {"heightFogFalloff", "0.5"}, {"heightFogMaxOpacity", "0.92"}};
     return d;
 }
 
@@ -771,7 +772,9 @@ namespace {
 TextFields builtinDefaults(const std::string& kind) {
     if (kind == kKindPointLight) return {{"color", "#FFD6A0"}, {"intensity", "3"}, {"range", "6"}};
     if (kind == kKindReverb) return {{"roomSize", "0.6"}, {"damping", "0.5"}, {"wet", "0.35"}, {"width", "1"}, {"fade", "0.8"}};
-    if (kind == kKindTerrain) return {{"heightmap", ""}};
+    if (kind == kKindTerrain) // engine scene::TerrainFields (look fields: layered material and splat map)
+        return {{"heightmap", ""}, {"layers", ""},      {"splatmap", ""},  {"tiling0", "4"},     {"tiling1", "4"},    {"tiling2", "4"},
+                {"tiling3", "4"},  {"rockSlope", "0.35"}, {"wetHeight", "-1000"}, {"wetBand", "0.6"}, {"bump", "0.06"}};
     if (kind == kKindSprite)
         return {{"image", ""},  {"columns", "1"}, {"rows", "1"},   {"cell", "0"},      {"pivotX", "0.5"},   {"pivotY", "0.5"},
                 {"pixelsPerUnit", "0"}, {"layer", "0"}, {"flipX", "false"}, {"flipY", "false"}, {"pixelArt", "false"}};

@@ -63,7 +63,6 @@ bool App::openProject(const std::string& dir) {
     const std::string model = projectSetting("lightingModel");
     setLightingModel(model == "Toon" ? LightingModel::Toon : model == "Unlit" ? LightingModel::Unlit : LightingModel::Pbr);
     m_view2d = projectSetting("view2d") == "true";
-    loadBudgets();
     if (m_view2d) { // face the XY plane around the origin
         m_yaw = m_pitch = 0.0f;
         m_pivot = {0.0f, 0.0f, 0.0f};
@@ -76,34 +75,6 @@ bool App::openProject(const std::string& dir) {
     if (!scenes.empty()) return loadScenePath(m_assets.resolve(scenes.front()));
     newScene();
     return true;
-}
-
-void App::loadBudgets() {
-    // Engine asset/Budget.h defaults, then the project's budget<Kind><Item> lines (the engine's project settings window writes them)
-    const ModelLimits defaults[3] = {{15000, 2048, 64, 4}, {3000, 1024, 0, 2}, {20000, 2048, 0, 4}};
-    const char* kinds[3] = {"Characters", "Props", "Environment"};
-    for (int k = 0; k < 3; ++k) {
-        m_budgets[k] = defaults[k];
-        const auto read = [&](const char* item, u32& value) {
-            const std::string text = projectSetting(std::string("budget") + kinds[k] + item);
-            if (!text.empty()) value = static_cast<u32>(std::strtoul(text.c_str(), nullptr, 10));
-        };
-        read("Triangles", m_budgets[k].triangles);
-        read("TextureSize", m_budgets[k].textureSize);
-        read("Bones", m_budgets[k].bones);
-        read("Materials", m_budgets[k].materials);
-    }
-}
-
-bool App::overBudget(const std::string& modelPath, const ModelEntry& model) const {
-    // Kind by folder like the engine (asset/Budget.h modelKind): models/characters/..., models/environment/..., anything else a prop
-    std::string p = modelPath;
-    std::replace(p.begin(), p.end(), '\\', '/');
-    const size_t start = p.rfind("models/", 0) == 0 ? 7 : 0;
-    const size_t slash = p.find('/', start);
-    const std::string folder = slash == std::string::npos ? std::string() : p.substr(start, slash - start);
-    const ModelLimits& b = m_budgets[folder == "characters" ? 0 : folder == "environment" ? 2 : 1];
-    return model.triangles > b.triangles || model.materials > b.materials || model.bones > b.bones || model.textureSize > b.textureSize;
 }
 
 bool App::openFile(const std::string& path) {
@@ -787,7 +758,7 @@ void App::mouseRay(f32 mx, f32 my, Vec3& eye, Vec3& dir) const {
 f32 App::rayEntity(const Entity& e, Vec3 eye, Vec3 dir) {
     const Transform w = worldTransform(m_scene, e);
     if (e.is(kKindTerrain)) { // the heights, not the box
-    const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale);
+    const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale, terrainLook(e));
     return t.map ? raycastTerrain(*t.map, w.position, w.scale, eye, dir, 1e5f) : -1.0f;
     }
     Vec3 lo, hi;
@@ -923,6 +894,10 @@ FrameParams App::frameParams() const {
     p.groundColor = env.groundColor;
     p.fogColor = env.fogColor;
     p.fogDensity = env.fogDensity;
+    parseFloat(env.postValue("heightFogDensity"), p.heightFogDensity);
+    parseFloat(env.postValue("heightFogBase"), p.heightFogBase);
+    parseFloat(env.postValue("heightFogFalloff"), p.heightFogFalloff);
+    parseFloat(env.postValue("heightFogMaxOpacity"), p.heightFogMaxOpacity);
     p.time = m_shot ? 0.0f : static_cast<f32>(m_time);
     p.debugView = m_debugView; // the scene view only: probe bakes and the grading capture set None again
     PostParams& post = p.post;
@@ -962,8 +937,26 @@ bool App::brushActive() const {
     return m_brushOn && e && m_selection.size() <= 1 && (e->is(kKindTerrain) || e->is(kKindScatter));
 }
 
+TerrainLook App::terrainLook(const Entity& e) const {
+    TerrainLook look;
+    look.layers = e.field("layers");
+    look.splatmap = e.field("splatmap");
+    const char* tiling[4] = {"tiling0", "tiling1", "tiling2", "tiling3"};
+    for (int i = 0; i < 4; ++i)
+        if (!e.field(tiling[i]).empty()) parseFloat(e.field(tiling[i]), look.tiling[i]);
+    const char* rules[4] = {"rockSlope", "wetHeight", "wetBand", "bump"};
+    for (int i = 0; i < 4; ++i)
+        if (!e.field(rules[i]).empty()) parseFloat(e.field(rules[i]), look.rules[i]);
+    return look;
+}
+
 void App::swapBrushEdit(BrushEdit& edit) {
-    if (edit.terrain) {
+    if (edit.splat) {
+        if (Splatmap* map = m_assets.splatmap(edit.path)) {
+            std::swap(*map, edit.splatMap);
+            m_assets.createSplatmap(edit.path, *map); // same data, rebuilds every chunk
+        }
+    } else if (edit.terrain) {
         if (Heightmap* map = m_assets.heightmap(edit.path)) {
             std::swap(*map, edit.map);
             m_assets.createHeightmap(edit.path, *map); // same data, rebuilds every chunk
@@ -1003,6 +996,9 @@ bool App::brushInput(bool free) {
     if (path.empty()) return false;
     Heightmap* map = terrain ? m_assets.heightmap(path) : nullptr;
     if (terrain && !map) return false;
+    const bool painting = terrain && m_brush == kBrushPaintLayer;
+    std::string splatPath = painting ? e.field("splatmap") : std::string();
+    if (painting && splatPath.empty()) return false; // the inspector makes the file first
     if (free) {
         f32 t = -1.0f;
         if (terrain) t = raycastTerrain(*map, w.position, w.scale, eye, dir, 1e5f);
@@ -1022,7 +1018,11 @@ bool App::brushInput(bool free) {
         m_strokeBefore = {};
         m_strokeBefore.terrain = terrain;
         m_strokeBefore.path = path;
-        if (terrain) {
+        if (painting) {
+            m_strokeBefore.splat = true;
+            m_strokeBefore.path = splatPath;
+            if (const Splatmap* s = m_assets.splatmap(splatPath)) m_strokeBefore.splatMap = *s;
+        } else if (terrain) {
             m_strokeBefore.map = *map;
             const f32 bottom = w.position.y - w.scale.y * 0.5f;
             m_flattenTo = static_cast<u16>(std::lround(std::clamp((m_brushPoint.y - bottom) / std::max(w.scale.y, 0.001f), 0.0f, 1.0f) * 65535.0f));
@@ -1032,10 +1032,18 @@ bool App::brushInput(bool free) {
     }
     const f32 dt = std::min(io.DeltaTime, 0.1f);
     if (m_brushStroke && m_brushHit) {
-        if (terrain) {
+        if (painting) {
+            if (Splatmap* s = m_assets.splatmap(splatPath)) {
+                // Strength 1 covers the center fully in about a third of a second; Shift paints layer 0 back
+                const SampleRect rect = paintSplat(*s, w.position, w.scale, static_cast<u32>(m_paintLayer), m_brushPoint, m_brushRadius,
+                                                   3.0f * m_brushStrength * dt, io.KeyShift);
+                if (!rect.empty) m_assets.splatmapEdited(splatPath, rect);
+            }
+        } else if (terrain) {
             const auto brush = static_cast<TerrainBrush>(m_brush);
             // Raise/Lower: strength 1 = a fifth of the box height per second at the center (the editor's numbers)
-            const f32 amount = (brush == TerrainBrush::Raise || brush == TerrainBrush::Lower ? 0.2f : 6.0f) * m_brushStrength * dt;
+            const bool additive = brush == TerrainBrush::Raise || brush == TerrainBrush::Lower || brush == TerrainBrush::Noise;
+            const f32 amount = (additive ? 0.2f : 6.0f) * m_brushStrength * dt;
             const SampleRect rect = applyBrush(*map, w.position, w.scale, brush, m_brushPoint, m_brushRadius, amount, m_flattenTo);
             if (!rect.empty) m_assets.heightmapEdited(path, rect);
         } else if (m_scatterErase != io.KeyShift) {
@@ -1067,7 +1075,9 @@ bool App::brushInput(bool free) {
         }
     }
     if (m_brushHit) {
-        const u32 color = terrain ? IM_COL32(255, 220, 90, 220) : (m_scatterErase != io.KeyShift ? IM_COL32(255, 110, 90, 220) : IM_COL32(120, 230, 120, 220));
+        static const u32 kLayerColors[4] = {IM_COL32(200, 160, 110, 230), IM_COL32(120, 210, 110, 230), IM_COL32(90, 170, 230, 230),
+                                            IM_COL32(210, 210, 210, 230)};
+        const u32 color = painting ? kLayerColors[m_paintLayer & 3] : terrain ? IM_COL32(255, 220, 90, 220) : (m_scatterErase != io.KeyShift ? IM_COL32(255, 110, 90, 220) : IM_COL32(120, 230, 120, 220));
         drawBrushOutline(map, w.position, w.scale, color);
     }
     return m_brushStroke || m_brushHit;
@@ -1119,10 +1129,29 @@ void App::drawBrushInspector(Entity& e) {
     }
     ImGui::BeginDisabled(!m_brushOn);
     if (terrain) {
-        const char* names[] = {tr("Raise"), tr("Lower"), tr("Flatten"), tr("Smooth")}; // per frame: follows a language change
-        for (int i = 0; i < 4; ++i) {
-            if (i) ImGui::SameLine();
+        const char* names[] = {tr("Raise"), tr("Lower"), tr("Flatten"), tr("Smooth"), tr("Noise"), tr("Paint layer")}; // per frame: follows a language change
+        for (int i = 0; i < 6; ++i) {
+            if (i && i != 3) ImGui::SameLine();
             if (radioButton(names[i], m_brush == i)) m_brush = i;
+        }
+        if (m_brush == kBrushPaintLayer) {
+            std::string splat = e.field("splatmap");
+            if (splat.empty()) {
+                const std::string made = "terrain/" + sceneStem() + "_" + std::to_string(e.id) + "_splat.png";
+                if (iconButton(kIconAdd, tr("New layer weights (all layer 0)"))) {
+                    snapshot();
+                    e.setField("splatmap", made);
+                    m_assets.createSplatmap(made, flatSplatmap(256));
+                }
+                ImGui::SetItemTooltip(tr("%s (written when the scene is saved)"), made.c_str());
+            } else {
+                const char* layers[] = {tr("Layer 1"), tr("Layer 2"), tr("Layer 3"), tr("Layer 4")};
+                for (int i = 0; i < 4; ++i) {
+                    if (i) ImGui::SameLine();
+                    if (radioButton(layers[i], m_paintLayer == i)) m_paintLayer = i;
+                }
+                if (e.field("layers").empty()) ImGui::TextColored({1.0f, 0.6f, 0.2f, 1.0f}, "%s", tr("Set a layer material (layers field) to see the layers."));
+            }
         }
     } else {
         if (radioButton(tr("Paint"), !m_scatterErase)) m_scatterErase = false;
@@ -1133,7 +1162,8 @@ void App::drawBrushInspector(Entity& e) {
     form::slider("##bradius", &m_brushRadius, 0.5f, 64.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
     row(tr("Strength"));
     form::slider("##bstrength", &m_brushStrength, 0.01f, 1.0f, "%.2f");
-    ImGui::TextDisabled(terrain ? tr("Left drag paints; Flatten keeps the height under the stroke start; Ctrl+Z undoes a stroke")
+    ImGui::TextDisabled(terrain ? (m_brush == kBrushPaintLayer ? tr("Left drag paints the layer (Shift paints layer 1 back); slopes and low ground add rock and wet mud by themselves")
+                                                              : tr("Left drag paints; Flatten keeps the height under the stroke start; Ctrl+Z undoes a stroke"))
                                 : tr("Left drag paints onto terrain and floors (Shift erases); density and sizes are fields below"));
     ImGui::EndDisabled();
 }

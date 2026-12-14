@@ -599,6 +599,11 @@ void App::drawEnvironment() {
         floatRow("vignetteSmoothness", tr("Vignette start"), 0.0f, 1.0f);
         floatRow("grain", tr("Film grain"), 0.0f, 1.0f);
         floatRow("chromaticAberration", tr("Chromatic aberr."), 0.0f, 0.03f);
+        form::section(tr("Height fog"));
+        floatRow("heightFogDensity", tr("Density"), 0.0f, 0.5f);
+        floatRow("heightFogBase", tr("Base height (m)"), -20.0f, 20.0f);
+        floatRow("heightFogFalloff", tr("Falloff (per m)"), 0.01f, 3.0f);
+        floatRow("heightFogMaxOpacity", tr("Max opacity"), 0.0f, 1.0f);
         std::string lut = env.postValue("lut");
         row(tr("Color LUT"));
         if (filePicker("##lut", lut, ".cube", "lut/")) env.setPost("lut", lut);

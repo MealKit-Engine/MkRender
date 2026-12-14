@@ -33,7 +33,6 @@ static_assert(sizeof(InstanceData) == 48, "InstanceData must match the HLSL layo
 
 inline constexpr u32 kInstanceChecker = 1u;   // checker pattern for floors
 inline constexpr u32 kInstanceHighlight = 2u; // editor selection highlight
-inline constexpr u32 kInstanceOverBudget = 4u; // editor view mode Budget: models over the asset budget
 inline constexpr u32 kInstanceLodShift = 8;    // editor view mode Lod: bits 8~9 = drawn LOD level
 // Per-instance style values (upper 16 bits of flags, the instance stays 48 bytes): changed by view/ from tick events
 inline constexpr u32 kInstanceFlashShift = 16;    // bits 16~23: flash 0..1 (blended toward white, all materials)
@@ -53,7 +52,6 @@ enum class DebugView : u8 {
     Normals,   // normal direction = color
     Lod,       // LOD 0 green, 1 yellow, 2 red
     Overdraw,  // number of times the same pixel was drawn = brightness (additive without depth test)
-    Budget,    // models over budget red, the rest gray
     Features,  // material features: outline red, wind green, rim blue, dissolve yellow (summed when combined), none gray
     // The modes below are built only with MKRENDER_DEBUG_VIEWS (their shader code is not in shipping builds) and use the PBR shader
     BaseColor,       // base color after texture and factor, before lighting
@@ -203,6 +201,12 @@ struct FrameParams {
     Vec3 groundColor{0.20f, 0.17f, 0.14f};
     Vec3 fogColor{0.55f, 0.70f, 0.95f}; // also the background clear color and, without an environment, the sky at the horizon
     f32 fogDensity = 0.003f;
+    // Height fog (same color): density heightFogDensity at heightFogBase (world y), thinning by exp(-falloff * (y - base)) above it and
+    // thickening below, integrated along the view ray. Pools in hollows and channels. 0 = off. Max opacity keeps far lights readable
+    f32 heightFogDensity = 0.0f;
+    f32 heightFogBase = 0.0f;
+    f32 heightFogFalloff = 0.5f;
+    f32 heightFogMaxOpacity = 0.92f;
     // Blends the whole screen toward this color (linear) (screen flashes). 0 = none
     Vec3 tintColor{1.0f, 1.0f, 1.0f};
     f32 tintAmount = 0.0f;

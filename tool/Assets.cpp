@@ -205,6 +205,8 @@ const ModelEntry& Assets::model(const std::string& path) {
     const auto tex = [&](u32 i) { return i < textures.size() ? textures[i] : kNoTexture; };
     std::vector<u32> materials;
     for (MaterialData d : data.materials) {
+        entry.baseTextures.push_back(tex(d.baseColorTexture));
+        entry.roughness.push_back(d.roughness);
         d.baseColorTexture = tex(d.baseColorTexture);
         d.normalTexture = tex(d.normalTexture);
         d.metallicRoughnessTexture = tex(d.metallicRoughnessTexture);
@@ -433,20 +435,72 @@ void Assets::createHeightmap(const std::string& path, Heightmap map) {
     ++h.generation;
 }
 
+void Assets::rebuildChunks(TerrainEntry& t, u32 x0, u32 z0, u32 x1, u32 z1) {
+    if (!t.view.map) return;
+    const u32 n = terrainChunks(*t.view.map);
+    if (t.view.chunks.size() != static_cast<size_t>(n) * n) return;
+    const Splatmap* splat = nullptr;
+    if (t.material && !t.look.splatmap.empty()) {
+        SplatFile& s = splatFile(t.look.splatmap);
+        if (s.map.valid()) splat = &s.map;
+    }
+    static const Splatmap kLayer0 = flatSplatmap(2);
+    if (t.material && !splat) splat = &kLayer0;
+    MeshData mesh;
+    for (u32 z = z0; z <= z1; ++z)
+        for (u32 x = x0; x <= x1; ++x) {
+            buildTerrainChunk(*t.view.map, t.size, x, z, 0, mesh, splat, static_cast<u16>(t.material));
+            MeshId& id = t.view.chunks[static_cast<size_t>(z) * n + x];
+            if (id == kNoMesh) id = m_renderer->createMesh(mesh);
+            else m_renderer->replaceMesh(id, mesh);
+        }
+}
+
 void Assets::heightmapEdited(const std::string& path, const SampleRect& rect) {
     HeightmapFile& h = m_heightmaps[path];
     h.dirty = true;
     u32 x0, z0, x1, z1;
     if (!chunksOf(h.map, rect, x0, z0, x1, z1)) return;
-    const u32 n = terrainChunks(h.map);
-    MeshData mesh;
+    for (auto& [id, t] : m_terrains)
+        if (t.heightmap == path && t.generation == h.generation) rebuildChunks(t, x0, z0, x1, z1);
+}
+
+Assets::SplatFile& Assets::splatFile(const std::string& path) {
+    SplatFile& s = m_splats[path];
+    if (s.dirty) return s;
+    const long long time = writeTime(resolve(path));
+    if (time == s.time && (s.map.valid() || !s.error.empty())) return s;
+    s.time = time;
+    s.error.clear();
+    s.map = {};
+    ++s.generation;
+    std::string bytes;
+    if (!readBytes(resolve(path), bytes)) s.error = "cannot open " + path;
+    else if (!decodeSplatmap(reinterpret_cast<const u8*>(bytes.data()), bytes.size(), s.map, s.error)) s.error = path + ": " + s.error;
+    return s;
+}
+
+Splatmap* Assets::splatmap(const std::string& path) {
+    if (path.empty()) return nullptr;
+    SplatFile& s = splatFile(path);
+    return s.map.valid() ? &s.map : nullptr;
+}
+
+void Assets::createSplatmap(const std::string& path, Splatmap map) {
+    SplatFile& s = m_splats[path];
+    s.map = std::move(map);
+    s.error.clear();
+    s.dirty = true;
+    ++s.generation;
+}
+
+void Assets::splatmapEdited(const std::string& path, const SampleRect& rect) {
+    SplatFile& s = m_splats[path];
+    s.dirty = true;
     for (auto& [id, t] : m_terrains) {
-        if (t.heightmap != path || t.generation != h.generation || t.view.chunks.size() != static_cast<size_t>(n) * n) continue;
-        for (u32 z = z0; z <= z1; ++z)
-            for (u32 x = x0; x <= x1; ++x) {
-                buildTerrainChunk(h.map, t.size, x, z, 0, mesh);
-                m_renderer->replaceMesh(t.view.chunks[static_cast<size_t>(z) * n + x], mesh);
-            }
+        if (t.look.splatmap != path || t.splatGeneration != s.generation || !t.view.map) continue;
+        u32 x0, z0, x1, z1;
+        if (chunksOf(*t.view.map, splatToSamples(s.map, *t.view.map, rect), x0, z0, x1, z1)) rebuildChunks(t, x0, z0, x1, z1);
     }
 }
 
@@ -455,6 +509,8 @@ bool Assets::hasUnsavedEdits() const {
         if (h.dirty) return true;
     for (const auto& [path, f] : m_scatters)
         if (f.entry.dirty) return true;
+    for (const auto& [path, s] : m_splats)
+        if (s.dirty) return true;
     return false;
 }
 
@@ -470,6 +526,17 @@ bool Assets::saveEdits(std::string& error) {
         }
         h.dirty = false;
         h.time = writeTime(resolve(path));
+    }
+    for (auto& [path, s] : m_splats) {
+        if (!s.dirty || !s.map.valid()) continue;
+        const std::vector<u8> png = encodeSplatmap(s.map);
+        if (!writeBytes(resolve(path), std::string(png.begin(), png.end()))) {
+            error += "cannot write " + path + "\n";
+            ok = false;
+            continue;
+        }
+        s.dirty = false;
+        s.time = writeTime(resolve(path));
     }
     for (auto& [path, f] : m_scatters) {
         if (!f.entry.dirty) continue;
@@ -487,9 +554,10 @@ bool Assets::saveEdits(std::string& error) {
 void Assets::discardEdits() {
     for (auto it = m_heightmaps.begin(); it != m_heightmaps.end();) it = it->second.dirty ? m_heightmaps.erase(it) : std::next(it);
     for (auto it = m_scatters.begin(); it != m_scatters.end();) it = it->second.entry.dirty ? m_scatters.erase(it) : std::next(it);
+    for (auto it = m_splats.begin(); it != m_splats.end();) it = it->second.dirty ? m_splats.erase(it) : std::next(it);
 }
 
-const TerrainView& Assets::terrain(u32 entityId, const std::string& heightmap, Vec3 size) {
+const TerrainView& Assets::terrain(u32 entityId, const std::string& heightmap, Vec3 size, const TerrainLook& look) {
     TerrainEntry& t = m_terrains[entityId];
     static const Heightmap kFlat = flatHeightmap(2, 0); // no heightmap yet: a flat box bottom
     const Heightmap* map = &kFlat;
@@ -501,25 +569,47 @@ const TerrainView& Assets::terrain(u32 entityId, const std::string& heightmap, V
         generation = h.generation;
         error = h.error;
     }
-    const bool same = t.heightmap == heightmap && t.size.x == size.x && t.size.y == size.y && t.size.z == size.z && t.generation == generation;
+    u32 splatGeneration = 0;
+    if (!look.splatmap.empty()) {
+        SplatFile& s = splatFile(look.splatmap);
+        splatGeneration = s.generation;
+        if (!s.error.empty() && error.empty()) error = s.error;
+    }
+    // Layered material from the layers model (its first four materials' base color textures), made once and updated in place
+    const ModelEntry* layers = look.layers.empty() ? nullptr : &model(look.layers);
+    const bool lookChanged = !(t.look == look);
+    if (lookChanged || (layers && layers->ok && !t.material)) {
+        if (layers && layers->ok) {
+            MaterialData md;
+            md.features = kMaterialTerrain;
+            u32* slots[4] = {&md.baseColorTexture, &md.normalTexture, &md.metallicRoughnessTexture, &md.emissiveTexture};
+            for (size_t i = 0; i < 4 && i < layers->baseTextures.size(); ++i) {
+                *slots[i] = layers->baseTextures[i];
+                md.terrainRoughness[i] = layers->roughness[i];
+            }
+            for (int i = 0; i < 4; ++i) md.terrainTiling[i] = std::max(look.tiling[i], 0.05f), md.terrainRules[i] = look.rules[i];
+            if (t.material) m_renderer->updateMaterial(t.material, md);
+            else t.material = m_renderer->createMaterial(md);
+        } else {
+            if (layers && !layers->error.empty() && error.empty()) error = look.layers + ": " + layers->error;
+            t.material = 0;
+        }
+    }
+    const bool same = t.heightmap == heightmap && t.size.x == size.x && t.size.y == size.y && t.size.z == size.z && t.generation == generation &&
+                      !lookChanged && t.splatGeneration == splatGeneration;
     t.view.map = map;
     t.view.error = error;
     if (same) return t.view;
     t.heightmap = heightmap;
     t.size = size;
     t.generation = generation;
+    t.look = look;
+    t.splatGeneration = splatGeneration;
     if (!map) return t.view;
     const u32 n = terrainChunks(*map);
-    MeshData mesh;
-    for (u32 z = 0; z < n; ++z)
-        for (u32 x = 0; x < n; ++x) {
-            buildTerrainChunk(*map, size, x, z, 0, mesh);
-            const size_t i = static_cast<size_t>(z) * n + x;
-            if (i < t.view.chunks.size()) m_renderer->replaceMesh(t.view.chunks[i], mesh);
-            else t.view.chunks.push_back(m_renderer->createMesh(mesh));
-        }
     // Fewer chunks than before (a smaller map): the extra meshes stay allocated but aren't drawn
-    t.view.chunks.resize(static_cast<size_t>(n) * n);
+    t.view.chunks.resize(static_cast<size_t>(n) * n, kNoMesh);
+    rebuildChunks(t, 0, 0, n - 1, n - 1);
     return t.view;
 }
 

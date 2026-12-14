@@ -495,12 +495,15 @@ void App::addScene(DrawList& list) {
             continue;
         }
         if (isMarker(e) || isArea(e) || e.is(kKindScatter) || e.is(kKindSprite) || e.is(kKindTilemap)) continue;
+        // Collision only (a solid box with no model and alpha 0): the game doesn't draw it, and drawn here it was a filled wall in the
+        // way of the looks it stands behind. Shown when selected, so it can still be found and moved
+        if (e.is(kKindSolid) && e.model.empty() && (e.color >> 24) == 0 && !isSelected(e.id)) continue;
         InstanceData inst;
         inst.color = e.color;
         inst.flags = e.flags & ~kInstanceHighlight;
         if (isSelected(e.id)) inst.flags |= kInstanceHighlight;
         if (e.is(kKindTerrain)) {
-            const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale);
+            const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale, terrainLook(e));
             if (!t.error.empty()) reportProblem("Terrain " + e.name + ": " + t.error);
             inst.position = w.position;
             for (MeshId chunk : t.chunks) list.add(chunk, inst);
@@ -523,13 +526,11 @@ void App::addScene(DrawList& list) {
                 inst.position = w.position;
                 inst.rotation = w.rotation;
                 inst.scale = w.scale;
-                if (m_debugView == DebugView::Budget && overBudget(e.model, m)) inst.flags |= kInstanceOverBudget;
                 list.addSkinned(m.mesh, inst, m_palette.data(), static_cast<u32>(m_palette.size()));
                 continue;
             }
             if (m.ok) {
                 mesh = m.mesh;
-                if (m_debugView == DebugView::Budget && overBudget(e.model, m)) inst.flags |= kInstanceOverBudget;
             } else if (std::find(m_modelProblems.begin(), m_modelProblems.end(), e.model) == m_modelProblems.end()) {
                 m_modelProblems.push_back(e.model);
                 log("Model " + e.model + ": " + m.error + " (drawn as a box)");

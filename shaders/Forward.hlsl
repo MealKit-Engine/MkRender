@@ -24,6 +24,7 @@ static const uint kMaterialRim = 4u;
 static const uint kMaterialDissolve = 8u;
 static const uint kMaterialBlend = 16u;
 static const uint kMaterialDoubleSided = 32u;
+static const uint kMaterialTerrain = 64u;
 
 struct Instance // 48 bytes (render::InstanceData)
 {
@@ -31,11 +32,11 @@ struct Instance // 48 bytes (render::InstanceData)
     uint color;      // RGBA8 (sRGB), A unused
     float4 rotation; // quaternion
     float3 scale;
-    uint flags;      // bit0: checker pattern, bit1: selection highlight, bit2: over budget, bit8~9: LOD (editor view mode),
+    uint flags;      // bit0: checker pattern, bit1: selection highlight, bit8~9: LOD (editor view mode),
                      // bit16~23: flash, bit24~31: dissolve progress (render::instanceFlash/instanceDissolve)
 };
 
-struct FrameConstants // 688 bytes (Renderer.cpp FrameConstants)
+struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
 {
     float4x4 viewProj;
     float4 cameraPos;
@@ -59,6 +60,7 @@ struct FrameConstants // 688 bytes (Renderer.cpp FrameConstants)
     float4 shadowSplits;  // x = cascade 0 end distance, y = last cascade end distance, z/w = world size of a cascade 0/1 texel
     uint4 shadow;         // x = shadow map (bindless), y = cascade count (0 = none), z = size of one cascade
     float4 depthParams;   // depth buffer value → view depth (Particle.hlsl linearDepth)
+    float4 heightFog;     // x = density at the base height (0 = off), y = base height, z = falloff (1/m), w = max opacity
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
@@ -86,7 +88,7 @@ struct PushConstants
     uint ring;           // g_buffers[] index of the upload ring
     uint frameOffset;    // FrameConstants offset
     uint instanceOffset; // offset of this draw's Instance array
-    uint debugView;      // render::DebugView: 0 none, 1 wireframe, 2 normals, 3 LOD, 4 overdraw, 5 budget, 6 material features, 7+ DEBUG_VIEWS only
+    uint debugView;      // render::DebugView: 0 none, 1 wireframe, 2 normals, 3 LOD, 4 overdraw, 5 material features, 6+ DEBUG_VIEWS only
     uint lightOffset;    // ring offset of the per-instance picks (12 bytes: 8 point light indices (0xFF = end), reflection probe cube + 1)
     uint paletteOffset;  // skinned mesh: ring offset of the joint palette (three rows per joint = 48 bytes)
     uint highlight;      // material table index + 1 to tint (Look Dev [Materials] page), 0 = none
@@ -127,6 +129,7 @@ FrameConstants loadFrame()
     f.shadowSplits = loadFloat4(b, o + 640);
     f.shadow = b.Load4(o + 656);
     f.depthParams = loadFloat4(b, o + 672);
+    f.heightFog = loadFloat4(b, o + 688);
     return f;
 }
 
@@ -189,7 +192,8 @@ struct VSOutput
     float3 worldPos : WORLDPOS;
     float3 localPos : LOCALPOS; // dissolve pattern (moves with the object)
     float3 normal : NORMAL;
-    float3 albedo : COLOR; // instance color × vertex color (material base color is in the pixel shader)
+    float3 albedo : COLOR; // instance color × vertex color (material base color is in the pixel shader); terrain: instance color only
+    float4 splat : SPLAT;  // raw vertex color: terrain layer weights (kMaterialTerrain)
     float2 uv : TEXCOORD;
     nointerpolation uint flags : FLAGS;
     nointerpolation uint material : MATERIAL;
@@ -259,6 +263,9 @@ VSOutput transformVertex(VSInput input, bool outline)
     o.localPos = local;
     o.normal = normal;
     o.albedo = unpackAlbedo(inst.color) * (input.color.rgb * input.color.rgb);
+    o.splat = input.color;
+    if (mat.features & kMaterialTerrain)
+        o.albedo = unpackAlbedo(inst.color);
     o.uv = input.uv;
     o.flags = inst.flags;
     o.material = input.material.x;
@@ -476,13 +483,122 @@ float dissolveEdge(Material mat, VSOutput input)
     return 1.0 - saturate((n - cut) / max(mat.dissolveEdge, 1e-4));
 }
 
+// ---- Layered terrain (kMaterialTerrain): four layers in the material's texture slots (RGB albedo, A height), world-space UVs.
+// The style fields carry the layers' values (Renderer.cpp toGpu): outline = tiling (m), rim = roughness, dissolve = rules
+struct TerrainSurface
+{
+    float3 albedo;
+    float roughness;
+    float3 normal;
+};
+
+// One layer read at two scales (near detail and a 3.7x larger copy turned 37°): far ground stops showing the tile grid
+float4 terrainLayer(uint texture, float2 uv, float farBlend)
+{
+    if (texture == kNoTexture)
+        return float4(0.5, 0.5, 0.5, 0.5);
+    float4 nearSample = mkSample2D(texture, g_linearWrap, uv);
+    float2 farUv = float2(uv.x * 0.7986 - uv.y * 0.6018, uv.x * 0.6018 + uv.y * 0.7986) * 0.27 + 0.31;
+    float4 farSample = mkSample2D(texture, g_linearWrap, farUv);
+    return lerp(nearSample, nearSample * 0.5 + farSample * 0.5, farBlend);
+}
+
+// Rock (layer 3) on steep slopes: triplanar so walls don't stretch
+float4 terrainRock(uint texture, float3 p, float3 n, float tiling, float farBlend)
+{
+    float3 w = pow(abs(n), 4.0);
+    w /= max(w.x + w.y + w.z, 1e-4);
+    float4 c = terrainLayer(texture, p.xz / tiling, farBlend) * w.y;
+    if (w.x > 0.02)
+        c += terrainLayer(texture, p.zy / tiling, farBlend) * w.x;
+    if (w.z > 0.02)
+        c += terrainLayer(texture, p.xy / tiling, farBlend) * w.z;
+    return c;
+}
+
+TerrainSurface terrainSurface(FrameConstants frame, Material mat, VSOutput input)
+{
+    float3 p = input.worldPos;
+    float3 n = normalize(input.normal);
+    float dist = distance(p, frame.cameraPos.xyz);
+    float farBlend = saturate((dist - 6.0) / 40.0);
+    float4 tiling = max(float4(mat.outlineColor, mat.outlineWidth), 0.05);
+    float4 rough = float4(mat.rimColor, mat.rimStrength);
+    float4 rules = float4(mat.dissolveColor, mat.dissolveEdge);
+
+    // Weights: the painted splat map, plus rock on steep slopes and wet mud below the wet height
+    float4 w = input.splat;
+    if (dot(w, float4(1.0, 1.0, 1.0, 1.0)) < 0.01)
+        w = float4(1.0, 0.0, 0.0, 0.0);
+    float slope = 1.0 - n.y;
+    float rock = smoothstep(rules.x, rules.x + 0.15, slope);
+    float wet = 1.0 - smoothstep(rules.y, rules.y + max(rules.z, 0.01), p.y);
+    w = lerp(w, float4(0.0, 0.0, 1.0, 0.0), wet * 0.85 * (1.0 - rock));
+    w = lerp(w, float4(0.0, 0.0, 0.0, 1.0), rock);
+    // Large-scale variation so painted areas don't end in even bands
+    float macro = valueNoise(float3(p.xz * 0.045, 1.7)) * 0.65 + valueNoise(float3(p.xz * 0.19, 4.1)) * 0.35;
+    w.y *= lerp(0.55, 1.45, macro);
+    w /= max(dot(w, float4(1.0, 1.0, 1.0, 1.0)), 1e-4);
+
+    float4 l0 = terrainLayer(mat.textures.x, p.xz / tiling.x, farBlend);
+    float4 l1 = terrainLayer(mat.textures.y, p.xz / tiling.y, farBlend);
+    float4 l2 = terrainLayer(mat.textures.z, p.xz / tiling.z, farBlend);
+    float4 l3 = slope > 0.08 ? terrainRock(mat.textures.w, p, n, tiling.w, farBlend) : terrainLayer(mat.textures.w, p.xz / tiling.w, farBlend);
+
+    // Height blend: the layer whose height pokes out wins the boundary (moss fills cracks, rock tops show through mud)
+    float4 heights = float4(l0.a, l1.a, l2.a, l3.a);
+    float4 score = w + heights * 0.6 * saturate(w * 4.0);
+    float top = max(max(score.x, score.y), max(score.z, score.w));
+    float4 b = max(score - (top - 0.18), 0.0);
+    b /= max(dot(b, float4(1.0, 1.0, 1.0, 1.0)), 1e-4);
+
+    TerrainSurface s;
+    s.albedo = l0.rgb * b.x + l1.rgb * b.y + l2.rgb * b.z + l3.rgb * b.w;
+    s.albedo *= lerp(0.82, 1.12, macro);
+    s.roughness = dot(b, rough);
+    // Normal from the blended height (surface gradient, no tangents): rules.w = bump height in meters
+    float h = dot(b, heights) * rules.w;
+    float3 dpdx = ddx(p), dpdy = ddy(p);
+    float3 r1 = cross(dpdy, n), r2 = cross(n, dpdx);
+    float det = dot(dpdx, r1);
+    float3 grad = sign(det) * (ddx(h) * r1 + ddy(h) * r2);
+    s.normal = normalize(abs(det) * n - grad);
+    if (any(isnan(s.normal)))
+        s.normal = n;
+    return s;
+}
+
+// Height fog: density d·exp(-f·(y − base)) integrated from the camera to the point (closed form). Returns optical depth
+float heightFogDepth(FrameConstants f, float3 worldPos)
+{
+    if (f.heightFog.x <= 0.0)
+        return 0.0;
+    float3 ray = worldPos - f.cameraPos.xyz;
+    float dist = length(ray);
+    float falloff = f.heightFog.z;
+    float start = f.heightFog.x * exp(min(-falloff * (f.cameraPos.y - f.heightFog.y), 40.0));
+    float t = falloff * ray.y;
+    float k = abs(t) > 1e-3 ? (1.0 - exp(-t)) / t : 1.0 - 0.5 * t;
+    return start * k * dist;
+}
+
+// How much of the surface color survives the fog (1 = clear): distance fog and height fog together
+float fogTransmittance(FrameConstants f, float3 worldPos)
+{
+    float dist = distance(worldPos, f.cameraPos.xyz);
+    float heightPart = heightFogDepth(f, worldPos);
+    float clear = exp(-dist * f.fogColor.a - heightPart);
+    if (f.heightFog.x > 0.0)
+        clear = max(clear, 1.0 - f.heightFog.w);
+    return clear;
+}
+
 // Instance flash + fog + screen flash (shared by main and outline passes)
 float4 finishColor(FrameConstants frame, VSOutput input, float3 color)
 {
     float flash = float((input.flags >> 16) & 0xFFu) / 255.0;
     color = lerp(color, float3(1.0, 1.0, 1.0), flash);
-    float dist = distance(input.worldPos, frame.cameraPos.xyz);
-    float fog = exp(-dist * frame.fogColor.a);
+    float fog = fogTransmittance(frame, input.worldPos);
     return float4(lerp(lerp(frame.fogColor.rgb, color, fog), frame.screenTint.rgb, frame.screenTint.a), 1.0);
 }
 
@@ -493,24 +609,41 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     // Meshes with a double-sided material are drawn without culling: other materials of the mesh still drop their back faces
     if (!isFront && !(mat.features & kMaterialDoubleSided))
         discard;
-    float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
-    if (mat.alphaCutoff > 0.0 && base.a < mat.alphaCutoff)
-        discard;
-    float edge = dissolveEdge(mat, input);
+    const bool terrain = (mat.features & kMaterialTerrain) != 0;
+    float4 base = float4(1, 1, 1, 1);
+    float edge = 0.0;
     float3 n = normalize(input.normal);
-    if (!isFront)
-        n = -n; // back face of a double-sided material: light it as the side the camera sees
-    if (mat.textures.y != kNoTexture)
+    float roughness, metallic;
+    float3 emissive, albedo;
+    if (terrain)
     {
-        float2 xy = (sampleTexture(mat.textures.y, input.uv, float4(0.5, 0.5, 1, 1)).xy * 2.0 - 1.0) * mat.normalScale;
-        float3 mapNormal = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
-        n = perturbNormal(n, input.worldPos, input.uv, mapNormal);
+        TerrainSurface ts = terrainSurface(frame, mat, input);
+        n = ts.normal;
+        roughness = clamp(ts.roughness, 0.04, 1.0);
+        metallic = 0.0;
+        emissive = 0.0;
+        albedo = input.albedo * mat.baseColor.rgb * ts.albedo;
     }
-    float4 mr = sampleTexture(mat.textures.z, input.uv, float4(1, 1, 1, 1));
-    float roughness = clamp(mat.roughness * mr.g, 0.04, 1.0);
-    float metallic = saturate(mat.metallic * mr.b);
-    float3 emissive = mat.emissive * sampleTexture(mat.textures.w, input.uv, float4(1, 1, 1, 1)).rgb;
-    float3 albedo = input.albedo * base.rgb;
+    else
+    {
+        base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
+        if (mat.alphaCutoff > 0.0 && base.a < mat.alphaCutoff)
+            discard;
+        edge = dissolveEdge(mat, input);
+        if (!isFront)
+            n = -n; // back face of a double-sided material: light it as the side the camera sees
+        if (mat.textures.y != kNoTexture)
+        {
+            float2 xy = (sampleTexture(mat.textures.y, input.uv, float4(0.5, 0.5, 1, 1)).xy * 2.0 - 1.0) * mat.normalScale;
+            float3 mapNormal = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
+            n = perturbNormal(n, input.worldPos, input.uv, mapNormal);
+        }
+        float4 mr = sampleTexture(mat.textures.z, input.uv, float4(1, 1, 1, 1));
+        roughness = clamp(mat.roughness * mr.g, 0.04, 1.0);
+        metallic = saturate(mat.metallic * mr.b);
+        emissive = mat.emissive * sampleTexture(mat.textures.w, input.uv, float4(1, 1, 1, 1)).rgb;
+        albedo = input.albedo * base.rgb;
+    }
 
     if (input.flags & 1u)
     {
@@ -527,14 +660,13 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         return float4(n * 0.5 + 0.5, 1.0);
     if (pc.debugView == 4) // additive blend (linear color): one layer is dark brown, over ten layers bright orange
         return float4(0.02, 0.008, 0.002, 1.0);
-    if (pc.debugView == 3 || pc.debugView == 5)
+    if (pc.debugView == 3)
     {
         uint lod = (input.flags >> 8) & 3u;
-        float3 lodColor = lod == 0 ? float3(0.2, 0.8, 0.25) : (lod == 1 ? float3(0.95, 0.8, 0.15) : float3(0.95, 0.25, 0.2));
-        float3 tint = pc.debugView == 3 ? lodColor : ((input.flags & 4u) ? float3(0.95, 0.2, 0.15) : float3(0.6, 0.6, 0.6));
+        float3 tint = lod == 0 ? float3(0.2, 0.8, 0.25) : (lod == 1 ? float3(0.95, 0.8, 0.15) : float3(0.95, 0.25, 0.2));
         return float4(tint * (0.35 + 0.65 * halfLambert), 1.0);
     }
-    if (pc.debugView == 6) // material features: outline red, wind green, rim blue, dissolve yellow (summed when combined)
+    if (pc.debugView == 5) // material features: outline red, wind green, rim blue, dissolve yellow (summed when combined)
     {
         uint f = mat.features;
         float3 tint = float3((f & kMaterialOutline) ? 0.9 : 0.0, (f & kMaterialWind) ? 0.8 : 0.0, (f & kMaterialRim) ? 0.9 : 0.0);
@@ -545,28 +677,28 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         return float4(saturate(tint) * (0.35 + 0.65 * halfLambert), 1.0);
     }
 #if DEBUG_VIEWS
-    if (pc.debugView >= 7 && pc.debugView <= 10) // base color, roughness, metallic, emissive: the surface values before lighting
+    if (pc.debugView >= 6 && pc.debugView <= 9) // base color, roughness, metallic, emissive: the surface values before lighting
     {
-        if (pc.debugView == 7)
+        if (pc.debugView == 6)
             return float4(albedo, 1.0);
-        if (pc.debugView == 8)
+        if (pc.debugView == 7)
             return float4(roughness.xxx, 1.0);
-        if (pc.debugView == 9)
+        if (pc.debugView == 8)
             return float4(metallic.xxx, 1.0);
         return float4(emissive, 1.0);
     }
-    if (pc.debugView == 14) // shadow cascades: 0 green, 1 yellow, none gray
+    if (pc.debugView == 13) // shadow cascades: 0 green, 1 yellow, none gray
     {
         uint c = shadowCascadeAt(frame, input.worldPos);
         float3 tint = c == 0 ? float3(0.2, 0.8, 0.25) : (c == 1 ? float3(0.95, 0.8, 0.15) : float3(0.5, 0.5, 0.5));
         return float4(tint * (0.35 + 0.65 * halfLambert), 1.0);
     }
-    if (pc.debugView == 15 || pc.debugView == 16) // mip level and texel density of the base color texture (dark gray: no texture)
+    if (pc.debugView == 14 || pc.debugView == 15) // mip level and texel density of the base color texture (dark gray: no texture)
     {
         float3 tint = float3(0.25, 0.25, 0.25);
         if (mat.textures.x != kNoTexture)
         {
-            if (pc.debugView == 15)
+            if (pc.debugView == 14)
                 tint = heatRamp(mkLod2D(mat.textures.x, g_linearWrap, input.uv) / 5.0);
             else
             {
@@ -606,11 +738,11 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float3 ambientSpecular = hasReflection(frame, input.probe) ? reflection(frame, reflect(-v, n), roughness, input.probe) * envBrdf(f0, roughness, ndv)
                                               : f0 * ambient * (1.0 - roughness * 0.7); // old approximation without an HDRI
 #if DEBUG_VIEWS
-    if (pc.debugView == 11) // sun only: diffuse and specular with the shadow
+    if (pc.debugView == 10) // sun only: diffuse and specular with the shadow
         return float4(diffuse * frame.sunColor.rgb * (halfLambert * halfLambert * shadow) + specular * frame.sunColor.rgb * shadow, 1.0);
-    if (pc.debugView == 12) // ambient only
+    if (pc.debugView == 11) // ambient only
         return float4(diffuse * ambient, 1.0);
-    if (pc.debugView == 13) // reflections only
+    if (pc.debugView == 12) // reflections only
         return float4(ambientSpecular, 1.0);
 #endif
     float3 color = diffuse * (frame.sunColor.rgb * (halfLambert * halfLambert * shadow) + ambient) + specular * frame.sunColor.rgb * shadow +
@@ -670,7 +802,7 @@ float4 PSMagic(VSOutput input) : SV_Target
     float3 albedo = input.albedo * base.rgb;
     float3 glow = mat.emissive * (0.12 + 0.55 * bands + 0.8 * sparkle + 1.4 * fres);
     float3 color = albedo * (0.25 + 0.5 * ambientLight(frame, n)) * alpha + glow * (0.2 + 0.4 * see);
-    float fogAmount = exp(-distance(p, frame.cameraPos.xyz) * frame.fogColor.a); // premultiplied: fog only dims what is added
+    float fogAmount = fogTransmittance(frame, p); // premultiplied: fog only dims what is added
     return float4(color * fogAmount, alpha * fogAmount);
 }
 

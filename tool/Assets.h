@@ -22,7 +22,9 @@ struct ModelEntry {
     std::string error;
     std::vector<std::string> warnings;
     u32 triangles = 0, materials = 0, textures = 0;
-    u32 textureSize = 0, bones = 0; // longest texture side (pixels) and joints: the engine's model budget items
+    std::vector<u32> baseTextures;  // per material: renderer index of its base color texture (terrain layers)
+    std::vector<f32> roughness;     // per material roughness factor
+    u32 textureSize = 0, bones = 0; // longest texture side (pixels) and joints (shown in the asset list)
     Skeleton skeleton; // skinned model: drawn with a pose of one of its clips
     std::vector<AnimationClip> clips;
     bool skinned() const { return skeleton.valid(); }
@@ -44,6 +46,14 @@ struct ScatterEntry {
 };
 
 // Terrain of one object: its heightmap (shared by file, editable) and chunk meshes for its box (vertices relative to the box center)
+// Look of a terrain object (engine scene::TerrainFields view fields): layered material and splat map
+struct TerrainLook {
+    std::string layers, splatmap;
+    f32 tiling[4] = {4.0f, 4.0f, 4.0f, 4.0f};
+    f32 rules[4] = {0.35f, -1000.0f, 0.6f, 0.06f}; // rock slope, wet height, wet band, bump
+    bool operator==(const TerrainLook&) const = default;
+};
+
 struct TerrainView {
     const Heightmap* map = nullptr;
     std::vector<MeshId> chunks;
@@ -81,12 +91,16 @@ public:
     void reloadAll();
     MeshId box() const { return m_box; }
     // Terrain chunks of one object (rebuilt when its heightmap, its size or the file changes; brushes rebuild the touched chunks)
-    const TerrainView& terrain(u32 entityId, const std::string& heightmap, Vec3 size);
+    const TerrainView& terrain(u32 entityId, const std::string& heightmap, Vec3 size, const TerrainLook& look = {});
     // Editing: the loaded heightmap of a file (nullptr if it can't be read), a new one (unsaved), after a brush
     Heightmap* heightmap(const std::string& path);
     void createHeightmap(const std::string& path, Heightmap map);
     void heightmapEdited(const std::string& path, const SampleRect& rect);
     ScatterEntry& scatterEdit(const std::string& file); // marks it painted (dirty)
+    // Splat maps (layer weights, RGBA8 PNG): like heightmaps, edited in memory and written with the scene
+    Splatmap* splatmap(const std::string& path);
+    void createSplatmap(const std::string& path, Splatmap map);
+    void splatmapEdited(const std::string& path, const SampleRect& rect); // rect in splat texels
     // Painted heightmaps (16-bit PNG) and scatter files: unsaved edits, save them (scene save does), drop them (reload from disk)
     bool hasUnsavedEdits() const;
     bool saveEdits(std::string& error);
@@ -122,8 +136,21 @@ private:
         std::string heightmap;
         Vec3 size;
         u32 generation = ~0u;
+        TerrainLook look;
+        u32 splatGeneration = ~0u;
+        u32 material = 0; // kMaterialTerrain material (0 = none)
         TerrainView view;
     };
+    struct SplatFile {
+        Splatmap map;
+        std::string error;
+        long long time = 0;
+        u32 generation = 0;
+        bool dirty = false;
+    };
+    std::map<std::string, SplatFile> m_splats;
+    SplatFile& splatFile(const std::string& path);
+    void rebuildChunks(TerrainEntry& t, u32 x0, u32 z0, u32 x1, u32 z1);
     Renderer* m_renderer = nullptr;
     std::string m_assetsDir;
     std::map<std::string, ModelEntry> m_models;

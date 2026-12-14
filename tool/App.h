@@ -346,18 +346,11 @@ private:
     f32 m_clickX = 0, m_clickY = 0;
 
     LightingModel m_lighting = LightingModel::Pbr;
-    // View modes (the engine editor's: lit, wireframe, normals, LOD, overdraw, over budget, material features). The scene view only;
+    // View modes (the engine editor's: lit, wireframe, normals, LOD, overdraw, material features). The scene view only;
     // thumbnails, look dev, probe bakes and the grading capture always draw lit. A pill at the viewport's top left picks one
     DebugView m_debugView = DebugView::None;
     void drawViewMode();
     bool viewModeItems(); // the seven choices, as menu items (View menu and the pill); true when one was picked
-    // Model budgets for DebugView::Budget: the engine's asset/Budget.h defaults, overridden by mealkit.project budget<Kind><Item> lines
-    struct ModelLimits {
-        u32 triangles = 0, textureSize = 0, bones = 0, materials = 0;
-    };
-    ModelLimits m_budgets[3] = {{15000, 2048, 64, 4}, {3000, 1024, 0, 2}, {20000, 2048, 0, 4}}; // characters, props, environment
-    void loadBudgets();
-    bool overBudget(const std::string& modelPath, const ModelEntry& model) const;
     std::vector<PointLight> m_lights;
     bool m_playAnims = true;
     bool m_shot = false;
@@ -415,7 +408,10 @@ private:
     std::vector<std::string> m_modelProblems; // model files that failed (logged once)
 
     bool m_brushOn = false;
-    int m_brush = 0; // TerrainBrush
+    int m_brush = 0; // TerrainBrush, or kBrushPaintLayer
+    static constexpr int kBrushPaintLayer = 5;
+    int m_paintLayer = 1; // splat layer the paint brush adds (0..3)
+    TerrainLook terrainLook(const Entity& e) const; // the terrain object's look fields
     f32 m_brushRadius = 4.0f, m_brushStrength = 0.5f;
     bool m_scatterErase = false;
     bool m_brushStroke = false, m_brushHit = false;
@@ -424,8 +420,10 @@ private:
     u64 m_scatterSeed = 0x9E3779B97F4A7C15ull;
     struct BrushEdit { // the other state of a stroke (undo/redo swaps it with the current one)
         bool terrain = true;
+        bool splat = false; // terrain: the stroke painted the splat map (path = the splat file)
         std::string path;
         Heightmap map;
+        Splatmap splatMap;
         std::vector<ScatterInstance> items;
     };
     std::vector<BrushEdit> m_brushEdits; // undo entries "\x01<index>" point here

@@ -150,7 +150,6 @@ void App::selectAll() {
 }
 
 void App::toggleBrush() { // terrain/scatter brush or the tile brush of the selected object
-    if (coeditBlocks("Brushes")) return;
     const Entity* sel = m_scene.find(m_selected);
     if (sel && sel->is(kKindTilemap)) m_tileOn = !m_tileOn;
     else m_brushOn = !m_brushOn;

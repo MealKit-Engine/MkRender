@@ -1,5 +1,6 @@
 // MkRender window: setup, scene files, undo, selection, view state, preferences, camera, picking, terrain brush.
 #include "AppShared.h"
+#include "AssetOps.h"
 
 namespace mkrender::tool {
 
@@ -13,6 +14,7 @@ bool App::init(void* sdlWindow, Renderer& renderer) {
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_edit.report = [this](const std::string& text) { log(text); };
+    m_edit.assetSink = [this](const Op& op, Op* inv, bool apply) { return assetOp(op, inv, apply); };
 #ifndef NDEBUG
     m_edit.setCheck(true);
 #endif
@@ -1032,15 +1034,25 @@ bool App::brushInput(bool free) {
     }
     if (m_brushStroke && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { // stroke done: one undo step
         m_brushStroke = false;
-        m_brushEdits.push_back(std::move(m_strokeBefore));
-        m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1));
+        if (m_edit.session()) {
+            m_edit.commit(); // the stroke was sent as ops: one undo step
+        } else {
+            m_brushEdits.push_back(std::move(m_strokeBefore));
+            m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1));
+        }
     }
     if (!m_brushStroke && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && m_brushHit && !io.KeyAlt) {
         m_brushStroke = true;
+        m_brushAcc = 0.0f;
         m_strokeBefore = {};
         m_strokeBefore.terrain = terrain;
         m_strokeBefore.path = path;
-        if (painting) {
+        if (m_edit.session()) {
+            if (terrain && !painting) {
+                const f32 bottom = w.position.y - w.scale.y * 0.5f;
+                m_flattenTo = static_cast<u16>(std::lround(std::clamp((m_brushPoint.y - bottom) / std::max(w.scale.y, 0.001f), 0.0f, 1.0f) * 65535.0f));
+            }
+        } else if (painting) {
             m_strokeBefore.splat = true;
             m_strokeBefore.path = splatPath;
             if (const Splatmap* s = m_assets.splatmap(splatPath)) m_strokeBefore.splatMap = *s;
@@ -1052,8 +1064,61 @@ bool App::brushInput(bool free) {
             m_strokeBefore.items = m_assets.scatter(path).items;
         }
     }
-    const f32 dt = std::min(io.DeltaTime, 0.1f);
-    if (m_brushStroke && m_brushHit) {
+    f32 dt = std::min(io.DeltaTime, 0.1f);
+    if (m_brushStroke && m_brushHit && m_edit.session()) {
+        // In a session a stroke is sent as ops, 20 times a second: each update is computed on a copy, then applied (and sent) as an Asset op
+        m_brushAcc += dt;
+        if (m_brushAcc >= 0.05f) {
+            dt = m_brushAcc;
+            m_brushAcc = 0.0f;
+            const auto asset = [&](char how, std::string value) { m_edit.applyOpen(Op{OpType::Asset, 0, painting ? splatPath : path, std::move(value), 0, std::string(1, how)}); };
+            if (painting) {
+                if (Splatmap* s = m_assets.splatmap(splatPath)) {
+                    const Splatmap pre = *s;
+                    const SampleRect rect = paintSplat(*s, w.position, w.scale, static_cast<u32>(m_paintLayer), m_brushPoint, m_brushRadius, 3.0f * m_brushStrength * dt, io.KeyShift);
+                    const std::string value = rect.empty ? std::string() : assetops::splatValue(*s, rect);
+                    *s = pre;
+                    if (!rect.empty) asset('s', value);
+                }
+            } else if (terrain) {
+                const auto brush = static_cast<TerrainBrush>(m_brush);
+                const bool additive = brush == TerrainBrush::Raise || brush == TerrainBrush::Lower || brush == TerrainBrush::Noise;
+                const Heightmap pre = *map;
+                const SampleRect rect = applyBrush(*map, w.position, w.scale, brush, m_brushPoint, m_brushRadius, (additive ? 0.2f : 6.0f) * m_brushStrength * dt, m_flattenTo);
+                const std::string value = rect.empty ? std::string() : assetops::heightValue(*map, rect);
+                *map = pre;
+                if (!rect.empty) asset('h', value);
+            } else if (m_scatterErase != io.KeyShift) {
+                char buf[96];
+                std::snprintf(buf, sizeof buf, "%.9g %.9g %.9g", static_cast<double>(m_brushPoint.x), static_cast<double>(m_brushPoint.z), static_cast<double>(m_brushRadius));
+                asset('e', buf);
+            } else {
+                ScatterPaint p;
+                p.center = m_brushPoint;
+                p.radius = m_brushRadius;
+                parseFloat(e.field("density"), p.density);
+                parseFloat(e.field("minScale"), p.minScale);
+                parseFloat(e.field("maxScale"), p.maxScale);
+                p.randomYaw = e.field("randomYaw") != "false";
+                const f32 area = 3.14159265f * m_brushRadius * m_brushRadius * std::max(p.density, 0.0f);
+                const u32 maxAdd = static_cast<u32>(std::ceil(area * m_brushStrength * dt * 2.0f));
+                const auto random01 = [this] {
+                    m_scatterSeed = m_scatterSeed * 6364136223846793005ull + 1442695040888963407ull;
+                    return static_cast<f32>(m_scatterSeed >> 40) / 16777216.0f;
+                };
+                const f32 top = m_brushPoint.y + m_brushRadius + 50.0f;
+                const auto floorAt = [&](f32 x, f32 z, f32* y) {
+                    f32 d = 0.0f;
+                    if (!raySurface({x, top, z}, {0.0f, -1.0f, 0.0f}, e.id, d)) return false;
+                    *y = top - d;
+                    return true;
+                };
+                std::vector<ScatterInstance> items = m_assets.scatter(path).items;
+                const size_t had = items.size();
+                if (paintScatter(items, p, maxAdd, floorAt, random01)) asset('a', assetops::itemsText(items, had));
+            }
+        }
+    } else if (m_brushStroke && m_brushHit) {
         if (painting) {
             if (Splatmap* s = m_assets.splatmap(splatPath)) {
                 // Strength 1 covers the center fully in about a third of a second; Shift paints layer 0 back
@@ -1116,7 +1181,7 @@ void App::drawBrushInspector(Entity& e) {
             return;
         }
         const std::string made = "terrain/" + sceneStem() + "_" + std::to_string(e.id) + (terrain ? ".png" : ".scatter"); // scene::terrainFileFor
-        if (iconButton(kIconAdd, terrain ? tr("New flat heightmap") : tr("New instance file"))) {
+        if (iconButton(kIconAdd, terrain ? tr("New flat heightmap") : tr("New instance file")) && !coeditBlocks("A new brush file")) {
             endEditStep();
             e.setField(key, made);
             if (terrain) m_assets.createHeightmap(made, flatHeightmap(129, 16384)); // 128 cells, a quarter up so brushes can dig
@@ -1140,13 +1205,17 @@ void App::drawBrushInspector(Entity& e) {
     if (!terrain) {
         ImGui::SameLine();
         if (iconButton(kIconClear, tr("Clear instances")) && !m_assets.scatter(path).items.empty()) {
-            m_strokeBefore = {};
-            m_strokeBefore.terrain = false;
-            m_strokeBefore.path = path;
-            m_strokeBefore.items = m_assets.scatter(path).items;
-            m_assets.scatterEdit(path).items.clear();
-            m_brushEdits.push_back(std::move(m_strokeBefore));
-            m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1));
+            if (m_edit.session()) {
+                m_edit.applyStep(Op{OpType::Asset, 0, path, {}, 0, "c"});
+            } else {
+                m_strokeBefore = {};
+                m_strokeBefore.terrain = false;
+                m_strokeBefore.path = path;
+                m_strokeBefore.items = m_assets.scatter(path).items;
+                m_assets.scatterEdit(path).items.clear();
+                m_brushEdits.push_back(std::move(m_strokeBefore));
+                m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1));
+            }
         }
     }
     ImGui::BeginDisabled(!m_brushOn);
@@ -1160,7 +1229,7 @@ void App::drawBrushInspector(Entity& e) {
             std::string splat = e.field("splatmap");
             if (splat.empty()) {
                 const std::string made = "terrain/" + sceneStem() + "_" + std::to_string(e.id) + "_splat.png";
-                if (iconButton(kIconAdd, tr("New layer weights (all layer 0)"))) {
+                if (iconButton(kIconAdd, tr("New layer weights (all layer 0)")) && !coeditBlocks("A new brush file")) {
                     endEditStep();
                     e.setField("splatmap", made);
                     m_assets.createSplatmap(made, flatSplatmap(256));

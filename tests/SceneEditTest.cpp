@@ -1,6 +1,7 @@
 // The edit API (tool/SceneEdit.h) without a window: every kind of change goes through it, the check (recorded ops replayed on the scene text of
 // the last check == the scene) must see no mismatch, and undoing all steps must give back the first scene byte for byte, redoing all the last.
 //   mkrender_sceneedit_test   PASS or FAILED at the end
+#include "AssetOps.h"
 #include "SceneEdit.h"
 
 #include <mkcontract/CoeditSession.h>
@@ -409,6 +410,9 @@ struct Peer {
     size_t delivered = 0;
     Scene scene = startScene();
     SceneEdit edit{scene, 100000};
+    Heightmap hm = flatHeightmap(17, 1000); // brush data: the same start everywhere
+    Splatmap sp = flatSplatmap(17);
+    std::vector<ScatterInstance> sc;
     mkcontract::coedit::IdPool ids;
     std::deque<std::string> inbox;
     size_t conflicts = 0;
@@ -420,6 +424,36 @@ struct Peer {
 
 bool g_reportedDivergence = false;
 u32 g_traceId = std::getenv("TRACE_ID") ? static_cast<u32>(std::atoi(std::getenv("TRACE_ID"))) : 8;
+
+// A brush update of one peer: a rectangle of samples, scatter added or erased
+void randomAsset(Peer& p, std::mt19937& rng) {
+    using namespace mkrender::tool::assetops;
+    const auto pick = [&](u32 n) { return static_cast<u32>(rng() % n); };
+    Op op;
+    op.type = OpType::Asset;
+    op.key = "terrain/t.png";
+    const u32 kind = pick(6);
+    if (kind <= 1) {
+        const u32 x0 = pick(13), z0 = pick(13), w = 1 + pick(4), h = 1 + pick(4);
+        std::string v = "17 " + std::to_string(x0) + " " + std::to_string(z0) + " " + std::to_string(w) + " " + std::to_string(h) + " ";
+        const char* hex = "0123456789abcdef";
+        for (u32 i = 0; i < w * h * (kind == 0 ? 4u : 8u); ++i) v += hex[pick(16)];
+        op.how = kind == 0 ? "h" : "s";
+        op.value = v;
+    } else if (kind <= 3) {
+        std::vector<ScatterInstance> add(1 + pick(4));
+        for (ScatterInstance& s : add) s = {{static_cast<f32>(pick(100)) * 0.37f, 0.5f, static_cast<f32>(pick(100)) * 0.41f}, static_cast<f32>(pick(63)) * 0.1f, 0.8f + static_cast<f32>(pick(5)) * 0.1f};
+        op.how = "a";
+        op.value = itemsText(add, 0);
+    } else if (kind == 4) {
+        op.how = "e";
+        op.value = std::to_string(pick(37)) + " " + std::to_string(pick(41)) + " " + std::to_string(2 + pick(8));
+    } else {
+        if (pick(8) != 0) return;
+        op.how = "c";
+    }
+    p.edit.applyOpen(op);
+}
 
 void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6, int reconnectEvery = 0) {
     using namespace mkcontract::coedit;
@@ -438,6 +472,27 @@ void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6, int
     for (Peer* p : {&a, &b}) {
         p->edit.setSession(true);
         p->edit.setCheck(true);
+        p->edit.assetSink = [p](const Op& op, Op* inv, bool apply) { // what App::assetOp does, on this peer's data
+            using namespace mkrender::tool::assetops;
+            Inverse back;
+            bool changed = false, ok = false;
+            SampleRect touched;
+            const char how = op.how.size() == 1 ? op.how[0] : 0;
+            if (how == 'h') ok = applyHeight(p->hm, op.value, apply, &touched, &changed, inv ? &back : nullptr);
+            else if (how == 's') ok = applySplat(p->sp, op.value, apply, &touched, &changed, inv ? &back : nullptr);
+            else if (apply) ok = applyScatter(p->sc, how, op.value, true, &changed, inv ? &back : nullptr);
+            else {
+                std::vector<ScatterInstance> copy = p->sc;
+                ok = applyScatter(copy, how, op.value, false, &changed, &back);
+            }
+            if (!ok || (inv && !apply && !changed)) return false;
+            if (inv && back.how) {
+                *inv = op;
+                inv->how = std::string(1, back.how);
+                inv->value = back.value;
+            }
+            return true;
+        };
         p->edit.report = [](const std::string& text) { std::printf("%s", text.c_str()); };
         p->edit.onConflict = [p](const std::string&) { ++p->conflicts; };
         p->edit.allocateId = [p, &route, &server] {
@@ -510,7 +565,10 @@ void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6, int
             break;
         case 2: p.edit.commit(); break;
         case 3: p.edit.step(pick(3) != 0, nullptr); break;
-        default: randomEdit(p.edit, p.scene, rng, i); break;
+        default:
+            if (pick(5) == 0) randomAsset(p, rng);
+            else randomEdit(p.edit, p.scene, rng, i);
+            break;
         }
         p.edit.verify();
     }
@@ -537,6 +595,13 @@ void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6, int
             std::printf("  peer %u differs from the server (peer | server):\n%s", p->id, mine.difference(server.doc()).c_str());
         }
     }
+    CHECK(a.hm.samples == b.hm.samples);
+    CHECK(a.sp.texels == b.sp.texels);
+    CHECK(a.sc.size() == b.sc.size());
+    bool sameScatter = a.sc.size() == b.sc.size();
+    for (size_t k = 0; sameScatter && k < a.sc.size(); ++k)
+        sameScatter = a.sc[k].position.x == b.sc[k].position.x && a.sc[k].position.z == b.sc[k].position.z && a.sc[k].scale == b.sc[k].scale;
+    CHECK(sameScatter);
     CHECK(a.edit.mismatches() == 0 && b.edit.mismatches() == 0);
     CHECK(a.conflicts + b.conflicts > 0); // somebody lost a line now and then
     CHECK(server.seq() > static_cast<uint64_t>(iterations / 2));

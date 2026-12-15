@@ -21,6 +21,9 @@ enum class OpType {
     Elem,   // one element of a list in a "field" line (tile cells, path points): key = "field cells", before = the element's index (from 0),
             // how = "s ", "i;", "d;": set / insert before / delete, and the character the list is separated by. Two editors painting different
             // cells (or moving different points) keep both; the same element: the later one stays
+    Asset,  // painted file data outside the scene text (terrain heightmap, splat map, scatter file): key = the file's path, how = one character:
+            // h/s = a rectangle of heightmap/splat samples, a/e/c/r/x/t = scatter add / erase in a circle / clear / put back / remove at / cut the last n.
+            // value = the data (the editor's format, see CONTRACT.md). The scene text doesn't change: the session server keeps the ops for newcomers
 };
 
 struct Op {
@@ -29,7 +32,7 @@ struct Op {
     std::string key;
     std::string value;
     uint32_t before = 0; // Create/Move: the entity it comes in front of; Set: see above; Elem: the index
-    std::string how = {}; // Elem only
+    std::string how = {}; // Elem, Asset
     bool operator==(const Op&) const = default;
 };
 

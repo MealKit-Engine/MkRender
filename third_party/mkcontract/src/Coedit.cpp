@@ -120,6 +120,7 @@ std::string opText(const Op& op) {
     case OpType::Move: return "move\t" + std::to_string(op.id) + "\t" + std::to_string(op.before);
     case OpType::Elem:
         return "elem\t" + std::to_string(op.id) + "\t" + escape(op.key) + "\t" + escape(op.how) + "\t" + std::to_string(op.before) + "\t" + escape(op.value);
+    case OpType::Asset: return "asset\t" + escape(op.key) + "\t" + escape(op.how) + "\t" + escape(op.value);
     }
     return {};
 }
@@ -160,6 +161,11 @@ bool parseOp(std::string_view line, Op& out, std::string& error) {
         if (!unescape(p[2], op.key) || op.key.empty() || !unescape(p[3], op.how) || op.how.size() != 2 || !std::strchr("sid", op.how[0])) return fail("elem: bad key or how");
         if (!parseId(p[4], op.before)) return fail("elem: bad index");
         if (!unescape(p[5], op.value)) return fail("elem: bad value");
+    } else if (p[0] == "asset") {
+        op.type = OpType::Asset;
+        if (!need(4) || !unescape(p[1], op.key) || op.key.empty()) return fail("asset: bad file");
+        if (!unescape(p[2], op.how) || op.how.size() != 1 || !std::strchr("hsaerctx", op.how[0])) return fail("asset: bad how");
+        if (!unescape(p[3], op.value)) return fail("asset: bad value");
     } else {
         return fail("unknown op");
     }
@@ -492,6 +498,7 @@ bool Doc::apply(const Op& op, std::string* why) {
             if (l.key == op.key) return applyElem(l.value, op.how, op.before, op.value) ? true : drop("index is outside the list");
         return drop("no such field");
     }
+    case OpType::Asset: return true; // not part of the scene text
     case OpType::Create: {
         if (!op.id || has(op.id)) return drop("id is taken");
         std::vector<std::string> block;

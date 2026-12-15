@@ -61,6 +61,9 @@ public:
     void setSession(bool on);
     bool session() const { return m_session; }
     std::function<void(uint32_t cseq, const Op&)> onLocalOp;
+    // Painted file data (brush strokes) are Asset ops: the app owns the files, so it applies them. apply: change the data; inv: fill the op that
+    // takes the change back (without changing anything when apply is false). false: not valid for the data, or it changes nothing (when apply is false)
+    std::function<bool(const Op& op, Op* inv, bool apply)> assetSink;
     std::function<void(const std::string&)> onConflict; // a line of mine was overwritten by another editor, or an undo skipped one of theirs
     void remoteOp(const Op& op, bool mine, uint32_t cseq, bool ok);
     size_t unconfirmed() const { return m_unconfirmed.size(); }
@@ -103,6 +106,7 @@ private:
         std::vector<Change> changes;
         int brush = -1;
     };
+    bool applyAny(const Op& op, std::string* why = nullptr); // to the scene, or an Asset op to the files
     bool apply(const Op& fwd);                // applies, records with its inverse
     bool applyUnrecorded(const Op& op);       // undo and redo (sent in a session)
     void applyRaw(const Op& op);              // to the scene and the check only

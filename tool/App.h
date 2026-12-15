@@ -460,6 +460,8 @@ private:
     std::vector<BrushEdit> m_brushEdits; // undo entries "\x01<index>" point here
     BrushEdit m_strokeBefore;
     void swapBrushEdit(BrushEdit& edit);
+    bool assetOp(const Op& op, Op* inv, bool apply); // brush data of a session as Asset ops (SceneEdit::assetSink)
+    f32 m_brushAcc = 0.0f; // frame time since the last stroke update (a session updates the strokes 20 times a second)
 
     // Status
     std::deque<std::string> m_log;

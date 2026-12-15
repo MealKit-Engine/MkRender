@@ -110,10 +110,17 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
             member.bound = true;
             member.transport = peer;
             m_joined[peer] = id;
+            if (m_assetsOverflow) {
+                out.push_back({peer, "reject\t" + escapeText("too many brush strokes since the session started: restart the session to let new editors in")});
+                m_joined.erase(peer);
+                member.bound = false;
+                return out;
+            }
             const uint32_t start = m_nextIds;
             m_nextIds += m_idBlock;
             out.push_back({peer, "welcome\t" + std::to_string(id) + "\t" + std::to_string(m_seq) + "\t" + std::to_string(start) + "\t" +
                                      std::to_string(m_idBlock) + "\t" + std::to_string(m_joined.size()) + "\t" + escapeText(m_doc.text())});
+            for (const std::string& a : m_assets) out.push_back({peer, "asset\t" + escapeText(a)});
         }
         for (const auto& [other, otherId] : m_joined)
             if (other != peer) {
@@ -135,6 +142,10 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
         member.lastCseq = cseq;
         const bool ok = m_doc.apply(op);
         if (!ok) ++m_dropped;
+        if (ok && op.type == OpType::Asset) {
+            if (m_assets.size() < kAssetOps) m_assets.push_back(text);
+            else m_assetsOverflow = true;
+        }
         ++m_seq;
         const std::string message = "op\t" + std::to_string(m_seq) + "\t" + std::to_string(me) + "\t" + std::to_string(cseq) + "\t" + (ok ? "1" : "0") + "\t" + escapeText(text);
         m_log.push_back({m_seq, message});
@@ -198,6 +209,10 @@ bool parseServerLine(std::string_view line, ServerEvent& out, std::string& error
             !parseOp(text, e.op, error))
             return fail("bad op message");
         e.ok = ok != 0;
+    } else if (p[0] == "asset") {
+        e.kind = ServerEvent::Kind::Asset;
+        std::string text;
+        if (p.size() < 2 || !unescapeText(p[1], text) || !parseOp(text, e.op, error)) return fail("bad asset message");
     } else if (p[0] == "ids") {
         e.kind = ServerEvent::Kind::Ids;
         if (p.size() < 3 || !number(p[1], e.idStart) || !number(p[2], e.idCount)) return fail("bad ids");

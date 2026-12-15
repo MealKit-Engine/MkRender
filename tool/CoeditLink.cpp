@@ -54,7 +54,9 @@ bool CoeditLink::join(const std::string& address, const std::string& hash, const
     m_link.send(helloLine(hash, "Editor " + m_clientId.substr(0, 4), token, m_clientId));
     const auto start = Clock::now();
     while (Clock::now() - start < std::chrono::seconds(10)) {
-        for (const std::string& line : m_link.poll()) {
+        const std::vector<std::string> batch = m_link.poll();
+        for (size_t at = 0; at < batch.size(); ++at) {
+            const std::string& line = batch[at];
             ServerEvent ev;
             std::string why;
             if (!parseServerLine(line, ev, why)) continue;
@@ -75,7 +77,12 @@ bool CoeditLink::join(const std::string& address, const std::string& hash, const
                 m_token = token;
                 m_hash = hash;
                 m_lastHeard = m_lastPing = Clock::now();
-                return true; // lines that came after it are read by poll()
+                m_events.clear();
+                for (size_t k = at + 1; k < batch.size(); ++k) { // what came in the same read (the brush strokes so far, who is where)
+                    ServerEvent later;
+                    if (parseServerLine(batch[k], later, why)) m_events.push_back(std::move(later));
+                }
+                return true; // lines that come after are read by poll()
             }
         }
         if (!m_link.open()) break;
@@ -198,6 +205,9 @@ void CoeditLink::handle(const ServerEvent& ev) {
     case ServerEvent::Kind::Ids: m_ids.add(ev.idStart, ev.idCount); break;
     case ServerEvent::Kind::Peers: m_peers = ev.peers; break;
     case ServerEvent::Kind::Reject: m_notices.push_back(ev.text); break;
+    case ServerEvent::Kind::Asset: // the brush strokes of the session so far, after the welcome
+        if (m_edit) m_edit->remoteOp(ev.op, false, 0, true);
+        break;
     case ServerEvent::Kind::Op:
         m_lastSeq = ev.seq;
         if (m_edit) m_edit->remoteOp(ev.op, ev.peer == m_me, ev.cseq, ev.ok);

@@ -16,6 +16,7 @@
 //   editor -> server   hello|<proto>|<hash>|<name>|<token>|<clientId>|<lastSeq or empty>   op|<cseq>|<op>   ids   ping   presence|<text>   bye
 //   server -> editor   welcome|<peer>|<seq>|<idStart>|<idCount>|<peers>|<scene text>   reject|<reason>
 //                      presence|<peer>|<name>|<text>  (who is where: not numbered, not kept in the log; empty name: that editor left)
+//                      asset|<op>  (after a welcome: one Asset op of the session so far; not numbered)
 //                      resumed|<peer>|<seq>|<peers>   op|<seq>|<peer>|<cseq>|<ok 0/1>|<op>   ids|<start>|<count>   peers|<n>
 // An editor that lost its connection says hello again with the same clientId and the number of the last op it got: the server gives the
 // ops after it (resumed, then the op lines) and ignores ops it already has (cseq counts per editor), so nothing is lost or doubled.
@@ -24,6 +25,7 @@ namespace mkcontract::coedit {
 
 inline constexpr uint32_t kProtocol = 2;
 inline constexpr size_t kLogOps = 20000; // ops kept for editors that come back
+inline constexpr size_t kAssetOps = 100000; // Asset ops kept for newcomers (more: newcomers are turned away until the session restarts)
 
 class Server {
 public:
@@ -46,6 +48,7 @@ public:
     uint64_t seq() const { return m_seq; }
     size_t participants() const { return m_joined.size(); }
     uint64_t opsDropped() const { return m_dropped; }
+    size_t assetOps() const { return m_assets.size(); }
 
 private:
     std::vector<Out> grant(uint32_t peer, const char* what);
@@ -71,6 +74,8 @@ private:
     std::map<uint32_t, Member> m_members;      // peer number (session) -> member
     std::map<uint32_t, uint32_t> m_joined;     // transport peer -> peer number, for those connected now
     std::deque<Logged> m_log;
+    std::vector<std::string> m_assets; // every Asset op since the start (op text): newcomers get them after the welcome
+    bool m_assetsOverflow = false;
     uint32_t m_nextMember = 0;
     bool m_valid = false;
     std::string m_error;
@@ -78,7 +83,7 @@ private:
 
 // What a line from the server says
 struct ServerEvent {
-    enum class Kind { Welcome, Reject, Op, Ids, Peers, Resumed, Presence } kind = Kind::Peers;
+    enum class Kind { Welcome, Reject, Op, Ids, Peers, Resumed, Presence, Asset } kind = Kind::Peers;
     uint32_t peer = 0;     // Welcome: your peer number; Op: who sent it
     uint64_t seq = 0;      // Welcome: ops so far (the scene text has them all); Op: its number
     uint32_t idStart = 0;  // Welcome, Ids

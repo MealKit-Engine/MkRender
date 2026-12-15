@@ -208,8 +208,14 @@ bool SceneEdit::applyOp(Scene& scene, const Op& op, std::string* why) {
         scene.entities.insert(where >= 0 ? scene.entities.begin() + where : scene.entities.end(), std::move(e));
         return true;
     }
+    case OpType::Asset: return true; // file data: the session's app applies it (SceneEdit::assetSink)
     }
     return drop(why, "unknown op");
+}
+
+bool SceneEdit::applyAny(const Op& op, std::string* why) {
+    if (op.type == OpType::Asset) return assetSink ? assetSink(op, nullptr, true) : drop(why, "no files to paint");
+    return applyOp(m_scene, op, why);
 }
 
 // ---------------------------------------------------------------- Recording
@@ -254,6 +260,11 @@ bool SceneEdit::inverse(const Op& fwd, Op& inv) const {
         }
         return true;
     }
+    case OpType::Asset: {
+        if (!assetSink) return false;
+        Op back = fwd;
+        return assetSink(fwd, &back, false) && ((inv = std::move(back)), true);
+    }
     case OpType::Create:
         if (!fwd.id || m_scene.find(fwd.id)) return false;
         inv = Op{OpType::Delete, fwd.id, {}, {}, 0};
@@ -278,7 +289,7 @@ bool SceneEdit::inverse(const Op& fwd, Op& inv) const {
 bool SceneEdit::apply(const Op& fwd) {
     Op inv;
     if (!inverse(fwd, inv)) return false;
-    if (!applyOp(m_scene, fwd)) return false;
+    if (!applyAny(fwd)) return false;
     if (m_check) m_checkOps.push_back(fwd);
     ++m_opsTotal;
     sent(fwd, inv);
@@ -294,7 +305,7 @@ bool SceneEdit::apply(const Op& fwd) {
 }
 
 void SceneEdit::applyRaw(const Op& op) {
-    if (applyOp(m_scene, op) && m_check) m_checkOps.push_back(op);
+    if (applyAny(op) && m_check) m_checkOps.push_back(op);
 }
 
 void SceneEdit::sent(const Op& fwd, const Op& inv) {
@@ -309,7 +320,7 @@ bool SceneEdit::applyUnrecorded(const Op& op) {
     const bool changes = !m_session || inverse(op, inv);
     if (!changes) return false;
     std::string why;
-    const bool ok = applyOp(m_scene, op, &why);
+    const bool ok = applyAny(op, &why);
     if (!ok) return false;
     if (m_check) m_checkOps.push_back(op);
     sent(op, inv);
@@ -333,6 +344,7 @@ bool SceneEdit::stillAsLeft(const Op& op) const {
         if (op.how[0] == 'd') return true; // nothing left to look at
         return op.before < items.size() && (op.how[0] == 'i' ? true : items[op.before] == op.value);
     }
+    case OpType::Asset: return true;
     case OpType::Create: return m_scene.find(op.id) != nullptr;
     case OpType::Delete: return m_scene.find(op.id) == nullptr;
     case OpType::Move: return true;
@@ -361,7 +373,7 @@ void SceneEdit::rebase(const Op* remote, uint32_t dropCseq) {
     if (remote) applyRaw(*remote);
     for (Unconfirmed& u : m_unconfirmed) {
         Op inv;
-        u.applied = inverse(u.change.fwd, inv) && applyOp(m_scene, u.change.fwd);
+        u.applied = inverse(u.change.fwd, inv) && applyAny(u.change.fwd);
         if (!u.applied) continue;
         if (m_check) m_checkOps.push_back(u.change.fwd);
         u.change.inv = std::move(inv);

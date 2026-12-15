@@ -1,6 +1,7 @@
 // MkRender window: the co-edit session (host / join dialog, notices, per-frame network) and the --script runner used to test it.
 #include "App.h"
 #include "AppShared.h"
+#include "AssetOps.h"
 #include "Strings.h"
 
 #include <chrono>
@@ -29,6 +30,39 @@ void App::coeditNotice(const std::string& text) {
     m_coeditNotice = text;
     m_coeditNoticeUntil = m_time + 6.0;
     log(text);
+}
+
+// Brush data of a session: an Asset op changes a file in memory (heightmap, splat map, scatter file); the other editors apply the same op
+bool App::assetOp(const Op& op, Op* inv, bool apply) {
+    if (op.how.size() != 1 || op.key.empty()) return false;
+    const char how = op.how[0];
+    assetops::Inverse back;
+    SampleRect touched;
+    bool changed = false, ok = false;
+    if (how == 'h') {
+        Heightmap* map = m_assets.heightmap(op.key);
+        if (!map) return false;
+        ok = assetops::applyHeight(*map, op.value, apply, &touched, &changed, inv ? &back : nullptr);
+        if (ok && apply && changed) m_assets.heightmapEdited(op.key, touched);
+    } else if (how == 's') {
+        Splatmap* map = m_assets.splatmap(op.key);
+        if (!map) return false;
+        ok = assetops::applySplat(*map, op.value, apply, &touched, &changed, inv ? &back : nullptr);
+        if (ok && apply && changed) m_assets.splatmapEdited(op.key, touched);
+    } else if (apply) {
+        ok = assetops::applyScatter(m_assets.scatterEdit(op.key).items, how, op.value, true, &changed, inv ? &back : nullptr);
+    } else {
+        std::vector<ScatterInstance> items = m_assets.scatter(op.key).items; // looked at, not changed
+        ok = assetops::applyScatter(items, how, op.value, false, &changed, &back);
+    }
+    if (!ok) return false;
+    if (inv && !apply && !changed) return false;
+    if (inv && back.how) {
+        *inv = op;
+        inv->how = std::string(1, back.how);
+        inv->value = back.value;
+    }
+    return true;
 }
 
 bool App::coeditBlocks(const char* what) {
@@ -183,6 +217,55 @@ void App::coeditFrame() {
         args >> id >> x;
         const Entity* e = m_scene.find(id);
         if (e && e->position.x >= x) done();
+    } else if (word == "newmaps") { // newmaps <heightmap> <splatmap>: flat brush files on disk (the start of a brush test)
+        std::istringstream args(rest);
+        std::string h, sp, error;
+        args >> h >> sp;
+        m_assets.createHeightmap(h, flatHeightmap(33, 1000));
+        m_assets.createSplatmap(sp, flatSplatmap(32));
+        if (!m_assets.saveEdits(error)) log("Script: " + error);
+        done();
+    } else if (word == "asset") { // asset <file> <how> <value...>: one Asset op as a step of its own
+        std::istringstream args(rest);
+        std::string file, how, value;
+        args >> file >> how;
+        args.ignore(1);
+        std::getline(args, value);
+        if (!m_edit.applyStep(Op{OpType::Asset, 0, file, value, 0, how})) log("Script: asset op not applied: " + line);
+        done();
+    } else if (word == "wait-height") { // wait-height <file> <x> <z> <hex>: until that sample has the value
+        std::istringstream args(rest);
+        std::string file, hex;
+        u32 x = 0, z = 0;
+        args >> file >> x >> z >> hex;
+        const Heightmap* map = m_assets.heightmap(file);
+        if (map && x < map->size && z < map->size && map->at(x, z) == static_cast<u16>(std::stoul(hex, nullptr, 16))) done();
+    } else if (word == "wait-scatter") { // wait-scatter <file> <n>: until the scatter file has n instances
+        std::istringstream args(rest);
+        std::string file;
+        size_t n = 0;
+        args >> file >> n;
+        if (m_assets.scatter(file).items.size() == n) done();
+    } else if (word == "dump") { // dump h|s|t <file> <out>: the file as this window has it now
+        std::istringstream args(rest);
+        std::string kind, file, out;
+        args >> kind >> file >> out;
+        std::string bytes;
+        if (kind == "h") {
+            if (const Heightmap* m = m_assets.heightmap(file)) {
+                const std::vector<u8> png = encodeHeightmap(*m);
+                bytes.assign(png.begin(), png.end());
+            }
+        } else if (kind == "s") {
+            if (const Splatmap* m = m_assets.splatmap(file)) {
+                const std::vector<u8> png = encodeSplatmap(*m);
+                bytes.assign(png.begin(), png.end());
+            }
+        } else {
+            bytes = scatterText(m_assets.scatter(file).items);
+        }
+        std::ofstream(out, std::ios::binary) << bytes;
+        done();
     } else if (word == "wait-line") { // until "<id> <key> <value>" (tab separated, the line as the scene writer writes it) is there
         std::istringstream args(rest);
         u32 id = 0;

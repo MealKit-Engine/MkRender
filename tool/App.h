@@ -2,6 +2,7 @@
 
 #include "Assets.h"
 #include "ComposeFile.h"
+#include "SceneEdit.h"
 #include "SceneFile.h"
 
 #include "mkrender/DrawList.h"
@@ -48,6 +49,7 @@ public:
     void addToSelection(u32 id) { syncSelection(); if (!isSelected(id)) clickSelect(id, true); }
     void setLightingModel(LightingModel model);
     void setDebugView(DebugView view) { m_debugView = view; } // --view-mode
+    void setEditCheck(bool on) { m_edit.setCheck(on); }       // --check-edits: compare the scene with the recorded edit ops every frame (on in debug builds)
     void setPixelInspect(i32 x, i32 y) { m_pixelInspect = true, m_pixelAutoX = x, m_pixelAutoY = y; } // --pixel x,y: reads that window pixel every frame
     std::string title() const;
     void log(const std::string& line);
@@ -107,9 +109,14 @@ private:
     std::string projectSetting(const std::string& key) const;
 
     // Editing
-    void snapshot();
+    void endEditStep(); // the changes since the last call become one undo step (when no widget is being dragged)
     void undo(bool redo);
-    Entity& addEntity(const std::string& kind, const Vec3* at = nullptr);
+    Entity makeEntity(const std::string& kind, const Vec3* at = nullptr); // a new object with the kind's defaults, not in the scene yet
+    u32 addEntity(const std::string& kind, const Vec3* at = nullptr);     // makeEntity + create; selects it
+    u32 addEntity(Entity e);                                                // create; selects it
+    void createGroup(std::vector<Entity> copies);                           // copies with new ids and parents among themselves, in the order given
+    void setWorld(u32 id, const Transform& world);                          // world transform of an object (its local one is set)
+    void moveWorld(u32 id, Vec3 delta);
     void duplicateSelected();
     void deleteSelected();
     // Selection: m_selected is the primary object (inspector, gizmo), m_selection all selected ones including it
@@ -293,6 +300,7 @@ private:
     std::string m_project; // folder with mealkit.project (may be empty)
     std::string m_path;    // .scene file (empty: unsaved new scene)
     Scene m_scene;
+    SceneEdit m_edit{m_scene}; // every change of m_scene goes through it (SceneEdit.h)
     std::string m_savedText;
     std::filesystem::file_time_type m_fileTime{};
     std::filesystem::file_time_type m_kindsTime{};
@@ -300,8 +308,6 @@ private:
     f64 m_fileCheck = 0.0;
     bool m_externalChange = false;
     std::vector<std::string> m_warnings;
-    mkkit::History<std::string> m_history; // scene text snapshots; "\x01<index>": a brush stroke
-    std::string m_lastSnapshot;
 
     // Selection and inspector
     u32 m_selected = 0;

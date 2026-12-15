@@ -4,6 +4,7 @@
 //            [--command <name>] [--palette <text>]
 //            [--lighting pbr|toon|unlit] [--debug-layer] [--frames N --capture <png>] [--bake-probes] [--grading-capture] [--editor-play] [--window <name>] [--lang ko|en] [--render-golden <shots.txt> <folder>] [--version]
 //   MkRender --check-terrain <file.png|file.scatter>   decodes and encodes with mkterrain: "TERRAIN same" when the bytes come back
+//   MkRender --check-edits ...            every frame, the scene must equal the scene text of the last check plus the edit ops recorded since (always on in debug builds)
 //   MkRender --check-scene <file.scene>   reads and writes the scene in memory: "SCENE same" when the text comes back
 //            unchanged, "SCENE equal" when only float text differs (old %.9g files), else the first differing line (exit 1)
 #include "App.h"
@@ -161,6 +162,7 @@ int main(int argc, char** argv) {
     bool debugLayer = false;
     int lighting = -1;
     int viewMode = 0; // --view-mode: render::DebugView (0 lit)
+    bool checkEdits = false;      // --check-edits: compare the scene with the recorded edit ops every frame (always on in debug builds)
     int pixelX = -1, pixelY = -1; // --pixel x,y: pixel inspector at that window pixel
     // --frames, --capture, --lang, --select 5 or 5,7,9 (mkkit/AppFrame.h)
     mkkit::CommonArgs common;
@@ -169,6 +171,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
         else if (std::strcmp(argv[i], "--file") == 0 && i + 1 < argc) { file = argv[++i]; fileIsAsset = true; }
         else if (std::strcmp(argv[i], "--debug-layer") == 0) debugLayer = true;
+        else if (std::strcmp(argv[i], "--check-edits") == 0) checkEdits = true;
         else if (std::strcmp(argv[i], "--bake-probes") == 0) bakeProbes = true;
         else if (std::strcmp(argv[i], "--grading-capture") == 0) gradingCapture = true;
         else if (std::strcmp(argv[i], "--editor-play") == 0) editorPlay = true;
@@ -264,6 +267,7 @@ int main(int argc, char** argv) {
             file.assign(u8.begin(), u8.end());
         }
     }
+    if (checkEdits) app.setEditCheck(true);
     if (!project.empty() && file.empty()) app.openProject(project);
     else if (!file.empty()) app.openFile(file);
     if (lighting >= 0) app.setLightingModel(static_cast<mkrender::LightingModel>(lighting));

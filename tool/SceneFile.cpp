@@ -261,6 +261,46 @@ std::string entitiesText(const std::vector<Entity>& entities) {
     return out;
 }
 
+std::string entityBlock(const Entity& e) {
+    const std::string text = entitiesText({e});
+    return text.substr(1); // without the blank line that separates entities
+}
+
+std::vector<std::pair<std::string, std::string>> entityLines(const Entity& e) {
+    std::vector<std::pair<std::string, std::string>> lines;
+    lines.emplace_back("name", e.name);
+    lines.emplace_back("kind", e.kind);
+    if (e.parent) lines.emplace_back("parent", std::to_string(e.parent));
+    if (!e.folder.empty()) lines.emplace_back("folder", e.folder);
+    lines.emplace_back("position", floatsText(&e.position.x, 3));
+    lines.emplace_back("rotation", floatsText(&e.rotation.x, 4));
+    lines.emplace_back("scale", floatsText(&e.scale.x, 3));
+    if (!e.model.empty()) lines.emplace_back("model", e.model);
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%08X", e.color);
+    lines.emplace_back("color", buf);
+    lines.emplace_back("flags", std::to_string(e.flags));
+    for (const auto& [key, value] : e.fields) lines.emplace_back("field " + key, value);
+    return lines;
+}
+
+std::vector<std::pair<std::string, std::string>> environmentLines(const Environment& env) {
+    std::vector<std::pair<std::string, std::string>> lines;
+    lines.emplace_back("sun", floatsText(&env.sunDirection.x, 3));
+    lines.emplace_back("sunColor", floatsText(&env.sunColor.x, 3));
+    lines.emplace_back("sky", floatsText(&env.skyColor.x, 3));
+    lines.emplace_back("groundColor", floatsText(&env.groundColor.x, 3));
+    const f32 fog[4] = {env.fogColor.x, env.fogColor.y, env.fogColor.z, env.fogDensity};
+    lines.emplace_back("fog", floatsText(fog, 4));
+    if (!env.hdri.empty()) {
+        lines.emplace_back("hdri", env.hdri);
+        lines.emplace_back("hdriIntensity", floatText(env.hdriIntensity));
+        lines.emplace_back("hdriRotation", floatText(env.hdriRotation));
+    }
+    for (const auto& [key, value] : postDefaults()) lines.emplace_back("post " + key, env.postValue(key));
+    return lines;
+}
+
 Transform combineTransforms(const Transform& parent, const Transform& local) {
     const Vec3 scaled{local.position.x * parent.scale.x, local.position.y * parent.scale.y, local.position.z * parent.scale.z};
     return {parent.position + rotate(parent.rotation, scaled), normalizeQuat(mul(parent.rotation, local.rotation)),

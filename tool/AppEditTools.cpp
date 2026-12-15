@@ -25,7 +25,7 @@ void App::drawGizmo() {
     if (ImGuizmo::Manipulate(&view.m[0][0], &proj.m[0][0], op, mode, matrix, nullptr, snapping ? snap : nullptr)) {
         Transform world;
         decompose(matrix, world);
-        setWorldTransform(m_scene, *e, world);
+        setWorld(e->id, world);
         m_eulerFor = 0;
         // The other selected objects follow the primary one
         const Quat dq = normalizeQuat(mul(world.rotation, conjugate(before.rotation)));
@@ -46,7 +46,7 @@ void App::drawGizmo() {
                 w.position = before.position + rotate(before.rotation, local);
                 w.scale = {w.scale.x * ratio.x, w.scale.y * ratio.y, w.scale.z * ratio.z};
             }
-            setWorldTransform(m_scene, *other, w);
+            setWorld(id, w);
         }
     }
     m_gizmoUsing = ImGuizmo::IsUsing() || ImGuizmo::IsOver();
@@ -358,7 +358,7 @@ bool App::tilePaintInput(bool free) {
         const int wanted = erase ? -1 : std::clamp(m_tile, 0, g.columns * g.rows - 1);
         if (cell != wanted) {
             cell = wanted;
-            e.setField("cells", formatTileCells(tiles, g.width, g.height));
+            m_edit.setField(e.id, "cells", formatTileCells(tiles, g.width, g.height));
         }
     }
     // Outline of the hovered cell
@@ -582,7 +582,7 @@ void App::drawFieldHandles() {
             next = std::hypot(p.x - c.x, p.z - c.z);
         }
         if (io.KeyCtrl != m_alwaysSnap && m_snapMove > 0.0f) next = std::round(next / m_snapMove) * m_snapMove;
-        e->setField(f.path, floatText(std::round(std::max(next, 0.0f) * 1000.0f) / 1000.0f));
+        m_edit.setField(e->id, f.path, floatText(std::round(std::max(next, 0.0f) * 1000.0f) / 1000.0f));
     }
     dl->PopClipRect();
 }
@@ -678,7 +678,7 @@ void App::drawPathHandles() {
     if (changed) {
         std::vector<Vec3> rounded = points;
         for (Vec3& p : rounded) p = {std::round(p.x * 1000.0f) / 1000.0f, std::round(p.y * 1000.0f) / 1000.0f, std::round(p.z * 1000.0f) / 1000.0f};
-        e->setField("points", formatPathPoints(rounded));
+        m_edit.setField(e->id, "points", formatPathPoints(rounded));
     }
     dl->PopClipRect();
 }

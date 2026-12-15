@@ -49,9 +49,9 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("File")},
         {.name = trn("Save screenshot (3D only)"), .run = [this] { saveScreenshotToPrefs(); }, .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
-        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_history.canStep(true); }, .run = [this] { undo(false); },
+        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_edit.canStep(true); }, .run = [this] { undo(false); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
-        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return m_history.canStep(false); }, .run = [this] { undo(true); },
+        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return m_edit.canStep(false); }, .run = [this] { undo(true); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelected(); }, .section = trn("Edit")},
         {.name = trn("Delete path point"), .chord = kDelete, .enabled = [this] { return m_pathHot >= 0; }, .run = [this] { m_pathDelete = true; },
@@ -208,8 +208,7 @@ void App::drawMenu() {
                     Scene scene;
                     std::string error;
                     if (loadScene(backup, scene, error, nullptr)) {
-                        snapshot();
-                        m_scene = std::move(scene);
+                        m_edit.replace(scene);
                         log("Recovered " + backup + " (not saved yet)");
                     } else {
                         log("Cannot read " + backup + ": " + error);

@@ -174,7 +174,7 @@ void App::finishProbeFace() {
         return;
     }
     out.close();
-    if (e->field("bake") != rel) e->setField("bake", rel);
+    if (e->field("bake") != rel) m_edit.setField(e->id, "bake", rel);
     log("Baked reflection probe " + rel + " (" + std::to_string(probe.size) + ", " + std::to_string(probe.mips) + " mips)");
 }
 
@@ -612,7 +612,8 @@ void App::frame(f64 dt) {
             ImGui::TextDisabled(tr("%u left"), static_cast<u32>(m_probeQueue.size()));
         };
     m_notices.drawToast({m_uiX + m_uiW - 10.0f, m_uiY + m_uiH - 10.0f}, iconFont, baking);
-    if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) snapshot();
+    m_edit.verify();
+    if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) endEditStep();
 }
 
 } // namespace mkrender::tool

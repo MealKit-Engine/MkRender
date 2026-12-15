@@ -1,0 +1,390 @@
+// The edit API (tool/SceneEdit.h) without a window: every kind of change goes through it, the check (recorded ops replayed on the scene text of
+// the last check == the scene) must see no mismatch, and undoing all steps must give back the first scene byte for byte, redoing all the last.
+//   mkrender_sceneedit_test   PASS or FAILED at the end
+#include "SceneEdit.h"
+
+#include <chrono>
+#include <cstdio>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace mkrender;
+using namespace mkrender::tool;
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                                                                    \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            std::printf("  FAIL %s (%s:%d)\n", #cond, __FILE__, __LINE__);                                             \
+            ++g_failures;                                                                                              \
+        }                                                                                                              \
+    } while (0)
+
+const char* const kStart =
+    "# MealKit scene\n@format scene 5\n\n"
+    "sun 0.4 0.8 0.3\nsunColor 1 0.95 0.85\nsky 0.18 0.36 0.85\ngroundColor 0.2 0.17 0.14\nfog 0.55 0.7 0.95 0.003\n"
+    "post toneMapping true\npost punchy true\npost exposure 0\npost lut \npost bloomIntensity 0.25\npost bloomThreshold 1\npost bloomTint 1 1 1\n"
+    "post vignette 0\npost vignetteSmoothness 0.5\npost grain 0\npost chromaticAberration 0\npost heightFogDensity 0\npost heightFogBase 0\n"
+    "post heightFogFalloff 0.5\npost heightFogMaxOpacity 0.92\n"
+    "\nentity\nid 1\nname Floor\nkind solid\nposition 0 0 0\nrotation 0 0 0 1\nscale 10 1 10\ncolor FFC8C8C8\nflags 0\nend\n"
+    "\nentity\nid 2\nname Crate\nkind solid\nparent 1\nfolder Props\nposition 1 2 3\nrotation 0 0 0 1\nscale 1 1 1\nmodel crate.glb\ncolor FFFFFFFF\nflags 0\nfield mass 2\nend\n"
+    "\nentity\nid 3\nname Lamp\nkind point_light\nparent 2\nposition 0 4 0\nrotation 0 0 0 1\nscale 1 1 1\ncolor FFFFFFFF\nflags 0\nfield range 8\nfield intensity 3\nend\n"
+    "\nentity\nid 7\nname Map\nkind tilemap\nposition 0 0 0\nrotation 0 0 0 1\nscale 1 1 1\ncolor FFFFFFFF\nflags 0\nfield width 4\nfield height 2\nfield cells . . 1 .  . 2 . .\nend\n";
+
+Scene startScene() {
+    Scene scene;
+    std::string error;
+    if (!readScene(kStart, scene, error, nullptr)) std::printf("start scene: %s\n", error.c_str());
+    return scene;
+}
+
+struct Bench {
+    Scene scene = startScene();
+    SceneEdit edit{scene, 100000}; // every step is kept (the app keeps 200)
+    std::vector<std::string> states{writeScene(scene)}; // the scene text after each committed step, the first one at index 0
+    std::vector<std::string> reports;
+
+    Bench() {
+        edit.report = [this](const std::string& text) {
+            reports.push_back(text);
+            std::printf("%s", text.c_str());
+        };
+        edit.setCheck(true);
+    }
+    // The end of a frame: check, then close the step
+    void frameEnd() {
+        edit.verify();
+        if (edit.hasPending()) {
+            edit.commit();
+            states.push_back(writeScene(scene));
+        }
+    }
+    void undoAll() {
+        for (size_t k = states.size() - 1; k > 0; --k) {
+            CHECK(edit.step(true, nullptr));
+            if (writeScene(scene) != states[k - 1]) {
+                CHECK(false && "undo step does not restore the state before it");
+                std::printf("  undo of step %zu\n", k);
+                return;
+            }
+        }
+        CHECK(!edit.step(true, nullptr));
+    }
+    void redoAll() {
+        for (size_t k = 1; k < states.size(); ++k) {
+            CHECK(edit.step(false, nullptr));
+            if (writeScene(scene) != states[k]) {
+                CHECK(false && "redo step does not give the state after it");
+                std::printf("  redo of step %zu\n", k);
+                return;
+            }
+        }
+        CHECK(!edit.step(false, nullptr));
+    }
+    bool clean() const { return edit.mismatches() == 0 && reports.empty(); }
+};
+
+// Every line kind of an object and of the environment, once, through the widget path (a copy, then update)
+void testEveryKindOfChange() {
+    Bench b;
+    const std::string first = b.states.front();
+    const auto change = [&](u32 id, auto&& mutate) {
+        const Entity base = *b.scene.find(id);
+        Entity e = base;
+        mutate(e);
+        b.edit.update(base, e);
+        b.frameEnd();
+    };
+    change(2, [](Entity& e) { e.name = "Crate 2"; });
+    change(2, [](Entity& e) { e.kind = "decoration"; });
+    change(2, [](Entity& e) { e.position = {4, 5, 6}; });
+    change(2, [](Entity& e) { e.rotation = normalizeQuat({0.1f, 0.2f, 0.3f, 0.9f}); });
+    change(2, [](Entity& e) { e.scale = {2, 2, 0.5f}; });
+    change(2, [](Entity& e) { e.model.clear(); });
+    change(2, [](Entity& e) { e.model = "other/model.glb"; });
+    change(2, [](Entity& e) { e.color = 0x80112233; });
+    change(2, [](Entity& e) { e.flags = 5; });
+    change(2, [](Entity& e) { e.folder.clear(); });
+    change(2, [](Entity& e) { e.folder = "Props/Boxes"; });
+    change(2, [](Entity& e) { e.setField("mass", "3.5"); });
+    change(2, [](Entity& e) { e.setField("tag", ""); });  // a new field with an empty value
+    change(2, [](Entity& e) { e.setField("a.b[2]", "x y z"); });
+    change(2, [](Entity& e) { e.fields.erase(e.fields.begin()); }); // mass removed
+    change(2, [](Entity& e) { e.name = "A"; e.position.x = 9; e.color = 1; e.setField("zz", "1"); }); // several lines in one step
+    change(7, [](Entity& e) { e.setField("cells", ". . . .  . . . ."); });
+    // The hierarchy
+    b.edit.setParent(3, 0);
+    b.frameEnd();
+    b.edit.setParent(3, 1);
+    b.edit.setFolder(3, {});
+    b.edit.setTransform(3, {{1, 1, 1}, {}, {1, 1, 1}});
+    b.frameEnd();
+    b.edit.move(7, 1); // the tilemap to the front
+    b.frameEnd();
+    b.edit.move(1, 0); // the floor to the end
+    b.frameEnd();
+    // Environment
+    const auto env = [&](auto&& mutate) {
+        const Environment base = b.scene.environment;
+        Environment e = base;
+        mutate(e);
+        b.edit.update(base, e);
+        b.frameEnd();
+    };
+    env([](Environment& e) { e.sunDirection = {0.1f, 0.9f, 0.2f}; });
+    env([](Environment& e) { e.sunColor = {2, 2, 2}; e.skyColor = {0.5f, 0.5f, 1}; e.groundColor = {0.1f, 0.1f, 0.1f}; });
+    env([](Environment& e) { e.fogColor = {0.7f, 0.7f, 0.7f}; e.fogDensity = 0.01f; });
+    env([](Environment& e) { e.hdri = "textures/sky.hdr"; e.hdriIntensity = 2; e.hdriRotation = 45; });
+    env([](Environment& e) { e.hdriRotation = 90; });
+    env([](Environment& e) { e.hdri.clear(); });
+    env([](Environment& e) { e.setPost("exposure", "1.5"); e.setPost("lut", "lut/warm.cube"); e.setPost("toneMapping", "false"); });
+    // Creating and deleting
+    Entity added;
+    added.name = "Added";
+    added.kind = "solid";
+    added.position = {1, 2, 3};
+    added.fields = {{"k", "v"}};
+    const u32 newId = b.edit.create(added);
+    CHECK(newId == 8); // after the highest id of the file
+    b.frameEnd();
+    Entity child = added;
+    child.name = "Child";
+    const u32 childId = b.edit.create(child, 2); // in front of the crate
+    b.edit.setParent(childId, newId);
+    b.frameEnd();
+    b.edit.removeSubtree(1); // the floor with the crate, the lamp (now under the floor) and the child's parent chain stays
+    b.frameEnd();
+    b.edit.remove(newId); // its child goes to the top level
+    b.frameEnd();
+    CHECK(b.clean());
+    CHECK(b.edit.opsRecorded() > 40);
+    b.undoAll();
+    CHECK(writeScene(b.scene) == first);
+    b.redoAll();
+    CHECK(writeScene(b.scene) == b.states.back());
+    b.undoAll();
+    CHECK(writeScene(b.scene) == first);
+}
+
+// A drag: the same line changes every frame, one step, and undo goes back to where it started
+void testDragIsOneStep() {
+    Bench b;
+    for (int i = 1; i <= 30; ++i) {
+        const Entity base = *b.scene.find(2);
+        Entity e = base;
+        e.position.x = static_cast<f32>(i) * 0.25f;
+        b.edit.update(base, e);
+        b.edit.verify(); // every frame, while the mouse is still down
+    }
+    CHECK(b.states.size() == 1 && b.edit.hasPending());
+    b.frameEnd();
+    CHECK(b.states.size() == 2);
+    CHECK(b.scene.find(2)->position.x == 7.5f);
+    CHECK(b.edit.step(true, nullptr) && b.scene.find(2)->position.x == 1.0f && !b.edit.canStep(true));
+    CHECK(b.edit.step(false, nullptr) && b.scene.find(2)->position.x == 7.5f);
+    CHECK(b.clean());
+    // Putting a value back where it was records nothing
+    const Entity base = *b.scene.find(2);
+    b.edit.update(base, base);
+    CHECK(!b.edit.hasPending());
+}
+
+// Something else changed the same object in the same frame: update() keeps its change and only writes what the widget changed
+void testUpdateKeepsOtherChanges() {
+    Bench b;
+    const Entity base = *b.scene.find(2);
+    Entity e = base;
+    e.name = "Renamed";
+    b.edit.setTransform(2, {{9, 9, 9}, {}, {1, 1, 1}}); // the gizmo, earlier in the frame
+    b.edit.update(base, e);                              // the inspector's copy still has the old position
+    b.frameEnd();
+    CHECK(b.scene.find(2)->name == "Renamed" && b.scene.find(2)->position.x == 9.0f);
+    CHECK(b.clean());
+}
+
+// A change past the API is found, with the object and the line
+void testMismatchIsReported() {
+    Bench b;
+    b.edit.setField(2, "mass", "9");
+    b.frameEnd();
+    CHECK(b.clean());
+    b.scene.find(3)->position = {7, 7, 7}; // a widget editing the scene directly
+    b.edit.verify();
+    CHECK(b.edit.mismatches() == 1 && b.reports.size() == 1);
+    CHECK(!b.reports.empty() && b.reports[0].find("entity 3 position") != std::string::npos);
+    b.edit.verify(); // it trusts the scene again: one report per change
+    CHECK(b.edit.mismatches() == 1);
+    b.reports.clear();
+    b.scene.entities.pop_back(); // a deleted object
+    b.edit.verify();
+    CHECK(b.edit.mismatches() == 2 && !b.reports.empty() && b.reports[0].find("entity 7: only in the first") != std::string::npos);
+}
+
+// The whole scene replaced as ops (recovering an autosave) can be undone
+void testReplace() {
+    Bench b;
+    Scene other;
+    std::string error;
+    CHECK(readScene("@format scene 5\n\nsun 1 0 0\nsunColor 1 1 1\nsky 0 0 1\ngroundColor 0 0 0\nfog 1 1 1 0\n"
+                    "\nentity\nid 4\nname Z\nkind solid\nposition 1 1 1\nrotation 0 0 0 1\nscale 1 1 1\ncolor FFFFFFFF\nflags 0\nend\n"
+                    "\nentity\nid 5\nname Y\nkind solid\nparent 4\nposition 2 2 2\nrotation 0 0 0 1\nscale 1 1 1\ncolor FFFFFFFF\nflags 0\nend\n",
+                    other, error, nullptr));
+    b.edit.replace(other);
+    b.frameEnd();
+    CHECK(b.scene.entities.size() == 2 && b.scene.find(5)->parent == 4 && b.scene.environment.sunDirection.x == 1.0f);
+    CHECK(b.clean());
+    b.undoAll();
+    CHECK(writeScene(b.scene) == b.states.front());
+    b.redoAll();
+    CHECK(b.scene.entities.size() == 2);
+}
+
+// Random changes of every kind, 2000 of them in steps of 1 to 4: no mismatch, and every undo and redo step gives the recorded text
+void testRandom(unsigned seed) {
+    Bench b;
+    std::mt19937 rng(seed);
+    const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
+    const auto number = [&]() { return static_cast<f32>(static_cast<int>(rng() % 200) - 100) / 8.0f; };
+    const auto someId = [&]() -> u32 { return b.scene.entities.empty() ? 0 : b.scene.entities[pick(b.scene.entities.size())].id; };
+    const char* const keys[] = {"mass", "range", "tag", "a.b", "cells", "image"};
+    for (int i = 0; i < 2000; ++i) {
+        const u32 id = someId();
+        switch (pick(14)) {
+        case 0: // widget path: several lines of one object
+            if (id) {
+                const Entity base = *b.scene.find(id);
+                Entity e = base;
+                e.position = {number(), number(), number()};
+                if (pick(2)) e.name = "n" + std::to_string(rng() % 50);
+                if (pick(3) == 0) e.color = static_cast<u32>(rng());
+                if (pick(3) == 0) e.flags = static_cast<u32>(rng() % 8);
+                if (pick(3) == 0) e.model = pick(2) ? "m/" + std::to_string(rng() % 5) + ".glb" : std::string();
+                b.edit.update(base, e);
+            }
+            break;
+        case 1: if (id) b.edit.setField(id, keys[pick(6)], pick(4) ? std::to_string(number()) : std::string()); break;
+        case 2: if (id) b.edit.removeField(id, keys[pick(6)]); break;
+        case 3: if (id) b.edit.setTransform(id, {{number(), number(), number()}, normalizeQuat({number(), 1, number(), 2}), {1 + number() * 0.1f, 1, 1}}); break;
+        case 4: { // a parent that is not itself or below it, or none
+            const u32 parent = pick(3) ? someId() : 0;
+            if (id && (!parent || !isDescendant(b.scene, parent, id))) b.edit.setParent(id, parent);
+            break;
+        }
+        case 5: if (id) b.edit.setFolder(id, pick(2) ? "F" + std::to_string(rng() % 3) : std::string()); break;
+        case 6: { // create, sometimes under another object and in front of another
+            Entity e;
+            e.name = "new" + std::to_string(i);
+            e.kind = pick(2) ? "solid" : "decoration";
+            e.position = {number(), 0, number()};
+            if (pick(2)) e.fields = {{"mass", "1"}, {"tag", ""}};
+            const u32 made = b.edit.create(e, pick(3) ? 0 : someId());
+            if (made && id && pick(2)) b.edit.setParent(made, id);
+            break;
+        }
+        case 7: if (id && b.scene.entities.size() > 3) b.edit.removeSubtree(id); break;
+        case 8: if (id && b.scene.entities.size() > 3) b.edit.remove(id); break;
+        case 9: if (id) b.edit.move(id, pick(3) ? someId() : 0); break;
+        case 10: {
+            const Environment base = b.scene.environment;
+            Environment e = base;
+            e.sunDirection = {number(), 1, number()};
+            if (pick(2)) e.fogDensity = static_cast<f32>(rng() % 10) / 100.0f;
+            if (pick(3) == 0) e.hdri = pick(2) ? "textures/s" + std::to_string(rng() % 3) + ".hdr" : std::string();
+            if (pick(2)) e.hdriRotation = number();
+            if (pick(2)) e.setPost("exposure", std::to_string(number()));
+            if (pick(4) == 0) e.setPost("lut", pick(2) ? "lut/a.cube" : "");
+            b.edit.update(base, e);
+            break;
+        }
+        case 11: // a drag: the same line many times
+            if (id)
+                for (int k = 0; k < 5; ++k) b.edit.setTransform(id, {{number(), 0, 0}, {}, {1, 1, 1}});
+            break;
+        case 12: { // duplicate of a group the way the app does it
+            if (!id) break;
+            std::vector<Entity> copies;
+            u32 next = b.scene.nextId;
+            std::vector<std::pair<u32, u32>> remap;
+            for (u32 old : subtree(b.scene, id)) remap.emplace_back(old, next++);
+            for (const auto& [old, fresh] : remap) {
+                Entity e = *b.scene.find(old);
+                e.id = fresh;
+                if (old != id)
+                    for (const auto& [from, to] : remap)
+                        if (from == e.parent) e.parent = to;
+                copies.push_back(std::move(e));
+            }
+            std::vector<u32> wanted;
+            for (Entity& e : copies) {
+                wanted.push_back(e.parent);
+                e.parent = 0;
+            }
+            std::vector<u32> made;
+            for (const Entity& e : copies) made.push_back(b.edit.create(e));
+            for (size_t k = 0; k < made.size(); ++k)
+                if (made[k] && wanted[k]) b.edit.setParent(made[k], wanted[k]);
+            break;
+        }
+        default: break; // nothing this frame
+        }
+        b.edit.verify();
+        if (pick(3) == 0) b.frameEnd();
+    }
+    b.frameEnd();
+    CHECK(b.clean());
+    CHECK(b.states.size() > 100);
+    const std::string last = writeScene(b.scene);
+    b.undoAll();
+    CHECK(writeScene(b.scene) == b.states.front());
+    b.redoAll();
+    CHECK(writeScene(b.scene) == last);
+    // The file the scene writes reads back the same
+    Scene again;
+    std::string error;
+    CHECK(readScene(last, again, error, nullptr) && writeScene(again) == last);
+}
+
+// What the check costs a frame on a big scene (design note risk R1): printed, not asserted
+void testCost() {
+    Scene big;
+    for (int i = 0; i < 5000; ++i) {
+        Entity& e = big.add("solid", "Object " + std::to_string(i));
+        e.position = {static_cast<f32>(i % 100), 0, static_cast<f32>(i / 100)};
+        e.fields = {{"mass", "1"}, {"tag", "t"}};
+    }
+    SceneEdit edit(big);
+    edit.setCheck(true);
+    const auto start = std::chrono::steady_clock::now();
+    const int frames = 20;
+    for (int i = 0; i < frames; ++i) {
+        edit.setField(1 + static_cast<u32>(i), "mass", std::to_string(i + 2));
+        edit.verify();
+        edit.commit();
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / frames;
+    std::printf("  check on 5000 objects: %.2f ms per frame with one change (mismatches %zu)\n", ms, edit.mismatches());
+    CHECK(edit.mismatches() == 0);
+}
+
+} // namespace
+
+int main() {
+    std::printf("every kind of change\n");
+    testEveryKindOfChange();
+    std::printf("drag\n");
+    testDragIsOneStep();
+    testUpdateKeepsOtherChanges();
+    testMismatchIsReported();
+    testReplace();
+    testCost();
+    for (unsigned seed : {1u, 2u, 3u, 4u, 5u}) {
+        std::printf("random %u\n", seed);
+        testRandom(seed);
+    }
+    std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
+    return g_failures ? 1 : 0;
+}

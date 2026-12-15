@@ -87,8 +87,14 @@ void setWorldTransform(const Scene& scene, Entity& e, const Transform& world);
 bool isDescendant(const Scene& scene, u32 id, u32 ancestor);
 std::vector<u32> subtree(const Scene& scene, u32 id);
 
-// Text of the file (also the undo snapshot and the "edited" check)
+// Text of the file (also the "edited" check)
 std::string writeScene(const Scene& scene);
+// One entity as the writer writes it ("entity" ... "end", no blank line before): what a co-edit create op carries
+std::string entityBlock(const Entity& e);
+// The lines the writer writes for an entity (without "id") and for the environment, as (key, value text): keys "name", "position", "field <path>", "post <name>"
+// Lines that are left out when empty (parent, folder, model, hdri...) are not in the list
+std::vector<std::pair<std::string, std::string>> entityLines(const Entity& e);
+std::vector<std::pair<std::string, std::string>> environmentLines(const Environment& env);
 bool readScene(const std::string& text, Scene& out, std::string& error, std::vector<std::string>* warnings);
 bool loadScene(const std::string& path, Scene& out, std::string& error, std::vector<std::string>* warnings);
 bool saveScene(const std::string& path, const Scene& scene, std::string& error);

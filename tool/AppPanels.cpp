@@ -42,7 +42,7 @@ void App::drawHierarchy() {
                         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragEntity)) {
                             const u32 id = *static_cast<const u32*>(p->Data);
                             reparent(id, 0);
-                            if (Entity* moved = m_scene.find(id)) moved->folder = folder;
+                            if (m_scene.find(id)) m_edit.setFolder(id, folder);
                         }
                         ImGui::EndDragDropTarget();
                     }
@@ -83,7 +83,7 @@ void App::drawHierarchy() {
                 if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragEntity)) {
                     const u32 id = *static_cast<const u32*>(p->Data);
                     reparent(id, 0);
-                    if (Entity* moved = m_scene.find(id)) moved->folder.clear();
+                    if (m_scene.find(id)) m_edit.setFolder(id, {});
                 }
                 ImGui::EndDragDropTarget();
             }
@@ -209,7 +209,8 @@ void App::drawInspector() {
             ImGui::TextDisabled(tr("Select an object in the hierarchy or the viewport."));
             ImGui::TextDisabled(tr("%zu objects in the scene"), m_scene.entities.size());
         } else {
-            Entity& e = *found;
+            Entity e = *found; // the widgets edit this copy; update() turns what changed into edit ops
+            const Entity base = e;
             if (m_selection.size() > 1) ImGui::TextColored({1.0f, 0.8f, 0.4f, 1.0f}, tr("%zu objects selected (editing the last one; the gizmo moves all)"), m_selection.size());
             ImGui::TextDisabled(tr("id %u"), e.id);
             row(tr("Name"));
@@ -319,6 +320,7 @@ void App::drawInspector() {
 
             form::section(tr("Fields"));
             drawFields(e);
+            m_edit.update(base, e);
         }
     }
     ImGui::End();
@@ -513,7 +515,8 @@ void App::drawComposition() {
 
 void App::drawEnvironment() {
     if (ImGui::Begin(panelTitle(kIconBrightness, "Environment").c_str())) {
-        Environment& env = m_scene.environment;
+        Environment env = m_scene.environment; // the widgets edit this copy; update() turns what changed into edit ops
+        const Environment base = env;
         form::section(tr("Sun"));
         const Vec3 d = normalize(env.sunDirection);
         f32 azimuth = std::atan2(d.x, d.z) / kDeg, elevation = std::asin(std::clamp(d.y, -1.0f, 1.0f)) / kDeg;
@@ -621,6 +624,7 @@ void App::drawEnvironment() {
             environmentMenuItems();
             ImGui::EndPopup();
         }
+        m_edit.update(base, env);
     }
     ImGui::End();
 }

@@ -170,7 +170,10 @@ void App::placeAsset(const std::string& path, Vec3 at) {
             log("Cannot place " + path + ": " + error);
             return;
         }
-        const std::vector<u32> roots = placePrefab(m_scene, prefab, {at, {}, {1, 1, 1}});
+        Scene placed; // the copies with their new ids, then created one by one
+        placed.nextId = m_scene.nextId;
+        const std::vector<u32> roots = placePrefab(placed, prefab, {at, {}, {1, 1, 1}});
+        createGroup(placed.entities);
         m_selection = roots;
         m_selected = roots.empty() ? 0 : roots.back();
         log("Placed prefab " + path + " (" + std::to_string(prefab.entities.size()) + " objects)");
@@ -178,21 +181,23 @@ void App::placeAsset(const std::string& path, Vec3 at) {
     }
     const std::string name = utf8Of(pathOf(path).stem());
     if (ext == ".png") {
-        Entity& e = addEntity(kKindSprite);
+        Entity e = makeEntity(kKindSprite);
         e.name = name;
         e.setField("image", path);
         e.color = 0xFFFFFFFF;
         e.position = at;
+        addEntity(std::move(e));
         return;
     }
     if (ext == ".glb" || ext == ".gltf") {
-        Entity& e = addEntity(kKindDecoration);
+        Entity e = makeEntity(kKindDecoration);
         e.name = name;
         e.model = path;
         e.color = 0xFFFFFFFF;
         e.position = at;
         const ModelEntry& m = m_assets.model(path);
         if (m.ok) e.position.y -= m.boundsMin.y; // stand on the point
+        addEntity(std::move(e));
     }
 }
 

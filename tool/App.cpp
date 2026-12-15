@@ -12,6 +12,10 @@ bool App::init(void* sdlWindow, Renderer& renderer) {
     loadPrefs();
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
+    m_edit.report = [this](const std::string& text) { log(text); };
+#ifndef NDEBUG
+    m_edit.setCheck(true);
+#endif
     newScene();
     return true;
 }
@@ -96,13 +100,13 @@ bool App::openFile(const std::string& path) {
     if (ext == ".scene") return loadScenePath(path);
     if (ext == ".gltf" || ext == ".glb") {
         newScene();
-        Entity& e = addEntity(kKindDecoration);
+        Entity e = makeEntity(kKindDecoration);
         e.name = utf8Of(pathOf(path).stem());
         e.model = m_assets.relative(utf8Of(std::filesystem::absolute(pathOf(path), ec)));
         e.color = 0xFFFFFFFF;
         e.position = {};
-        m_lastSnapshot = writeScene(m_scene);
-        m_history.clear();
+        addEntity(std::move(e));
+        m_edit.reset(); // the model is the scene as opened: nothing to undo
         frameSelected();
         return true;
     }
@@ -124,8 +128,7 @@ bool App::loadScenePath(const std::string& path) {
     m_brushEdits.clear();
     m_brushStroke = false;
     m_savedText = writeScene(m_scene);
-    m_lastSnapshot = m_savedText;
-    m_history.clear();
+    m_edit.reset();
     m_fileTime = fileTime(path);
     m_externalChange = false;
     m_warnings = warnings;
@@ -157,8 +160,7 @@ void App::newScene() {
     m_brushEdits.clear();
     m_brushStroke = false;
     m_savedText = writeScene(m_scene);
-    m_lastSnapshot = m_savedText;
-    m_history.clear();
+    m_edit.reset();
     m_warnings.clear();
     m_selected = 0;
     m_hidden.clear();
@@ -288,50 +290,62 @@ void App::requestQuit() { guarded(Pending::Quit); }
 
 // ---------------------------------------------------------------- Editing
 
-void App::snapshot() {
-    const std::string text = writeScene(m_scene);
-    if (text == m_lastSnapshot) return;
-    m_history.push(m_lastSnapshot);
-    m_lastSnapshot = text;
-}
+void App::endEditStep() { m_edit.commit(); }
 
 void App::undo(bool redo) {
-    const std::string* next = m_history.peek(!redo);
-    if (!next) return;
-    if (!next->empty() && (*next)[0] == '\x01') { // a brush stroke: swap the painted file's data
-        const size_t index = std::strtoul(next->c_str() + 1, nullptr, 10);
-        m_history.flip(!redo);
-        if (index < m_brushEdits.size()) swapBrushEdit(m_brushEdits[index]);
+    int brush = -1;
+    if (!m_edit.step(!redo, &brush)) return;
+    if (brush >= 0) { // a brush stroke: swap the painted file's data
+        if (static_cast<size_t>(brush) < m_brushEdits.size()) swapBrushEdit(m_brushEdits[static_cast<size_t>(brush)]);
         return;
     }
-    m_history.step(!redo, m_lastSnapshot);
-    std::string error;
-    Scene scene;
-    if (readScene(m_lastSnapshot, scene, error, nullptr)) m_scene = std::move(scene);
-    if (!m_scene.find(m_selected)) m_selected = 0;
+    syncSelection();
     m_eulerFor = 0;
 }
 
-Entity& App::addEntity(const std::string& kind, const Vec3* at) {
+Entity App::makeEntity(const std::string& kind, const Vec3* at) {
     const KindInfo* info = findKind(kind);
-    Entity& e = m_scene.add(kind, info ? info->label : kind);
+    Entity e;
+    e.kind = kind;
+    e.name = info ? info->label : kind;
     e.position = at ? *at : m_pivot;
     e.fields = defaultFields(kind);
     if (kind == kKindSpawn) e.color = rgba(255, 220, 90);
     if (kind == kKindProbe || kind == kKindReverb) e.scale = {10, 5, 10};
     if (kind == kKindTerrain) e.scale = {64, 8, 64};
-    m_selected = e.id;
     return e;
+}
+
+u32 App::addEntity(Entity e) {
+    const u32 id = m_edit.create(std::move(e));
+    if (id) m_selected = id;
+    return id;
+}
+
+u32 App::addEntity(const std::string& kind, const Vec3* at) { return addEntity(makeEntity(kind, at)); }
+
+// New objects with their ids set (0: the next free one) in the order of the file; `parent` may name another one of them
+void App::createGroup(std::vector<Entity> copies) {
+    std::vector<u32> parents; // wanted parent of each copy (an id of the scene or of another copy's old id)
+    for (Entity& e : copies) {
+        parents.push_back(e.parent);
+        e.parent = 0;
+    }
+    std::vector<u32> ids;
+    for (Entity& e : copies) ids.push_back(m_edit.create(e)); // the order of the file; the parents once all are there
+    for (size_t i = 0; i < copies.size(); ++i)
+        if (ids[i] && parents[i]) m_edit.setParent(ids[i], parents[i]);
 }
 
 void App::duplicateSelected() {
     const std::vector<u32> roots = selectedRoots();
     if (roots.empty()) return;
     std::vector<u32> newRoots;
+    u32 next = m_scene.nextId; // the ids create() hands out, one after the other
     for (u32 root : roots) {
         const std::vector<u32> ids = subtree(m_scene, root);
         std::map<u32, u32> remap;
-        for (u32 id : ids) remap[id] = m_scene.nextId++;
+        for (u32 id : ids) remap[id] = next++;
         std::vector<Entity> copies;
         for (u32 id : ids) {
             Entity e = *m_scene.find(id);
@@ -339,7 +353,7 @@ void App::duplicateSelected() {
             if (id != root) e.parent = remap[e.parent];
             copies.push_back(std::move(e));
         }
-        for (Entity& e : copies) m_scene.entities.push_back(std::move(e));
+        createGroup(std::move(copies));
         newRoots.push_back(remap[root]);
     }
     m_selection = newRoots;
@@ -347,11 +361,9 @@ void App::duplicateSelected() {
 }
 
 void App::deleteSelected() {
-    std::vector<u32> ids;
-    for (u32 root : selectedRoots())
-        for (u32 id : subtree(m_scene, root)) ids.push_back(id);
-    if (ids.empty()) return;
-    std::erase_if(m_scene.entities, [&](const Entity& e) { return std::find(ids.begin(), ids.end(), e.id) != ids.end(); });
+    const std::vector<u32> roots = selectedRoots();
+    if (roots.empty()) return;
+    for (u32 root : roots) m_edit.removeSubtree(root);
     m_selected = 0;
     m_selection.clear();
 }
@@ -412,13 +424,17 @@ bool App::worldBox(const Entity& e, Vec3& lo, Vec3& hi) {
     return true;
 }
 
-namespace {
-void moveWorld(const Scene& scene, Entity& e, Vec3 delta) {
-    Transform w = worldTransform(scene, e);
-    w.position += delta;
-    setWorldTransform(scene, e, w);
+void App::setWorld(u32 id, const Transform& world) {
+    Entity local = *m_scene.find(id);
+    setWorldTransform(m_scene, local, world);
+    m_edit.setTransform(id, {local.position, local.rotation, local.scale});
 }
-} // namespace
+
+void App::moveWorld(u32 id, Vec3 delta) {
+    Transform w = worldTransform(m_scene, *m_scene.find(id));
+    w.position += delta;
+    setWorld(id, w);
+}
 
 void App::alignSelection(int axis, int mode) {
     const std::vector<u32> roots = selectedRoots();
@@ -435,7 +451,7 @@ void App::alignSelection(int axis, int mode) {
         worldBox(*e, lo, hi);
         Vec3 delta{};
         (&delta.x)[axis] = target - value(lo, hi);
-        moveWorld(m_scene, *e, delta);
+        moveWorld(id, delta);
     }
 }
 
@@ -452,7 +468,7 @@ void App::distributeSelection(int axis) {
     for (size_t i = 1; i + 1 < order.size(); ++i) {
         Vec3 delta{};
         (&delta.x)[axis] = first + step * static_cast<f32>(i) - order[i].first;
-        moveWorld(m_scene, *m_scene.find(order[i].second), delta);
+        moveWorld(order[i].second, delta);
     }
 }
 
@@ -474,7 +490,7 @@ void App::dropToFloor() {
             if (!found || ohi.y > floor) floor = ohi.y, found = true;
         }
         if (!found && lo.y < 0.0f) continue; // already below the floor: leave it
-        moveWorld(m_scene, *e, {0.0f, floor - lo.y, 0.0f});
+        moveWorld(id, {0.0f, floor - lo.y, 0.0f});
     }
 }
 
@@ -630,9 +646,9 @@ void App::reparent(u32 id, u32 parent) {
     Entity* e = m_scene.find(id);
     if (!e || (parent && isDescendant(m_scene, parent, id))) return;
     const Transform world = worldTransform(m_scene, *e);
-    e->parent = parent;
-    if (parent) e->folder.clear();
-    setWorldTransform(m_scene, *e, world);
+    m_edit.setParent(id, parent);
+    if (parent) m_edit.setFolder(id, {});
+    setWorld(id, world);
 }
 
 void App::select(u32 id) {
@@ -1011,7 +1027,7 @@ bool App::brushInput(bool free) {
     if (m_brushStroke && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { // stroke done: one undo step
         m_brushStroke = false;
         m_brushEdits.push_back(std::move(m_strokeBefore));
-        m_history.push("\x01" + std::to_string(m_brushEdits.size() - 1));
+        m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1));
     }
     if (!m_brushStroke && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && m_brushHit && !io.KeyAlt) {
         m_brushStroke = true;
@@ -1095,7 +1111,7 @@ void App::drawBrushInspector(Entity& e) {
         }
         const std::string made = "terrain/" + sceneStem() + "_" + std::to_string(e.id) + (terrain ? ".png" : ".scatter"); // scene::terrainFileFor
         if (iconButton(kIconAdd, terrain ? tr("New flat heightmap") : tr("New instance file"))) {
-            snapshot();
+            endEditStep();
             e.setField(key, made);
             if (terrain) m_assets.createHeightmap(made, flatHeightmap(129, 16384)); // 128 cells, a quarter up so brushes can dig
             else m_assets.scatterEdit(made);
@@ -1124,7 +1140,7 @@ void App::drawBrushInspector(Entity& e) {
             m_strokeBefore.items = m_assets.scatter(path).items;
             m_assets.scatterEdit(path).items.clear();
             m_brushEdits.push_back(std::move(m_strokeBefore));
-            m_history.push("\x01" + std::to_string(m_brushEdits.size() - 1));
+            m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1));
         }
     }
     ImGui::BeginDisabled(!m_brushOn);
@@ -1139,7 +1155,7 @@ void App::drawBrushInspector(Entity& e) {
             if (splat.empty()) {
                 const std::string made = "terrain/" + sceneStem() + "_" + std::to_string(e.id) + "_splat.png";
                 if (iconButton(kIconAdd, tr("New layer weights (all layer 0)"))) {
-                    snapshot();
+                    endEditStep();
                     e.setField("splatmap", made);
                     m_assets.createSplatmap(made, flatSplatmap(256));
                 }

@@ -184,9 +184,9 @@ bool SceneEdit::applyOp(Scene& scene, const Op& op, std::string* why) {
     case OpType::Delete: {
         const int i = scene.indexOf(op.id);
         if (i < 0) return drop(why, "no such entity");
+        for (const Entity& e : scene.entities)
+            if (e.parent == op.id) return drop(why, "it still has children");
         scene.entities.erase(scene.entities.begin() + i);
-        for (Entity& e : scene.entities)
-            if (e.parent == op.id) e.parent = 0;
         return true;
     }
     case OpType::Move: {
@@ -249,11 +249,13 @@ bool SceneEdit::inverse(const Op& fwd, Op& inv) const {
 }
 
 bool SceneEdit::apply(const Op& fwd) {
+    if (m_session && fwd.type == OpType::Move) return false; // reordering is not part of a session yet
     Op inv;
     if (!inverse(fwd, inv)) return false;
     if (!applyOp(m_scene, fwd)) return false;
     if (m_check) m_checkOps.push_back(fwd);
     ++m_opsTotal;
+    sent(fwd, inv);
     if (fwd.type == OpType::Set) { // the same line again inside one step (a drag): one change, from the first old value to the last new one
         for (size_t i = m_pending.size(); i-- > 0 && m_pending[i].fwd.type == OpType::Set;)
             if (m_pending[i].fwd.id == fwd.id && m_pending[i].fwd.key == fwd.key) {
@@ -265,11 +267,95 @@ bool SceneEdit::apply(const Op& fwd) {
     return true;
 }
 
+void SceneEdit::applyRaw(const Op& op) {
+    if (applyOp(m_scene, op) && m_check) m_checkOps.push_back(op);
+}
+
+void SceneEdit::sent(const Op& fwd, const Op& inv) {
+    if (!m_session) return;
+    const uint32_t cseq = m_nextCseq++;
+    m_unconfirmed.push_back({cseq, {fwd, inv}});
+    if (onLocalOp) onLocalOp(cseq, fwd);
+}
+
 bool SceneEdit::applyUnrecorded(const Op& op) {
+    Op inv;
+    const bool changes = !m_session || inverse(op, inv);
+    if (!changes) return false;
     std::string why;
     const bool ok = applyOp(m_scene, op, &why);
-    if (ok && m_check) m_checkOps.push_back(op);
-    return ok;
+    if (!ok) return false;
+    if (m_check) m_checkOps.push_back(op);
+    sent(op, inv);
+    return true;
+}
+
+bool SceneEdit::stillAsLeft(const Op& op) const {
+    switch (op.type) {
+    case OpType::Set: {
+        std::string now;
+        return (!op.id || m_scene.find(op.id)) && lineOf(m_scene, op.id, op.key, now) && now == op.value;
+    }
+    case OpType::Unset: {
+        std::string now;
+        return (!op.id || m_scene.find(op.id)) && !lineOf(m_scene, op.id, op.key, now);
+    }
+    case OpType::Create: return m_scene.find(op.id) != nullptr;
+    case OpType::Delete: return m_scene.find(op.id) == nullptr;
+    case OpType::Move: return true;
+    }
+    return true;
+}
+
+void SceneEdit::setSession(bool on) {
+    m_session = on;
+    m_unconfirmed.clear();
+    m_nextCseq = 1;
+}
+
+std::vector<u32> SceneEdit::reserveIds(size_t count) {
+    std::vector<u32> ids;
+    for (size_t i = 0; i < count; ++i) ids.push_back(allocateId ? allocateId() : m_scene.nextId + static_cast<u32>(i));
+    return ids;
+}
+
+// The server's order is the truth: my unconfirmed ops come off, the other editor's op goes on, mine go on again (those that no longer
+// change anything or are dropped by the rules now are forgotten: the server drops them the same way)
+void SceneEdit::rebase(const Op* remote, uint32_t dropCseq) {
+    for (size_t i = m_unconfirmed.size(); i-- > 0;)
+        if (m_unconfirmed[i].applied) applyRaw(m_unconfirmed[i].change.inv);
+    if (dropCseq) std::erase_if(m_unconfirmed, [&](const Unconfirmed& u) { return u.cseq == dropCseq; });
+    if (remote) applyRaw(*remote);
+    for (Unconfirmed& u : m_unconfirmed) {
+        Op inv;
+        u.applied = inverse(u.change.fwd, inv) && applyOp(m_scene, u.change.fwd);
+        if (!u.applied) continue;
+        if (m_check) m_checkOps.push_back(u.change.fwd);
+        u.change.inv = std::move(inv);
+    }
+}
+
+void SceneEdit::remoteOp(const Op& op, bool mine, uint32_t cseq, bool ok) {
+    if (!m_session) return;
+    if (mine) {
+        const auto at = std::find_if(m_unconfirmed.begin(), m_unconfirmed.end(), [&](const Unconfirmed& u) { return u.cseq == cseq; });
+        if (at == m_unconfirmed.end()) return; // forgotten while rebasing
+        if (ok) {
+            m_unconfirmed.erase(at);
+            return;
+        }
+        rebase(nullptr, cseq); // the rules dropped it: take it back
+        if (onConflict) onConflict("A change of yours was not accepted");
+        return;
+    }
+    if (!ok) return;
+    if ((op.type == OpType::Set || op.type == OpType::Unset) && onConflict)
+        for (const Unconfirmed& u : m_unconfirmed)
+            if (u.change.fwd.type == OpType::Set && u.change.fwd.id == op.id && u.change.fwd.key == op.key && u.change.fwd.value != op.value) {
+                onConflict("Another editor changed " + (op.id ? "object " + std::to_string(op.id) + " " : std::string("the environment ")) + op.key + " after you: theirs stays");
+                break;
+            }
+    rebase(&op, 0);
 }
 
 void SceneEdit::update(const Entity& before, const Entity& after) {
@@ -316,8 +402,8 @@ void SceneEdit::setFolder(u32 id, const std::string& folder) {
 }
 
 u32 SceneEdit::create(Entity e, u32 before) {
-    if (!e.id) e.id = m_scene.nextId;
-    if (m_scene.find(e.id)) return 0;
+    if (!e.id) e.id = allocateId ? allocateId() : m_scene.nextId;
+    if (!e.id || m_scene.find(e.id)) return 0;
     return apply({OpType::Create, e.id, {}, entityBlock(e), before}) ? e.id : 0;
 }
 
@@ -345,14 +431,19 @@ void SceneEdit::removeSubtree(u32 id) {
     for (const auto& [depth, sub] : ids) remove(sub);
 }
 
+bool SceneEdit::applyStep(const Op& op) {
+    const bool ok = apply(op);
+    commit();
+    return ok;
+}
+
 void SceneEdit::move(u32 id, u32 before) { apply({OpType::Move, id, {}, {}, before}); }
 
 void SceneEdit::replace(const Scene& next) {
     const Environment before = m_scene.environment;
     update(before, next.environment);
-    std::vector<u32> ids;
-    for (const Entity& e : m_scene.entities) ids.push_back(e.id);
-    for (size_t i = ids.size(); i-- > 0;) remove(ids[i]);
+    for (const Entity& e : std::vector<Entity>(m_scene.entities)) // children first
+        if (!e.parent) removeSubtree(e.id);
     for (Entity e : next.entities) { // in file order; the parents once all are there
         e.parent = 0;
         create(std::move(e));
@@ -391,10 +482,18 @@ bool SceneEdit::step(bool back, int* brush) {
     }
     const Step step = *top;
     m_history.flip(back); // the same step goes to the other side: undo and redo replay what was recorded
+    // In a session a line that somebody else changed since is left alone: undo only takes back what is still mine
+    const auto replay = [&](const Op& op, const Op& left) {
+        if (m_session && !stillAsLeft(left)) {
+            if (onConflict) onConflict("Not undone: another editor changed it since");
+            return;
+        }
+        applyUnrecorded(op);
+    };
     if (back) {
-        for (size_t i = step.changes.size(); i-- > 0;) applyUnrecorded(step.changes[i].inv);
+        for (size_t i = step.changes.size(); i-- > 0;) replay(step.changes[i].inv, step.changes[i].fwd);
     } else {
-        for (const Change& c : step.changes) applyUnrecorded(c.fwd);
+        for (const Change& c : step.changes) replay(c.fwd, c.inv);
     }
     return true;
 }

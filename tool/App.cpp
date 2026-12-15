@@ -115,6 +115,7 @@ bool App::openFile(const std::string& path) {
 }
 
 bool App::loadScenePath(const std::string& path) {
+    if (coeditBlocks("Opening another scene")) return false;
     Scene scene;
     std::string error;
     std::vector<std::string> warnings;
@@ -154,6 +155,7 @@ bool App::loadScenePath(const std::string& path) {
 }
 
 void App::newScene() {
+    if (coeditBlocks("A new scene")) return;
     m_scene = Scene{};
     m_path.clear();
     m_assets.discardEdits(); // painted heightmaps/scatter of the scene left behind (the save prompt came first)
@@ -201,7 +203,7 @@ void App::saveAs() {
 }
 
 void App::reloadFromDisk() {
-    if (m_path.empty()) return;
+    if (m_path.empty() || coeditBlocks("Reload from disk")) return;
     const u32 keep = m_selected;
     const Vec3 pivot = m_pivot;
     const f32 distance = m_distance;

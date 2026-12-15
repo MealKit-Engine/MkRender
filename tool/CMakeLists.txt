@@ -13,7 +13,7 @@ set(MKKIT_IMGUI_TARGET mkrender_imgui)
 set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
-add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppAssets.cpp Assets.h Assets.cpp Model.h Model.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp ComposeFile.h ComposeFile.cpp Strings.h Strings.cpp ${imguizmo})
+add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppAssets.cpp Assets.h Assets.cpp Model.h Model.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp Strings.h Strings.cpp ${imguizmo})
 target_include_directories(MkRender PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo)
 target_link_libraries(MkRender PRIVATE mkrender mkbake mkterrain mkcontract_client mkrender_imgui mkkit SDL3::SDL3-static)
 if(NOT MSVC)

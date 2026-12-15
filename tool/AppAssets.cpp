@@ -164,6 +164,7 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         return;
     }
     if (ext == ".prefab") {
+        if (coeditBlocks("Placing a prefab")) return;
         Scene prefab;
         std::string error;
         if (!loadPrefab(m_assets.resolve(path), prefab, error)) {

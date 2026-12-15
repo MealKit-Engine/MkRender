@@ -107,6 +107,9 @@ bool parseOpId(std::string_view text, uint32_t& id) {
 
 } // namespace
 
+std::string escapeText(std::string_view s) { return escape(s); }
+bool unescapeText(std::string_view s, std::string& out) { return unescape(s, out); }
+
 std::string opText(const Op& op) {
     switch (op.type) {
     case OpType::Set:
@@ -458,12 +461,11 @@ bool Doc::apply(const Op& op, std::string* why) {
     case OpType::Delete: {
         const int i = indexOf(op.id);
         if (i < 0) return drop("no such entity");
+        for (const Entity& e : m_entities) {
+            uint32_t parent = 0;
+            if (parseId(value(e.id, "parent"), parent) && parent == op.id) return drop("it still has children");
+        }
         m_entities.erase(m_entities.begin() + i);
-        for (Entity& e : m_entities)
-            std::erase_if(e.lines, [&](const Line& l) {
-                uint32_t parent = 0;
-                return l.key == "parent" && parseId(l.value, parent) && parent == op.id;
-            });
         return true;
     }
     case OpType::Move: {

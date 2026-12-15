@@ -1,0 +1,209 @@
+// MkRender window: the co-edit session (host / join dialog, notices, per-frame network) and the --script runner used to test it.
+#include "App.h"
+#include "AppShared.h"
+#include "Strings.h"
+
+#include <chrono>
+#include <fstream>
+#include <sstream>
+
+namespace mkrender::tool {
+
+std::string App::coeditHash() const {
+    // Editors can join each other when they are the same version and know the same object kinds
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](const std::string& s) {
+        for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
+        h = (h ^ 0xFFu) * 1099511628211ull;
+    };
+    for (const KindInfo& k : kinds()) {
+        mix(k.name);
+        for (const KindField& f : k.fields) mix(f.path);
+    }
+    char hex[24];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h));
+    return std::string("MkRender ") + MKRENDER_VERSION + " kinds " + hex;
+}
+
+void App::coeditNotice(const std::string& text) {
+    m_coeditNotice = text;
+    m_coeditNoticeUntil = m_time + 6.0;
+    log(text);
+}
+
+bool App::coeditBlocks(const char* what) {
+    if (!m_coedit.active()) return false;
+    coeditNotice(std::string(what) + " is not available during a co-edit session");
+    return true;
+}
+
+bool App::coeditHost(unsigned port) {
+    if (m_coedit.active()) return false;
+    std::string error;
+    if (!m_coedit.host(writeScene(m_scene), coeditHash(), static_cast<uint16_t>(port), error)) {
+        coeditNotice("Cannot host: " + error);
+        return false;
+    }
+    m_edit.reset();
+    m_coedit.attach(m_edit);
+    log("Co-edit: hosting on 127.0.0.1:" + std::to_string(m_coedit.port()));
+    return true;
+}
+
+bool App::coeditJoin(const std::string& address) {
+    if (m_coedit.active()) return false;
+    std::string error, text;
+    if (!m_coedit.join(address, coeditHash(), error, text)) {
+        coeditNotice("Cannot join: " + error);
+        return false;
+    }
+    Scene scene;
+    std::vector<std::string> warnings;
+    if (!readScene(text, scene, error, &warnings)) {
+        m_coedit.stop();
+        coeditNotice("Cannot read the host's scene: " + error);
+        return false;
+    }
+    m_scene = std::move(scene);
+    m_path.clear(); // saved under a name of my own (every editor keeps its own file)
+    m_assets.discardEdits();
+    m_brushEdits.clear();
+    m_brushStroke = false;
+    m_savedText = writeScene(m_scene);
+    m_edit.reset();
+    m_warnings = warnings;
+    m_selected = 0;
+    m_selection.clear();
+    m_coedit.attach(m_edit);
+    log("Co-edit: joined " + address + " (" + std::to_string(m_scene.entities.size()) + " objects)");
+    return true;
+}
+
+void App::coeditLeave() {
+    if (!m_coedit.active()) return;
+    m_coedit.stop();
+    m_edit.reset(); // unconfirmed changes stay in the scene; the steps of the session do not carry over
+    log("Co-edit: left the session");
+}
+
+void App::coeditFrame() {
+    if (m_coedit.active()) {
+        m_coedit.poll();
+        if (!m_coedit.active()) m_edit.reset(); // the host went away: the scene stays as it is
+        for (std::string n = m_coedit.takeNotice(); !n.empty(); n = m_coedit.takeNotice()) coeditNotice(n);
+    }
+    // Script: one line a frame, after the window is up
+    if (m_script.empty() || m_scriptDone) return;
+    if (m_scriptWait > 0) {
+        --m_scriptWait;
+        return;
+    }
+    const std::string line = m_script.front();
+    std::istringstream words(line);
+    std::string word;
+    words >> word;
+    std::string rest;
+    std::getline(words, rest);
+    if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
+    const auto done = [&] { m_script.pop_front(); };
+    if (word == "wait") {
+        m_scriptWait = std::atoi(rest.c_str());
+        done();
+    } else if (word == "wait-peers") { // until that many are in the session
+        if (m_coedit.participants() >= static_cast<size_t>(std::atoi(rest.c_str()))) done();
+    } else if (word == "wait-synced") { // until the server has confirmed everything of mine
+        if (m_edit.unconfirmed() == 0) done();
+    } else if (word == "wait-object") { // until an object exists (it came from another editor)
+        if (m_scene.find(static_cast<u32>(std::atoi(rest.c_str())))) done();
+    } else if (word == "wait-line") { // until "<id> <key> <value>" (tab separated, the line as the scene writer writes it) is there
+        std::istringstream args(rest);
+        u32 id = 0;
+        args >> id;
+        std::string key, value;
+        args.ignore(1);
+        std::getline(args, key, '|');
+        std::getline(args, value);
+        const Entity* e = m_scene.find(id);
+        bool found = false;
+        if (e)
+            for (const auto& [k, v] : entityLines(*e))
+                if (k == key && v == value) found = true;
+        if (found) done();
+    } else if (word == "host") {
+        coeditHost(static_cast<unsigned>(std::atoi(rest.c_str())));
+        done();
+    } else if (word == "join") {
+        coeditJoin(rest);
+        done();
+    } else if (word == "op") {
+        Op op;
+        std::string error;
+        std::string text;
+        for (size_t i = 0; i < rest.size(); ++i) text += rest.compare(i, 2, "\\t") == 0 ? (++i, '\t') : rest[i]; // "\t" in a script is a tab
+        if (!mkcontract::coedit::parseOp(text, op, error)) log("Script: bad op: " + error);
+        else if (!m_edit.applyStep(op)) log("Script: the op changes nothing: " + text);
+        done();
+    } else if (word == "undo" || word == "redo") {
+        undo(word == "redo");
+        done();
+    } else if (word == "save") {
+        std::string error;
+        if (!saveScene(rest, m_scene, error)) log("Script: cannot save " + rest + ": " + error);
+        else std::printf("SCRIPT saved %s\n", rest.c_str());
+        done();
+    } else if (word == "log") {
+        std::printf("SCRIPT %lld %s\n", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), rest.c_str());
+        done();
+    } else if (word == "quit") {
+        m_quitConfirmed = true;
+        done();
+    } else {
+        if (!word.empty() && word[0] != '#') log("Script: unknown line: " + line);
+        done();
+    }
+    std::fflush(stdout);
+}
+
+void App::loadScript(const std::string& path) {
+    std::ifstream in(std::filesystem::path(std::u8string(path.begin(), path.end())));
+    std::string line;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (!line.empty()) m_script.push_back(line);
+    }
+    if (m_script.empty()) log("Script: nothing in " + path);
+}
+
+void App::drawCoeditPopup() {
+    if (m_coeditAsk) {
+        ImGui::OpenPopup("###coedit");
+        std::snprintf(m_coeditText, sizeof(m_coeditText), "%s", m_coeditAsk == 1 ? "7777" : "127.0.0.1:7777");
+        m_coeditAsk = -m_coeditAsk; // negative: the dialog is open (1 host, 2 join)
+    }
+    const std::string title = std::string(m_coeditAsk == -2 ? tr("Join co-edit") : tr("Host co-edit")) + "###coedit";
+    if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (m_coeditAsk < 0 && !ImGui::IsPopupOpen("###coedit")) m_coeditAsk = 0;
+        return;
+    }
+    const bool host = m_coeditAsk == -1;
+    ImGui::TextUnformatted(host ? tr("Others on this computer join with 127.0.0.1:<port>.") : tr("The host's address and port."));
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    const bool enter = ImGui::InputText(host ? tr("Port") : tr("Address:port"), m_coeditText, sizeof(m_coeditText), ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool valid = m_coeditText[0] != 0;
+    ImGui::BeginDisabled(!valid);
+    if (ImGui::Button(host ? tr("Host") : tr("Join")) || (enter && valid)) {
+        if (host) coeditHost(static_cast<unsigned>(std::atoi(m_coeditText)));
+        else coeditJoin(m_coeditText);
+        m_coeditAsk = 0;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Cancel"))) {
+        m_coeditAsk = 0;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+} // namespace mkrender::tool

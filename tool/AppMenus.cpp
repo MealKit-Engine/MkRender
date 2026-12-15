@@ -150,6 +150,7 @@ void App::selectAll() {
 }
 
 void App::toggleBrush() { // terrain/scatter brush or the tile brush of the selected object
+    if (coeditBlocks("Brushes")) return;
     const Entity* sel = m_scene.find(m_selected);
     if (sel && sel->is(kKindTilemap)) m_tileOn = !m_tileOn;
     else m_brushOn = !m_brushOn;
@@ -201,10 +202,15 @@ void App::drawMenu() {
             c.menuItem("Save");
             c.menuItem("Save as...");
             c.menuItem("Reload from disk");
+            ImGui::Separator();
+            if (ImGui::MenuItem(tr("Host co-edit..."), nullptr, false, !m_coedit.active())) m_coeditAsk = 1;
+            if (ImGui::MenuItem(tr("Join co-edit..."), nullptr, false, !m_coedit.active())) m_coeditAsk = 2;
+            if (ImGui::MenuItem(tr("Leave co-edit"), nullptr, false, m_coedit.active())) coeditLeave();
+            ImGui::Separator();
             {
                 std::error_code ec;
                 const std::string backup = autosavePath();
-                if (ImGui::MenuItem(tr("Recover autosave"), nullptr, false, !backup.empty() && std::filesystem::is_regular_file(pathOf(backup), ec))) {
+                if (ImGui::MenuItem(tr("Recover autosave"), nullptr, false, !m_coedit.active() && !backup.empty() && std::filesystem::is_regular_file(pathOf(backup), ec))) {
                     Scene scene;
                     std::string error;
                     if (loadScene(backup, scene, error, nullptr)) {
@@ -332,6 +338,10 @@ void App::drawMenu() {
                 m_externalChange = false;
                 m_fileTime = fileTime(m_path);
             }
+        }
+        if (m_coedit.active()) {
+            ImGui::TextDisabled("   %s", (std::string(tr("Co-edit")) + " " + std::to_string(m_coedit.participants()) + " / 127.0.0.1:" + std::to_string(m_coedit.port())).c_str());
+            if (!m_coeditNotice.empty() && m_time < m_coeditNoticeUntil) ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.35f, 1.0f), "  %s", m_coeditNotice.c_str());
         }
         ImGui::TextDisabled("   %s  |  %s", mkrhi::backendName(), m_renderer->adapterName());
         drawLanguageButton();

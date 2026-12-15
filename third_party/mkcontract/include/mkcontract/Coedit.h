@@ -16,7 +16,7 @@ enum class OpType {
             // A "field" line that isn't there yet goes last, or with `before` = N (N >= 1) in front of the N-th field line: an undo of an Unset puts it back
     Unset,  // removes an optional line (parent, folder, model, a field, hdri...)
     Create, // a whole entity: id, value = its block text ("entity ... end"), before = the entity it comes in front of (0 = last)
-    Delete, // removes an entity; its children go to the top level
+    Delete, // removes an entity that has no children (they were moved or deleted before: an undo has to bring them back too)
     Move,   // an entity to the place in front of `before` (0 = last): the order is the hierarchy order of the file
 };
 
@@ -28,6 +28,10 @@ struct Op {
     uint32_t before = 0; // Create/Move: the entity it comes in front of; Set: see above
     bool operator==(const Op&) const = default;
 };
+
+// Text in one part of a line: backslash, newline, return and tab written \\ \n \r \t (also what the session messages use)
+std::string escapeText(std::string_view s);
+bool unescapeText(std::string_view s, std::string& out);
 
 // One line (no newline). Tab separated: set|id|key|value[|before], unset|id|key, create|id|before|block, delete|id, move|id|before.
 // id 0 is written "env". Backslash, newline, return and tab inside a part are written \\ \n \r \t
@@ -50,7 +54,7 @@ public:
     //   a Set/Unset/Move/Delete of an entity that isn't there is dropped; an entity's "id" never changes;
     //   a Set parent to an entity that isn't there, or to itself or a descendant, is dropped (parent 0 = Unset parent);
     //   a Create with an id that exists, or id 0, is dropped; its parent that isn't there is left out;
-    //   a Delete takes the parent line off the entity's children; a Move in front of an entity that isn't there is dropped;
+    //   a Delete of an entity that still has children is dropped; a Move in front of an entity that isn't there is dropped;
     //   a Set/Unset of a key the format doesn't know, or an Unset of a line every entity has (or hdriIntensity, hdriRotation), is dropped.
     //   hdriIntensity (1) and hdriRotation (0) always have a value and are written only while hdri is there
     bool apply(const Op& op, std::string* why = nullptr);

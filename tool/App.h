@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Assets.h"
+#include "CoeditLink.h"
 #include "ComposeFile.h"
 #include "SceneEdit.h"
 #include "SceneFile.h"
@@ -49,6 +50,12 @@ public:
     void addToSelection(u32 id) { syncSelection(); if (!isSelected(id)) clickSelect(id, true); }
     void setLightingModel(LightingModel model);
     void setDebugView(DebugView view) { m_debugView = view; } // --view-mode
+    // Co-edit session (CoeditLink.h): this window hosts one on 127.0.0.1:<port> or joins one; --script runs a test script, one line a frame
+    bool coeditHost(unsigned port);
+    bool coeditJoin(const std::string& address);
+    void coeditLeave();
+    bool coeditActive() const { return m_coedit.active(); }
+    void loadScript(const std::string& path);
     void setEditCheck(bool on) { m_edit.setCheck(on); }       // --check-edits: compare the scene with the recorded edit ops every frame (on in debug builds)
     void setPixelInspect(i32 x, i32 y) { m_pixelInspect = true, m_pixelAutoX = x, m_pixelAutoY = y; } // --pixel x,y: reads that window pixel every frame
     std::string title() const;
@@ -300,6 +307,19 @@ private:
     std::string m_project; // folder with mealkit.project (may be empty)
     std::string m_path;    // .scene file (empty: unsaved new scene)
     Scene m_scene;
+    CoeditLink m_coedit;
+    bool coeditBlocks(const char* what); // true (and a notice) when a session is on: the thing is not part of a session yet
+    void coeditFrame();                  // network, notices, script
+    void drawCoeditPopup();
+    std::string coeditHash() const;
+    void coeditNotice(const std::string& text);
+    std::string m_coeditNotice;
+    f64 m_coeditNoticeUntil = 0;
+    int m_coeditAsk = 0; // 1 host, 2 join: the dialog to open
+    char m_coeditText[64] = "";
+    std::deque<std::string> m_script;
+    int m_scriptWait = 0;
+    bool m_scriptDone = false;
     SceneEdit m_edit{m_scene}; // every change of m_scene goes through it (SceneEdit.h)
     std::string m_savedText;
     std::filesystem::file_time_type m_fileTime{};

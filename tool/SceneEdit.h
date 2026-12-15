@@ -38,6 +38,7 @@ public:
     void remove(u32 id);                                 // one object; its children go to the top level
     void removeSubtree(u32 id);                          // the object and everything under it, children first
     void move(u32 id, u32 before);                       // in front of `before` (0: last)
+    bool applyStep(const Op& op);                        // one op as a step of its own (scripts, tests). false: dropped
     void replace(const Scene& next);                     // the whole scene becomes `next`, as ops (undo goes back)
 
     // ---- Undo. Changes wait in a step until commit(); a brush stroke (painted file data the app swaps itself) is a step of its own
@@ -49,6 +50,24 @@ public:
     bool hasPending() const { return !m_pending.empty(); }
     // The scene was replaced (opened, new, reloaded): the steps and the check start over
     void reset();
+
+    // ---- Session (a co-edit session sits on these; see CoeditSession.h). Off by default
+    // Every op applied here goes out through onLocalOp(cseq, op); remoteOp() takes what the server sends back, in the server's order:
+    // the ops of mine it has not confirmed yet are taken off, the other one is applied, mine are put on again.
+    void setSession(bool on);
+    bool session() const { return m_session; }
+    std::function<void(uint32_t cseq, const Op&)> onLocalOp;
+    std::function<void(const std::string&)> onConflict; // a line of mine was overwritten by another editor, or an undo skipped one of theirs
+    void remoteOp(const Op& op, bool mine, uint32_t cseq, bool ok);
+    size_t unconfirmed() const { return m_unconfirmed.size(); }
+    std::vector<Op> unconfirmedOps() const {
+        std::vector<Op> ops;
+        for (const Unconfirmed& u : m_unconfirmed) ops.push_back(u.change.fwd);
+        return ops;
+    }
+    // ids for new objects: from the server's blocks in a session (the app sets it), else after the highest id of the scene
+    std::function<u32()> allocateId;
+    std::vector<u32> reserveIds(size_t count);
 
     // ---- Check: "scene text of the last check + the ops recorded since == the scene now". Off in release builds unless asked
     void setCheck(bool on);
@@ -66,12 +85,21 @@ private:
     struct Change {
         Op fwd, inv;
     };
+    struct Unconfirmed {
+        uint32_t cseq;
+        Change change;
+        bool applied = true; // false while the scene does not take it (the entity is gone for now): a later server op may make it valid again, so it stays
+    };
     struct Step {
         std::vector<Change> changes;
         int brush = -1;
     };
     bool apply(const Op& fwd);                // applies, records with its inverse
-    bool applyUnrecorded(const Op& op);       // undo and redo
+    bool applyUnrecorded(const Op& op);       // undo and redo (sent in a session)
+    void applyRaw(const Op& op);              // to the scene and the check only
+    void sent(const Op& fwd, const Op& inv);  // a session sends it and waits for its number
+    bool stillAsLeft(const Op& op) const;     // the scene is as `op` leaves it (nobody changed that line since)
+    void rebase(const Op* remote, uint32_t dropCseq);
     bool inverse(const Op& fwd, Op& inv) const; // false: the op changes nothing
     void resyncCheck();
 
@@ -84,6 +112,9 @@ private:
     std::vector<Op> m_checkOps;
     size_t m_mismatches = 0;
     size_t m_opsTotal = 0;
+    bool m_session = false;
+    uint32_t m_nextCseq = 1;
+    std::vector<Unconfirmed> m_unconfirmed;
 };
 
 } // namespace mkrender::tool

@@ -3,8 +3,12 @@
 //   mkrender_sceneedit_test   PASS or FAILED at the end
 #include "SceneEdit.h"
 
+#include <mkcontract/CoeditSession.h>
+
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <deque>
 #include <random>
 #include <string>
 #include <vector>
@@ -243,53 +247,50 @@ void testReplace() {
     CHECK(b.scene.entities.size() == 2);
 }
 
-// Random changes of every kind, 2000 of them in steps of 1 to 4: no mismatch, and every undo and redo step gives the recorded text
-void testRandom(unsigned seed) {
-    Bench b;
-    std::mt19937 rng(seed);
+// One random change of any kind through the edit API
+void randomEdit(SceneEdit& edit, Scene& scene, std::mt19937& rng, int i) {
     const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
     const auto number = [&]() { return static_cast<f32>(static_cast<int>(rng() % 200) - 100) / 8.0f; };
-    const auto someId = [&]() -> u32 { return b.scene.entities.empty() ? 0 : b.scene.entities[pick(b.scene.entities.size())].id; };
+    const auto someId = [&]() -> u32 { return scene.entities.empty() ? 0 : scene.entities[pick(scene.entities.size())].id; };
     const char* const keys[] = {"mass", "range", "tag", "a.b", "cells", "image"};
-    for (int i = 0; i < 2000; ++i) {
         const u32 id = someId();
         switch (pick(14)) {
         case 0: // widget path: several lines of one object
             if (id) {
-                const Entity base = *b.scene.find(id);
+                const Entity base = *scene.find(id);
                 Entity e = base;
                 e.position = {number(), number(), number()};
                 if (pick(2)) e.name = "n" + std::to_string(rng() % 50);
                 if (pick(3) == 0) e.color = static_cast<u32>(rng());
                 if (pick(3) == 0) e.flags = static_cast<u32>(rng() % 8);
                 if (pick(3) == 0) e.model = pick(2) ? "m/" + std::to_string(rng() % 5) + ".glb" : std::string();
-                b.edit.update(base, e);
+                edit.update(base, e);
             }
             break;
-        case 1: if (id) b.edit.setField(id, keys[pick(6)], pick(4) ? std::to_string(number()) : std::string()); break;
-        case 2: if (id) b.edit.removeField(id, keys[pick(6)]); break;
-        case 3: if (id) b.edit.setTransform(id, {{number(), number(), number()}, normalizeQuat({number(), 1, number(), 2}), {1 + number() * 0.1f, 1, 1}}); break;
+        case 1: if (id) edit.setField(id, keys[pick(6)], pick(4) ? std::to_string(number()) : std::string()); break;
+        case 2: if (id) edit.removeField(id, keys[pick(6)]); break;
+        case 3: if (id) edit.setTransform(id, {{number(), number(), number()}, normalizeQuat({number(), 1, number(), 2}), {1 + number() * 0.1f, 1, 1}}); break;
         case 4: { // a parent that is not itself or below it, or none
             const u32 parent = pick(3) ? someId() : 0;
-            if (id && (!parent || !isDescendant(b.scene, parent, id))) b.edit.setParent(id, parent);
+            if (id && (!parent || !isDescendant(scene, parent, id))) edit.setParent(id, parent);
             break;
         }
-        case 5: if (id) b.edit.setFolder(id, pick(2) ? "F" + std::to_string(rng() % 3) : std::string()); break;
+        case 5: if (id) edit.setFolder(id, pick(2) ? "F" + std::to_string(rng() % 3) : std::string()); break;
         case 6: { // create, sometimes under another object and in front of another
             Entity e;
             e.name = "new" + std::to_string(i);
             e.kind = pick(2) ? "solid" : "decoration";
             e.position = {number(), 0, number()};
             if (pick(2)) e.fields = {{"mass", "1"}, {"tag", ""}};
-            const u32 made = b.edit.create(e, pick(3) ? 0 : someId());
-            if (made && id && pick(2)) b.edit.setParent(made, id);
+            const u32 made = edit.create(e, pick(3) ? 0 : someId());
+            if (made && id && pick(2)) edit.setParent(made, id);
             break;
         }
-        case 7: if (id && b.scene.entities.size() > 3) b.edit.removeSubtree(id); break;
-        case 8: if (id && b.scene.entities.size() > 3) b.edit.remove(id); break;
-        case 9: if (id) b.edit.move(id, pick(3) ? someId() : 0); break;
+        case 7: if (id && scene.entities.size() > 3) edit.removeSubtree(id); break;
+        case 8: if (id && scene.entities.size() > 3) edit.remove(id); break;
+        case 9: if (id) edit.move(id, pick(3) ? someId() : 0); break;
         case 10: {
-            const Environment base = b.scene.environment;
+            const Environment base = scene.environment;
             Environment e = base;
             e.sunDirection = {number(), 1, number()};
             if (pick(2)) e.fogDensity = static_cast<f32>(rng() % 10) / 100.0f;
@@ -297,21 +298,22 @@ void testRandom(unsigned seed) {
             if (pick(2)) e.hdriRotation = number();
             if (pick(2)) e.setPost("exposure", std::to_string(number()));
             if (pick(4) == 0) e.setPost("lut", pick(2) ? "lut/a.cube" : "");
-            b.edit.update(base, e);
+            edit.update(base, e);
             break;
         }
         case 11: // a drag: the same line many times
             if (id)
-                for (int k = 0; k < 5; ++k) b.edit.setTransform(id, {{number(), 0, 0}, {}, {1, 1, 1}});
+                for (int k = 0; k < 5; ++k) edit.setTransform(id, {{number(), 0, 0}, {}, {1, 1, 1}});
             break;
         case 12: { // duplicate of a group the way the app does it
             if (!id) break;
             std::vector<Entity> copies;
-            u32 next = b.scene.nextId;
+            const std::vector<u32> olds = subtree(scene, id);
+            const std::vector<u32> fresh = edit.reserveIds(olds.size());
             std::vector<std::pair<u32, u32>> remap;
-            for (u32 old : subtree(b.scene, id)) remap.emplace_back(old, next++);
+            for (size_t k = 0; k < olds.size(); ++k) remap.emplace_back(olds[k], fresh[k]);
             for (const auto& [old, fresh] : remap) {
-                Entity e = *b.scene.find(old);
+                Entity e = *scene.find(old);
                 e.id = fresh;
                 if (old != id)
                     for (const auto& [from, to] : remap)
@@ -324,13 +326,22 @@ void testRandom(unsigned seed) {
                 e.parent = 0;
             }
             std::vector<u32> made;
-            for (const Entity& e : copies) made.push_back(b.edit.create(e));
+            for (const Entity& e : copies) made.push_back(edit.create(e));
             for (size_t k = 0; k < made.size(); ++k)
-                if (made[k] && wanted[k]) b.edit.setParent(made[k], wanted[k]);
+                if (made[k] && wanted[k]) edit.setParent(made[k], wanted[k]);
             break;
         }
         default: break; // nothing this frame
         }
+}
+
+// Random changes of every kind, 2000 of them in steps of 1 to 4: no mismatch, and every undo and redo step gives the recorded text
+void testRandom(unsigned seed) {
+    Bench b;
+    std::mt19937 rng(seed);
+    const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
+    for (int i = 0; i < 2000; ++i) {
+        randomEdit(b.edit, b.scene, rng, i);
         b.edit.verify();
         if (pick(3) == 0) b.frameEnd();
     }
@@ -370,6 +381,116 @@ void testCost() {
     CHECK(edit.mismatches() == 0);
 }
 
+// Two editors and the ordering server: random changes (with undo and redo) from both, deliveries in random order. Every editor applies
+// the server's order with its own unconfirmed changes put on top: in the end the scene text is the same everywhere, and it is the server's
+std::string g_scratch;
+
+struct Peer {
+    uint32_t id;
+    Scene scene = startScene();
+    SceneEdit edit{scene, 100000};
+    mkcontract::coedit::IdPool ids;
+    std::deque<std::string> inbox;
+    size_t conflicts = 0;
+    std::vector<std::string> trace; // everything about object 8
+    std::deque<std::string> recent; // the last server messages (for a report)
+    mkcontract::coedit::Doc confirmed; // the server's ops in its order: the scene must always be this plus my unconfirmed ops
+    Peer(uint32_t number) : id(number) {}
+};
+
+bool g_reportedDivergence = false;
+u32 g_traceId = std::getenv("TRACE_ID") ? static_cast<u32>(std::atoi(std::getenv("TRACE_ID"))) : 8;
+
+void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6) {
+    using namespace mkcontract::coedit;
+    g_reportedDivergence = false;
+    Server server(kStart, "h");
+    Peer a(1), b(2);
+    a.confirmed.parse(kStart, g_scratch);
+    b.confirmed.parse(kStart, g_scratch);
+    const auto route = [&](const std::vector<Server::Out>& out) {
+        for (const Server::Out& o : out) (o.peer == 1 ? a : b).inbox.push_back(o.line);
+    };
+    for (Peer* p : {&a, &b}) {
+        p->edit.setSession(true);
+        p->edit.setCheck(true);
+        p->edit.report = [](const std::string& text) { std::printf("%s", text.c_str()); };
+        p->edit.onConflict = [p](const std::string&) { ++p->conflicts; };
+        p->edit.allocateId = [p, &route, &server] {
+            const u32 id = p->ids.take();
+            if (p->ids.left() < 100) route(server.receive(p->id, idsLine()));
+            return id;
+        };
+        p->edit.onLocalOp = [p, &route, &server](uint32_t cseq, const Op& op) {
+            if (op.id == g_traceId) p->trace.push_back("local cseq " + std::to_string(cseq) + " " + opText(op).substr(0, 60));
+            route(server.receive(p->id, opLine(cseq, op)));
+        };
+        route(server.receive(p->id, helloLine("h", "peer")));
+    }
+    const auto deliver = [&](Peer& p) {
+        const std::string line = p.inbox.front();
+        p.inbox.pop_front();
+        ServerEvent ev;
+        std::string error;
+        CHECK(parseServerLine(line, ev, error));
+        if (ev.kind == ServerEvent::Kind::Welcome || ev.kind == ServerEvent::Kind::Ids) p.ids.add(ev.idStart, ev.idCount);
+        else if (ev.kind == ServerEvent::Kind::Op) {
+            p.confirmed.apply(ev.op);
+            if (ev.op.id == g_traceId) p.trace.push_back("server seq " + std::to_string(ev.seq) + " from " + std::to_string(ev.peer) + " cseq " + std::to_string(ev.cseq) + " ok " + std::to_string(ev.ok) + " " + opText(ev.op).substr(0, 60));
+            p.recent.push_back("seq " + std::to_string(ev.seq) + " from " + std::to_string(ev.peer) + " ok " + std::to_string(ev.ok) + " " + opText(ev.op).substr(0, 70) + " | unconf " + std::to_string(p.edit.unconfirmed()));
+            if (p.recent.size() > 12) p.recent.pop_front();
+            p.edit.remoteOp(ev.op, ev.peer == p.id, ev.cseq, ev.ok);
+            Doc expected = p.confirmed;
+            for (const Op& op : p.edit.unconfirmedOps()) expected.apply(op);
+            if (expected.text() != writeScene(p.scene) && !g_reportedDivergence) {
+                g_reportedDivergence = true;
+                Doc mine;
+                mine.parse(writeScene(p.scene), error);
+                std::printf("  peer %u after server op %llu (%s, from %u, ok %d): scene vs confirmed+unconfirmed:\n%s", p.id,
+                            static_cast<unsigned long long>(ev.seq), opText(ev.op).substr(0, 100).c_str(), ev.peer, ev.ok, mine.difference(expected).c_str());
+                for (const std::string& t : p.trace) std::printf("    T %s\n", t.c_str());
+                for (const std::string& r : p.recent) std::printf("    %s\n", r.c_str());
+                for (const Op& op : p.edit.unconfirmedOps()) std::printf("    unconfirmed: %s\n", opText(op).substr(0, 90).c_str());
+            }
+        }
+        p.edit.verify();
+    };
+    std::mt19937 rng(seed);
+    const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
+    for (int i = 0; i < iterations; ++i) {
+        Peer& p = pick(2) ? a : b;
+        switch (pick(static_cast<size_t>(deliverEvery))) {
+        case 0:
+        case 1:
+            if (!p.inbox.empty()) deliver(p);
+            break;
+        case 2: p.edit.commit(); break;
+        case 3: p.edit.step(pick(3) != 0, nullptr); break;
+        default: randomEdit(p.edit, p.scene, rng, i); break;
+        }
+        p.edit.verify();
+    }
+    for (Peer* p : {&a, &b})
+        while (!p->inbox.empty()) deliver(*p);
+    const std::string serverText = server.doc().text();
+    CHECK(a.edit.unconfirmed() == 0 && b.edit.unconfirmed() == 0);
+    for (Peer* p : {&a, &b}) {
+        const bool same = writeScene(p->scene) == serverText;
+        CHECK(same);
+        if (!same) {
+            Doc mine;
+            std::string error;
+            mine.parse(writeScene(p->scene), error);
+            std::printf("  peer %u differs from the server (peer | server):\n%s", p->id, mine.difference(server.doc()).c_str());
+        }
+    }
+    CHECK(a.edit.mismatches() == 0 && b.edit.mismatches() == 0);
+    CHECK(a.conflicts + b.conflicts > 0); // somebody lost a line now and then
+    CHECK(server.seq() > static_cast<uint64_t>(iterations / 2));
+    std::printf("  seed %u: %llu ops in the server's order, %llu dropped by the rules, %zu notices\n", seed, static_cast<unsigned long long>(server.seq()),
+                static_cast<unsigned long long>(server.opsDropped()), a.conflicts + b.conflicts);
+}
+
 } // namespace
 
 int main() {
@@ -385,6 +506,11 @@ int main() {
         std::printf("random %u\n", seed);
         testRandom(seed);
     }
+    if (std::getenv("SESSION_SMALL")) { // a small case to read: SESSION_SMALL=<iterations>
+        for (unsigned seed = 1; seed <= 400 && !g_reportedDivergence; ++seed) testSession(seed, std::atoi(std::getenv("SESSION_SMALL")), std::getenv("SESSION_EVERY") ? std::atoi(std::getenv("SESSION_EVERY")) : 4);
+        return 1;
+    }
+    for (unsigned seed : {1u, 2u, 3u, 4u, 5u}) testSession(seed);
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
     return g_failures ? 1 : 0;
 }

@@ -118,6 +118,8 @@ std::string opText(const Op& op) {
     case OpType::Create: return "create\t" + std::to_string(op.id) + "\t" + std::to_string(op.before) + "\t" + escape(op.value);
     case OpType::Delete: return "delete\t" + std::to_string(op.id);
     case OpType::Move: return "move\t" + std::to_string(op.id) + "\t" + std::to_string(op.before);
+    case OpType::Elem:
+        return "elem\t" + std::to_string(op.id) + "\t" + escape(op.key) + "\t" + escape(op.how) + "\t" + std::to_string(op.before) + "\t" + escape(op.value);
     }
     return {};
 }
@@ -152,6 +154,12 @@ bool parseOp(std::string_view line, Op& out, std::string& error) {
         op.type = OpType::Move;
         if (!need(3) || !parseId(p[1], op.id) || !op.id) return fail("move: bad id");
         if (!parseId(p[2], op.before)) return fail("move: bad before");
+    } else if (p[0] == "elem") {
+        op.type = OpType::Elem;
+        if (!need(6) || !parseId(p[1], op.id) || !op.id) return fail("elem: bad id");
+        if (!unescape(p[2], op.key) || op.key.empty() || !unescape(p[3], op.how) || op.how.size() != 2 || !std::strchr("sid", op.how[0])) return fail("elem: bad key or how");
+        if (!parseId(p[4], op.before)) return fail("elem: bad index");
+        if (!unescape(p[5], op.value)) return fail("elem: bad value");
     } else {
         return fail("unknown op");
     }
@@ -389,6 +397,52 @@ bool Doc::setLine(std::vector<Line>& lines, bool header, const std::string& key,
     return true;
 }
 
+std::vector<std::string> splitList(std::string_view text, char separator) {
+    std::vector<std::string> out;
+    if (text.empty()) return out;
+    size_t from = 0;
+    for (;;) {
+        const size_t at = text.find(separator, from);
+        if (at == std::string_view::npos) {
+            out.emplace_back(text.substr(from));
+            return out;
+        }
+        out.emplace_back(text.substr(from, at - from));
+        from = at + 1;
+    }
+}
+
+std::string joinList(const std::vector<std::string>& items, char separator) {
+    std::string out;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i) out += separator;
+        out += items[i];
+    }
+    return out;
+}
+
+bool applyElem(std::string& text, std::string_view how, uint32_t index, std::string_view value) {
+    if (how.size() != 2) return false;
+    std::vector<std::string> items = splitList(text, how[1]);
+    switch (how[0]) {
+    case 's':
+        if (index >= items.size()) return false;
+        items[index] = value;
+        break;
+    case 'i':
+        if (index > items.size()) return false;
+        items.insert(items.begin() + index, std::string(value));
+        break;
+    case 'd':
+        if (index >= items.size()) return false;
+        items.erase(items.begin() + index);
+        break;
+    default: return false;
+    }
+    text = joinList(items, how[1]);
+    return true;
+}
+
 bool Doc::apply(const Op& op, std::string* why) {
     const auto drop = [&](const char* reason) {
         if (why) *why = reason;
@@ -429,6 +483,14 @@ bool Doc::apply(const Op& op, std::string* why) {
         const auto at = std::find_if(lines->begin(), lines->end(), [&](const Line& l) { return l.key == op.key; });
         if (at != lines->end()) lines->erase(at);
         return true;
+    }
+    case OpType::Elem: {
+        const int i = indexOf(op.id);
+        if (i < 0) return drop("no such entity");
+        if (op.key.rfind("field ", 0) != 0) return drop("not a field");
+        for (Line& l : m_entities[static_cast<size_t>(i)].lines)
+            if (l.key == op.key) return applyElem(l.value, op.how, op.before, op.value) ? true : drop("index is outside the list");
+        return drop("no such field");
     }
     case OpType::Create: {
         if (!op.id || has(op.id)) return drop("id is taken");

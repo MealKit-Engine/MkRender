@@ -34,7 +34,7 @@ bool CoeditLink::host(const std::string& sceneText, const std::string& hash, uin
     m_token = token;
     m_hash = hash;
     m_nextPeer = 1;
-    route(m_server->receive(0, helloLine(hash, "host", token, "host"))); // the host takes part as transport peer 0
+    route(m_server->receive(0, helloLine(hash, "Host", token, "host"))); // the host takes part as transport peer 0
     return true;
 }
 
@@ -51,7 +51,7 @@ bool CoeditLink::join(const std::string& address, const std::string& hash, const
         return false;
     }
     m_clientId = randomText(16);
-    m_link.send(helloLine(hash, "peer", token, m_clientId));
+    m_link.send(helloLine(hash, "Editor " + m_clientId.substr(0, 4), token, m_clientId));
     const auto start = Clock::now();
     while (Clock::now() - start < std::chrono::seconds(10)) {
         for (const std::string& line : m_link.poll()) {
@@ -118,6 +118,8 @@ void CoeditLink::stop() {
     m_peers = 1;
     m_lan = false;
     m_lost = m_resuming = m_silentNotice = false;
+    m_others.clear();
+    m_presence.clear();
     m_token.clear();
 }
 
@@ -135,6 +137,15 @@ std::string CoeditLink::takeNotice() {
     std::string text = std::move(m_notices.front());
     m_notices.pop_front();
     return text;
+}
+
+void CoeditLink::setPresence(const std::string& text) {
+    if (m_mode == Mode::Off || (m_mode == Mode::Join && !m_link.open())) return;
+    const auto now = Clock::now();
+    if (text == m_presence && now - m_presenceSent < std::chrono::seconds(3)) return;
+    m_presence = text;
+    m_presenceSent = now;
+    sendLine(presenceLine(text));
 }
 
 void CoeditLink::dropConnection() {
@@ -179,6 +190,11 @@ void CoeditLink::handle(const ServerEvent& ev) {
         m_notices.push_back("Connected again");
         resendUnconfirmed();
         break;
+    case ServerEvent::Kind::Presence:
+        if (ev.peer == m_me) break;
+        if (ev.name.empty()) m_others.erase(ev.peer);
+        else m_others[ev.peer] = {ev.name, ev.text};
+        break;
     case ServerEvent::Kind::Ids: m_ids.add(ev.idStart, ev.idCount); break;
     case ServerEvent::Kind::Peers: m_peers = ev.peers; break;
     case ServerEvent::Kind::Reject: m_notices.push_back(ev.text); break;
@@ -200,7 +216,7 @@ void CoeditLink::tryReconnect() {
     std::string error;
     if (!m_link.connect(m_address.substr(0, m_address.rfind(':')), m_port, 300, error)) return;
     m_resuming = true;
-    m_link.send(helloLine(m_hash, "peer", m_token, m_clientId, static_cast<int64_t>(m_lastSeq)));
+    m_link.send(helloLine(m_hash, "Editor " + m_clientId.substr(0, 4), m_token, m_clientId, static_cast<int64_t>(m_lastSeq)));
     m_lastHeard = now;
 }
 

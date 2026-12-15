@@ -90,6 +90,7 @@ void Connection::adopt(Handle socket) {
     m_socket = socket;
     m_in.clear();
     m_out.clear();
+    m_ready.clear();
     if (socket != kNone) {
         setNonBlocking(static_cast<Sock>(socket));
         noDelay(static_cast<Sock>(socket));
@@ -155,6 +156,7 @@ bool Connection::connect(const std::string& host, uint16_t port, int timeoutMs, 
     m_socket = static_cast<Handle>(s);
     m_in.clear();
     m_out.clear();
+    m_ready.clear();
     return true;
 }
 
@@ -162,11 +164,12 @@ void Connection::send(const std::string& line) {
     if (!open()) return;
     m_out += line;
     m_out += '\n';
-    poll(); // flushes (the lines that came meanwhile are kept for the next poll)
+    for (std::string& l : poll()) m_ready.push_back(std::move(l)); // flushes; what was read meanwhile is kept for the next poll
 }
 
 std::vector<std::string> Connection::poll() {
-    std::vector<std::string> lines;
+    std::vector<std::string> lines = std::move(m_ready);
+    m_ready.clear();
     if (!open()) return lines;
     const Sock s = static_cast<Sock>(m_socket);
     while (!m_out.empty()) {

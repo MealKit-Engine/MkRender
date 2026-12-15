@@ -13,8 +13,9 @@
 // The server numbers every op in the order it gets them and sends them to everybody (the sender too, as the answer to its op); every editor
 // applies them in that order with the same rules, so all end up with the same scene. Messages are one line each, tab separated parts,
 // text parts written with escapeText().
-//   editor -> server   hello|<proto>|<hash>|<name>|<token>|<clientId>|<lastSeq or empty>   op|<cseq>|<op>   ids   ping   bye
+//   editor -> server   hello|<proto>|<hash>|<name>|<token>|<clientId>|<lastSeq or empty>   op|<cseq>|<op>   ids   ping   presence|<text>   bye
 //   server -> editor   welcome|<peer>|<seq>|<idStart>|<idCount>|<peers>|<scene text>   reject|<reason>
+//                      presence|<peer>|<name>|<text>  (who is where: not numbered, not kept in the log; empty name: that editor left)
 //                      resumed|<peer>|<seq>|<peers>   op|<seq>|<peer>|<cseq>|<ok 0/1>|<op>   ids|<start>|<count>   peers|<n>
 // An editor that lost its connection says hello again with the same clientId and the number of the last op it got: the server gives the
 // ops after it (resumed, then the op lines) and ignores ops it already has (cseq counts per editor), so nothing is lost or doubled.
@@ -32,6 +33,7 @@ public:
     };
     // The scene as the host has it; hash: what two editors must share to join (editor version and object kinds); idBlock: ids handed out at a time
     // token: what an editor must send to join (empty: anybody who reaches the port)
+    // hash empty: the first editor's hash is the one the others must have (a server without an editor of its own cannot know it)
     Server(const std::string& sceneText, std::string hash, uint32_t idBlock = 1000, std::string token = {});
 
     bool valid() const { return m_valid; }
@@ -56,7 +58,7 @@ private:
     uint64_t m_seq = 0;
     uint64_t m_dropped = 0;
     struct Member {
-        std::string name, clientId;
+        std::string name, clientId, presence;
         uint32_t lastCseq = 0;
         bool bound = false;
         uint32_t transport = 0;
@@ -76,7 +78,7 @@ private:
 
 // What a line from the server says
 struct ServerEvent {
-    enum class Kind { Welcome, Reject, Op, Ids, Peers, Resumed } kind = Kind::Peers;
+    enum class Kind { Welcome, Reject, Op, Ids, Peers, Resumed, Presence } kind = Kind::Peers;
     uint32_t peer = 0;     // Welcome: your peer number; Op: who sent it
     uint64_t seq = 0;      // Welcome: ops so far (the scene text has them all); Op: its number
     uint32_t idStart = 0;  // Welcome, Ids
@@ -85,13 +87,15 @@ struct ServerEvent {
     uint32_t cseq = 0;     // Op: the sender's own number of it
     bool ok = true;        // Op: false = the rules dropped it
     Op op;
-    std::string text;      // Welcome: the scene; Reject: why
+    std::string text;      // Welcome: the scene; Reject: why; Presence: where the editor is (the editor decides the text)
+    std::string name;      // Presence: the editor's name (empty: it left)
 };
 bool parseServerLine(std::string_view line, ServerEvent& out, std::string& error);
 
 // clientId: stays the same for one editor over reconnects. lastSeq >= 0: a reconnect that wants the ops after it
 std::string helloLine(const std::string& hash, const std::string& name, const std::string& token = {}, const std::string& clientId = "-", int64_t lastSeq = -1);
 std::string pingLine();
+std::string presenceLine(const std::string& text);
 std::string opLine(uint32_t cseq, const Op& op);
 std::string idsLine();
 std::string byeLine();

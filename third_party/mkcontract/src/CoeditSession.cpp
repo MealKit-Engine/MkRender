@@ -67,6 +67,7 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
             out.push_back({peer, "reject\t" + escapeText("wrong room token")});
             return out;
         }
+        if (m_hash.empty()) m_hash = hash;
         if (hash != m_hash) {
             out.push_back({peer, "reject\t" + escapeText("another editor version or object kinds (" + hash + " | " + m_hash + ")")});
             return out;
@@ -103,7 +104,11 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
                 m_joined.erase(m_members[id].transport);
             }
             Member& member = m_members[id];
-            member = Member{name, clientId, 0, true, peer};
+            member = Member{};
+            member.name = name;
+            member.clientId = clientId;
+            member.bound = true;
+            member.transport = peer;
             m_joined[peer] = id;
             const uint32_t start = m_nextIds;
             m_nextIds += m_idBlock;
@@ -111,7 +116,11 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
                                      std::to_string(m_idBlock) + "\t" + std::to_string(m_joined.size()) + "\t" + escapeText(m_doc.text())});
         }
         for (const auto& [other, otherId] : m_joined)
-            if (other != peer) out.push_back({other, "peers\t" + std::to_string(m_joined.size())});
+            if (other != peer) {
+                out.push_back({other, "peers\t" + std::to_string(m_joined.size())});
+                const Member& there = m_members[otherId];
+                out.push_back({peer, "presence\t" + std::to_string(otherId) + "\t" + escapeText(there.name) + "\t" + escapeText(there.presence)}); // who is where
+            }
         return out;
     }
     if (!in) return out;
@@ -133,6 +142,11 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
         broadcast(out, message);
     } else if (p[0] == "ids") {
         return grant(peer, "ids");
+    } else if (p[0] == "presence") {
+        Member& member = m_members[me];
+        if (p.size() < 2 || !unescapeText(p[1], member.presence)) return out;
+        for (const auto& [other, otherId] : m_joined)
+            if (other != peer) out.push_back({other, "presence\t" + std::to_string(me) + "\t" + escapeText(member.name) + "\t" + escapeText(member.presence)});
     } else if (p[0] == "ping") {
         out.push_back({peer, "peers\t" + std::to_string(m_joined.size())});
     } else if (p[0] == "bye") {
@@ -146,9 +160,12 @@ std::vector<Server::Out> Server::disconnect(uint32_t peer) {
     std::vector<Out> out;
     const auto it = m_joined.find(peer);
     if (it == m_joined.end()) return out;
-    m_members[it->second].bound = false;
+    const uint32_t gone = it->second;
+    m_members[gone].bound = false;
+    m_members[gone].presence.clear();
     m_joined.erase(it);
     broadcast(out, "peers\t" + std::to_string(m_joined.size()));
+    broadcast(out, "presence\t" + std::to_string(gone) + "\t\t");
     return out;
 }
 
@@ -164,6 +181,9 @@ bool parseServerLine(std::string_view line, ServerEvent& out, std::string& error
         if (p.size() < 7 || !number(p[1], e.peer) || !number(p[2], e.seq) || !number(p[3], e.idStart) || !number(p[4], e.idCount) ||
             !number(p[5], e.peers) || !unescapeText(p[6], e.text))
             return fail("bad welcome");
+    } else if (p[0] == "presence") {
+        e.kind = ServerEvent::Kind::Presence;
+        if (p.size() < 4 || !number(p[1], e.peer) || !unescapeText(p[2], e.name) || !unescapeText(p[3], e.text)) return fail("bad presence");
     } else if (p[0] == "resumed") {
         e.kind = ServerEvent::Kind::Resumed;
         if (p.size() < 4 || !number(p[1], e.peer) || !number(p[2], e.seq) || !number(p[3], e.peers)) return fail("bad resumed");
@@ -196,6 +216,7 @@ std::string helloLine(const std::string& hash, const std::string& name, const st
            "\t" + (lastSeq < 0 ? std::string() : std::to_string(lastSeq));
 }
 std::string pingLine() { return "ping"; }
+std::string presenceLine(const std::string& text) { return "presence\t" + escapeText(text); }
 std::string opLine(uint32_t cseq, const Op& op) { return "op\t" + std::to_string(cseq) + "\t" + escapeText(opText(op)); }
 std::string idsLine() { return "ids"; }
 std::string byeLine() { return "bye"; }

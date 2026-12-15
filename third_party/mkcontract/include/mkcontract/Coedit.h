@@ -18,6 +18,9 @@ enum class OpType {
     Create, // a whole entity: id, value = its block text ("entity ... end"), before = the entity it comes in front of (0 = last)
     Delete, // removes an entity that has no children (they were moved or deleted before: an undo has to bring them back too)
     Move,   // an entity to the place in front of `before` (0 = last): the order is the hierarchy order of the file
+    Elem,   // one element of a list in a "field" line (tile cells, path points): key = "field cells", before = the element's index (from 0),
+            // how = "s ", "i;", "d;": set / insert before / delete, and the character the list is separated by. Two editors painting different
+            // cells (or moving different points) keep both; the same element: the later one stays
 };
 
 struct Op {
@@ -25,15 +28,22 @@ struct Op {
     uint32_t id = 0;
     std::string key;
     std::string value;
-    uint32_t before = 0; // Create/Move: the entity it comes in front of; Set: see above
+    uint32_t before = 0; // Create/Move: the entity it comes in front of; Set: see above; Elem: the index
+    std::string how = {}; // Elem only
     bool operator==(const Op&) const = default;
 };
+
+// A list in a field's text: elements divided by one separator character (" " for tile cells, ";" for path points). "" is an empty list
+std::vector<std::string> splitList(std::string_view text, char separator);
+std::string joinList(const std::vector<std::string>& items, char separator);
+// An Elem op on a list text. false: the index is outside (set/delete: index < size, insert: index <= size) or `how` is bad
+bool applyElem(std::string& text, std::string_view how, uint32_t index, std::string_view value);
 
 // Text in one part of a line: backslash, newline, return and tab written \\ \n \r \t (also what the session messages use)
 std::string escapeText(std::string_view s);
 bool unescapeText(std::string_view s, std::string& out);
 
-// One line (no newline). Tab separated: set|id|key|value[|before], unset|id|key, create|id|before|block, delete|id, move|id|before.
+// One line (no newline). Tab separated: set|id|key|value[|before], unset|id|key, create|id|before|block, delete|id, move|id|before, elem|id|key|how|index|value.
 // id 0 is written "env". Backslash, newline, return and tab inside a part are written \\ \n \r \t
 std::string opText(const Op& op);
 bool parseOp(std::string_view line, Op& out, std::string& error);

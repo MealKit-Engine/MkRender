@@ -5,7 +5,7 @@
 #   mkcontract          text files, user folder, tool manifests, live connection info, module list, co-edit ops (standard library only)
 #   mkcontract_client   live connection client (sockets). Tools link it; the engine doesn't
 cmake_minimum_required(VERSION 3.25)
-project(mkcontract VERSION 0.8.0 LANGUAGES CXX)
+project(mkcontract VERSION 0.9.0 LANGUAGES CXX)
 
 option(MKCONTRACT_BUILD_TESTS "Build mkcontract tests" ${PROJECT_IS_TOP_LEVEL})
 
@@ -49,6 +49,14 @@ endforeach()
 
 if(MKCONTRACT_BUILD_TESTS)
     enable_testing()
+    add_executable(mkcoedit_server tools/CoeditServer.cpp)
+    target_link_libraries(mkcoedit_server PRIVATE mkcontract mkcontract_client)
+    if(MSVC)
+        target_compile_options(mkcoedit_server PRIVATE /W4 /permissive- /utf-8)
+        target_compile_definitions(mkcoedit_server PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(mkcoedit_server PRIVATE -Wall -Wextra)
+    endif()
     add_executable(mkcontract_tests tests/ContractTests.cpp)
     target_link_libraries(mkcontract_tests PRIVATE mkcontract mkcontract_client)
     if(MSVC)

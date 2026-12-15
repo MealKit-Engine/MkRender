@@ -311,6 +311,7 @@ private:
     bool coeditBlocks(const char* what); // true (and a notice) when a session is on: the thing is not part of a session yet
     void coeditFrame();                  // network, notices, script
     void drawCoeditPopup();
+    void drawPeerSelections(); // the other editors' selections: a ring and their name on each object
     std::string coeditHash() const;
     void coeditNotice(const std::string& text);
     std::string m_coeditNotice;
@@ -321,6 +322,8 @@ private:
     bool m_coeditLan = false;
     std::deque<std::string> m_script;
     int m_scriptWait = 0;
+    int m_scriptDrag = 0;
+    uint64_t m_scriptSleepUntil = 0;
     bool m_scriptDone = false;
     SceneEdit m_edit{m_scene}; // every change of m_scene goes through it (SceneEdit.h)
     std::string m_savedText;

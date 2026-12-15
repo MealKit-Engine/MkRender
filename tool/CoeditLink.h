@@ -41,6 +41,13 @@ public:
     uint16_t port() const { return m_port; }
     const std::string& token() const { return m_token; }
     size_t participants() const;
+    // Where this editor is (the selected ids, "3,7"): sent when it changes, and now and then so that late joiners see it
+    void setPresence(const std::string& text);
+    struct Remote {
+        std::string name, text;
+    };
+    const std::map<uint32_t, Remote>& others() const { return m_others; }
+    uint32_t me() const { return m_me; }
     // Short messages for the user (a lost line, a dropped connection), oldest first
     std::string takeNotice();
 
@@ -65,6 +72,9 @@ private:
     mkcontract::coedit::IdPool m_ids;
     std::deque<mkcontract::coedit::ServerEvent> m_events;
     std::deque<std::string> m_notices;
+    std::map<uint32_t, Remote> m_others; // the other editors and what they have selected
+    std::string m_presence;
+    Clock::time_point m_presenceSent{};
     // host
     std::unique_ptr<mkcontract::coedit::Server> m_server;
     mkcontract::coedit::net::Listener m_listener;

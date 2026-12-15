@@ -33,6 +33,7 @@ public:
 private:
     Handle m_socket = kNone;
     std::string m_in, m_out;
+    std::vector<std::string> m_ready; // lines read while sending: handed out by the next poll()
 };
 
 class Listener {

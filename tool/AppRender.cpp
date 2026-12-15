@@ -574,6 +574,7 @@ void App::frame(f64 dt) {
     coeditFrame();
     drawMenu();
     drawCoeditPopup();
+    drawPeerSelections();
     ImGui::DockSpaceOverViewport(dockspace, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
     const ImGuiIO& io = ImGui::GetIO();
     if (const ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dockspace)) {

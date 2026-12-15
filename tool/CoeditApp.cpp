@@ -92,6 +92,11 @@ void App::coeditFrame() {
         if (!m_coedit.active()) m_edit.reset(); // the host went away: the scene stays as it is
         for (std::string n = m_coedit.takeNotice(); !n.empty(); n = m_coedit.takeNotice()) coeditNotice(n);
     }
+    if (m_coedit.active()) {
+        std::string selected;
+        for (u32 id : m_selection) selected += (selected.empty() ? "" : ",") + std::to_string(id);
+        m_coedit.setPresence(selected);
+    }
     // Script: one line a frame, after the window is up
     if (m_script.empty() || m_scriptDone) return;
     if (m_scriptWait > 0) {
@@ -99,6 +104,15 @@ void App::coeditFrame() {
         return;
     }
     const std::string line = m_script.front();
+    static const bool trace = std::getenv("MKRENDER_SCRIPT_TRACE") != nullptr; // one line a second: where the script waits
+    static int traced = 0;
+    if (trace && ++traced % 60 == 0) {
+        const Entity* one = m_scene.find(1);
+        std::printf("SCRIPT-TRACE waiting at '%s' (unconfirmed %zu, entity 1 position %s)\n", line.substr(0, 40).c_str(), m_edit.unconfirmed(),
+                    one ? floatsText(&one->position.x, 3).c_str() : "-");
+        for (const auto& [cseq, op] : m_edit.unconfirmedWithNumbers()) std::printf("  unconfirmed cseq %u: %s\n", cseq, mkcontract::coedit::opText(op).substr(0, 80).c_str());
+        std::fflush(stdout);
+    }
     std::istringstream words(line);
     std::string word;
     words >> word;
@@ -109,12 +123,66 @@ void App::coeditFrame() {
     if (word == "wait") {
         m_scriptWait = std::atoi(rest.c_str());
         done();
+    } else if (word == "sleep") { // wall-clock milliseconds (frames can be slow when a window is covered)
+        if (m_scriptSleepUntil == 0) m_scriptSleepUntil = SDL_GetTicks() + static_cast<Uint64>(std::atoi(rest.c_str()));
+        if (SDL_GetTicks() >= m_scriptSleepUntil) {
+            m_scriptSleepUntil = 0;
+            done();
+        }
     } else if (word == "wait-peers") { // until that many are in the session
         if (m_coedit.participants() >= static_cast<size_t>(std::atoi(rest.c_str()))) done();
     } else if (word == "wait-synced") { // until the server has confirmed everything of mine
         if (m_edit.unconfirmed() == 0) done();
     } else if (word == "wait-object") { // until an object exists (it came from another editor)
         if (m_scene.find(static_cast<u32>(std::atoi(rest.c_str())))) done();
+    } else if (word == "wait-others") { // until that many other editors have said where they are
+        if (m_coedit.others().size() >= static_cast<size_t>(std::atoi(rest.c_str()))) done();
+    } else if (word == "wait-other-selects") { // until another editor has this object selected
+        for (const auto& [peer, other] : m_coedit.others())
+            for (size_t from = 0; from < other.text.size();) {
+                const size_t comma = other.text.find(',', from);
+                if (std::strtoul(other.text.c_str() + from, nullptr, 10) == static_cast<unsigned long>(std::atoi(rest.c_str()))) {
+                    m_script.front() = "";
+                    break;
+                }
+                from = comma == std::string::npos ? other.text.size() : comma + 1;
+            }
+        if (m_script.front().empty()) done();
+    } else if (word == "select") {
+        m_selection.clear();
+        for (size_t from = 0; from < rest.size();) {
+            const size_t comma = rest.find(',', from);
+            m_selection.push_back(static_cast<u32>(std::strtoul(rest.c_str() + from, nullptr, 10)));
+            from = comma == std::string::npos ? rest.size() : comma + 1;
+        }
+        m_selected = m_selection.empty() ? 0 : m_selection.back();
+        done();
+    } else if (word == "drag") { // drag <id> <x0> <x1> <frames>: the position moves along x one step a frame, like a gizmo drag (one undo step)
+        std::istringstream args(rest);
+        u32 id = 0;
+        float x0 = 0, x1 = 0;
+        int frames = 1;
+        args >> id >> x0 >> x1 >> frames;
+        const int step = m_scriptDrag++;
+        const float x = x0 + (x1 - x0) * static_cast<float>(step + 1) / static_cast<float>(std::max(frames, 1));
+        Op op;
+        std::string error;
+        char value[64];
+        std::snprintf(value, sizeof(value), "%g 0 0", x);
+        if (mkcontract::coedit::parseOp("set\t" + std::to_string(id) + "\tposition\t" + value, op, error)) m_edit.applyOpen(op);
+        if (step + 1 >= frames) {
+            m_edit.commit();
+            m_scriptDrag = 0;
+            done();
+        }
+        return;
+    } else if (word == "wait-x") { // wait-x <id> <x>: until the object's position x has reached x (a followed drag may skip values between frames)
+        std::istringstream args(rest);
+        u32 id = 0;
+        float x = 0;
+        args >> id >> x;
+        const Entity* e = m_scene.find(id);
+        if (e && e->position.x >= x) done();
     } else if (word == "wait-line") { // until "<id> <key> <value>" (tab separated, the line as the scene writer writes it) is there
         std::istringstream args(rest);
         u32 id = 0;
@@ -177,6 +245,26 @@ void App::loadScript(const std::string& path) {
         if (!line.empty()) m_script.push_back(line);
     }
     if (m_script.empty()) log("Script: nothing in " + path);
+}
+
+void App::drawPeerSelections() {
+    if (!m_coedit.active()) return;
+    static const ImU32 colors[] = {IM_COL32(255, 160, 60, 235), IM_COL32(110, 220, 120, 235), IM_COL32(220, 120, 255, 235), IM_COL32(90, 200, 255, 235), IM_COL32(255, 110, 130, 235)};
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    for (const auto& [peer, other] : m_coedit.others()) {
+        const ImU32 color = colors[peer % (sizeof(colors) / sizeof(colors[0]))];
+        for (size_t from = 0; from < other.text.size();) {
+            const size_t comma = other.text.find(',', from);
+            const u32 id = static_cast<u32>(std::strtoul(other.text.substr(from, comma == std::string::npos ? std::string::npos : comma - from).c_str(), nullptr, 10));
+            from = comma == std::string::npos ? other.text.size() : comma + 1;
+            const Entity* e = m_scene.find(id);
+            if (!e) continue;
+            f32 x, y;
+            if (!project(worldTransform(m_scene, *e).position, x, y)) continue;
+            dl->AddCircle({x, y}, 11.0f, color, 0, 2.5f);
+            dl->AddText({x + 14.0f, y - 8.0f}, color, other.name.c_str());
+        }
+    }
 }
 
 void App::drawCoeditPopup() {

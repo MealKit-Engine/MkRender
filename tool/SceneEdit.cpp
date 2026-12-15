@@ -162,6 +162,14 @@ bool SceneEdit::applyOp(Scene& scene, const Op& op, std::string* why) {
         }
         return unsetEntityLine(*e, op.key, why);
     }
+    case OpType::Elem: {
+        Entity* e = scene.find(op.id);
+        if (!e) return drop(why, "no such entity");
+        if (op.key.compare(0, 6, "field ") != 0) return drop(why, "not a field");
+        for (auto& [path, value] : e->fields)
+            if (path == op.key.substr(6)) return mkcontract::coedit::applyElem(value, op.how, op.before, op.value) ? true : drop(why, "index is outside the list");
+        return drop(why, "no such field");
+    }
     case OpType::Create: {
         if (!op.id || scene.find(op.id)) return drop(why, "id is taken");
         Doc block;
@@ -224,6 +232,25 @@ bool SceneEdit::inverse(const Op& fwd, Op& inv) const {
                     inv.before = static_cast<u32>(i + 1);
                     break;
                 }
+        }
+        return true;
+    }
+    case OpType::Elem: {
+        std::string text;
+        if (fwd.how.size() != 2 || !m_scene.find(fwd.id) || !lineOf(m_scene, fwd.id, fwd.key, text)) return false;
+        const std::vector<std::string> items = mkcontract::coedit::splitList(text, fwd.how[1]);
+        const char sep = fwd.how[1];
+        if (fwd.how[0] == 's') {
+            if (fwd.before >= items.size() || items[fwd.before] == fwd.value) return false;
+            inv = Op{OpType::Elem, fwd.id, fwd.key, items[fwd.before], fwd.before, fwd.how};
+        } else if (fwd.how[0] == 'i') {
+            if (fwd.before > items.size()) return false;
+            inv = Op{OpType::Elem, fwd.id, fwd.key, {}, fwd.before, std::string("d") + sep};
+        } else if (fwd.how[0] == 'd') {
+            if (fwd.before >= items.size()) return false;
+            inv = Op{OpType::Elem, fwd.id, fwd.key, items[fwd.before], fwd.before, std::string("i") + sep};
+        } else {
+            return false;
         }
         return true;
     }
@@ -298,6 +325,13 @@ bool SceneEdit::stillAsLeft(const Op& op) const {
     case OpType::Unset: {
         std::string now;
         return (!op.id || m_scene.find(op.id)) && !lineOf(m_scene, op.id, op.key, now);
+    }
+    case OpType::Elem: {
+        std::string text;
+        if (!m_scene.find(op.id) || !lineOf(m_scene, op.id, op.key, text) || op.how.size() != 2) return false;
+        const std::vector<std::string> items = mkcontract::coedit::splitList(text, op.how[1]);
+        if (op.how[0] == 'd') return true; // nothing left to look at
+        return op.before < items.size() && (op.how[0] == 'i' ? true : items[op.before] == op.value);
     }
     case OpType::Create: return m_scene.find(op.id) != nullptr;
     case OpType::Delete: return m_scene.find(op.id) == nullptr;
@@ -381,6 +415,40 @@ void SceneEdit::update(const Environment& before, const Environment& after) {
 }
 
 void SceneEdit::setField(u32 id, const std::string& key, const std::string& value) { apply({OpType::Set, id, "field " + key, value, 0}); }
+
+void SceneEdit::setList(u32 id, const std::string& key, char sep, const std::string& text) {
+    const Entity* e = m_scene.find(id);
+    const bool has = e && std::any_of(e->fields.begin(), e->fields.end(), [&](const auto& f) { return f.first == key; });
+    if (!has) {
+        setField(id, key, text);
+        return;
+    }
+    const std::vector<std::string> now = mkcontract::coedit::splitList(e->field(key), sep);
+    const std::vector<std::string> next = mkcontract::coedit::splitList(text, sep);
+    const std::string fieldKey = "field " + key;
+    const auto elem = [&](char kind, size_t at, const std::string& value) { return Op{OpType::Elem, id, fieldKey, value, static_cast<u32>(at), std::string(1, kind) + sep}; };
+    if (now == next) return;
+    if (now.size() == next.size()) {
+        size_t differing = 0;
+        for (size_t i = 0; i < now.size(); ++i) differing += now[i] != next[i];
+        if (differing <= 64) {
+            for (size_t i = 0; i < now.size(); ++i)
+                if (now[i] != next[i]) apply(elem('s', i, next[i]));
+            return;
+        }
+    } else if (next.size() == now.size() + 1 || now.size() == next.size() + 1) {
+        const bool longer = next.size() > now.size();
+        const std::vector<std::string>& big = longer ? next : now;
+        const std::vector<std::string>& small = longer ? now : next;
+        size_t k = 0;
+        while (k < small.size() && big[k] == small[k]) ++k;
+        if (std::equal(small.begin() + static_cast<std::ptrdiff_t>(k), small.end(), big.begin() + static_cast<std::ptrdiff_t>(k) + 1)) {
+            apply(longer ? elem('i', k, big[k]) : elem('d', k, {}));
+            return;
+        }
+    }
+    setField(id, key, text);
+}
 
 void SceneEdit::removeField(u32 id, const std::string& key) { apply({OpType::Unset, id, "field " + key, {}, 0}); }
 

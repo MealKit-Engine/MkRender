@@ -358,7 +358,7 @@ bool App::tilePaintInput(bool free) {
         const int wanted = erase ? -1 : std::clamp(m_tile, 0, g.columns * g.rows - 1);
         if (cell != wanted) {
             cell = wanted;
-            m_edit.setField(e.id, "cells", formatTileCells(tiles, g.width, g.height));
+            m_edit.setList(e.id, "cells", ' ', formatTileCells(tiles, g.width, g.height));
         }
     }
     // Outline of the hovered cell
@@ -678,7 +678,7 @@ void App::drawPathHandles() {
     if (changed) {
         std::vector<Vec3> rounded = points;
         for (Vec3& p : rounded) p = {std::round(p.x * 1000.0f) / 1000.0f, std::round(p.y * 1000.0f) / 1000.0f, std::round(p.z * 1000.0f) / 1000.0f};
-        m_edit.setField(e->id, "points", formatPathPoints(rounded));
+        m_edit.setList(e->id, "points", ';', formatPathPoints(rounded));
     }
     dl->PopClipRect();
 }

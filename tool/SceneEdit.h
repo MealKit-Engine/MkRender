@@ -32,12 +32,16 @@ public:
     void setField(u32 id, const std::string& key, const std::string& value);
     void removeField(u32 id, const std::string& key);
     void setTransform(u32 id, const Transform& local);  // position, rotation and scale relative to the parent
+    // A list in a field (tile cells " ", path points ";"): the field becomes `text`. What differs is sent as element ops (a cell, a point)
+    // so that two editors changing different elements keep both; a bigger or unclear difference is the whole field
+    void setList(u32 id, const std::string& key, char separator, const std::string& text);
     void setParent(u32 id, u32 parent);                  // the line only: keep the world position by setting the transform too (App::reparent)
     void setFolder(u32 id, const std::string& folder);
     u32 create(Entity e, u32 before = 0);                // id 0: the next free id. Returns the id (0: not created)
     void remove(u32 id);                                 // one object; its children go to the top level
     void removeSubtree(u32 id);                          // the object and everything under it, children first
     void move(u32 id, u32 before);                       // in front of `before` (0: last)
+    bool applyOpen(const Op& op) { return apply(op); }   // part of the open step (a drag): commit() closes it
     bool applyStep(const Op& op);                        // one op as a step of its own (scripts, tests). false: dropped
     void replace(const Scene& next);                     // the whole scene becomes `next`, as ops (undo goes back)
 

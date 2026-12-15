@@ -50,9 +50,9 @@ quit
 for n, t in (("a", a), ("b", b)):
     open(f"{work}/{n}.txt", "w").write(t)
 
-pa = subprocess.Popen([binary, "--coedit-host", port, "--script", f"{work}/a.txt", "--check-edits"], stdout=open(f"{work}/a.log", "w"), stderr=subprocess.STDOUT)
+pa = subprocess.Popen([binary, "--no-present", "--window-rect", "0,0,700,450", "--coedit-host", port, "--script", f"{work}/a.txt", "--check-edits"], stdout=open(f"{work}/a.log", "w"), stderr=subprocess.STDOUT)
 time.sleep(3)
-pb = subprocess.Popen([binary, "--coedit-join", f"127.0.0.1:{port}", "--script", f"{work}/b.txt", "--check-edits"], stdout=open(f"{work}/b.log", "w"), stderr=subprocess.STDOUT)
+pb = subprocess.Popen([binary, "--no-present", "--window-rect", "720,0,700,450", "--coedit-join", f"127.0.0.1:{port}", "--script", f"{work}/b.txt", "--check-edits"], stdout=open(f"{work}/b.log", "w"), stderr=subprocess.STDOUT)
 for p in (pa, pb):
     try:
         p.wait(timeout=120)

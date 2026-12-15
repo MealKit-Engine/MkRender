@@ -56,12 +56,12 @@ def check(name, ok, detail=""):
     print(("PASS " if ok else "FAIL ") + name + (" (" + detail + ")" if detail else ""))
 
 # a joiner with the wrong token is refused
-pa = subprocess.Popen([binary, "--coedit-lan", port, "--coedit-token", token, "--script", f"{work}/a.txt", "--check-edits"], stdout=open(f"{work}/a.log", "w"), stderr=subprocess.STDOUT)
+pa = subprocess.Popen([binary, "--no-present", "--window-rect", "0,0,700,450", "--coedit-lan", port, "--coedit-token", token, "--script", f"{work}/a.txt", "--check-edits"], stdout=open(f"{work}/a.log", "w"), stderr=subprocess.STDOUT)
 time.sleep(3)
 bad = subprocess.Popen([binary, "--coedit-join", f"127.0.0.1:{port}", "--coedit-token", "wrong", "--script", f"{work}/none.txt", "--frames", "30"], stdout=open(f"{work}/bad.log", "w"), stderr=subprocess.STDOUT)
 bad.wait(timeout=60)
 check("a wrong room token is refused", "wrong room token" in open(f"{work}/bad.log").read())
-pb = subprocess.Popen([binary, "--coedit-join", f"127.0.0.1:{port}", "--coedit-token", token, "--script", f"{work}/b.txt", "--check-edits"], stdout=open(f"{work}/b.log", "w"), stderr=subprocess.STDOUT)
+pb = subprocess.Popen([binary, "--no-present", "--window-rect", "720,0,700,450", "--coedit-join", f"127.0.0.1:{port}", "--coedit-token", token, "--script", f"{work}/b.txt", "--check-edits"], stdout=open(f"{work}/b.log", "w"), stderr=subprocess.STDOUT)
 for p in (pa, pb):
     try:
         p.wait(timeout=150)

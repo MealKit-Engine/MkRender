@@ -1,1 +1,1 @@
-mkcontract v0.8.0 (3fef48b) from https://github.com/MealKit-Engine/MealKit-Contract
+mkcontract v0.9.0 (889d73a) from https://github.com/MealKit-Engine/MealKit-Contract

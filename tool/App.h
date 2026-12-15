@@ -51,8 +51,8 @@ public:
     void setLightingModel(LightingModel model);
     void setDebugView(DebugView view) { m_debugView = view; } // --view-mode
     // Co-edit session (CoeditLink.h): this window hosts one on 127.0.0.1:<port> or joins one; --script runs a test script, one line a frame
-    bool coeditHost(unsigned port);
-    bool coeditJoin(const std::string& address);
+    bool coeditHost(unsigned port, bool lan = false, const std::string& token = {}); // lan: other computers may join (with the room token shown in the menu bar)
+    bool coeditJoin(const std::string& address, const std::string& token = {});
     void coeditLeave();
     bool coeditActive() const { return m_coedit.active(); }
     void loadScript(const std::string& path);
@@ -317,6 +317,8 @@ private:
     f64 m_coeditNoticeUntil = 0;
     int m_coeditAsk = 0; // 1 host, 2 join: the dialog to open
     char m_coeditText[64] = "";
+    char m_coeditToken[32] = "";
+    bool m_coeditLan = false;
     std::deque<std::string> m_script;
     int m_scriptWait = 0;
     bool m_scriptDone = false;

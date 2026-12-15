@@ -357,9 +357,9 @@ bool loadPrefab(const std::string& path, Scene& out, std::string& error) {
     return readScene(text, out, error, nullptr);
 }
 
-std::vector<u32> placePrefab(Scene& scene, const Scene& prefab, const Transform& at) {
+std::vector<u32> placePrefab(Scene& scene, const Scene& prefab, const Transform& at, const std::vector<u32>& ids) {
     std::vector<std::pair<u32, u32>> remap;
-    for (const Entity& e : prefab.entities) remap.push_back({e.id, scene.nextId++});
+    for (size_t i = 0; i < prefab.entities.size(); ++i) remap.push_back({prefab.entities[i].id, i < ids.size() ? ids[i] : scene.nextId++});
     const auto mapped = [&](u32 id) {
         for (const auto& [from, to] : remap)
             if (from == id) return to;

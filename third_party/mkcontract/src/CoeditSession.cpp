@@ -29,13 +29,14 @@ bool number(std::string_view s, T& out) {
 
 } // namespace
 
-Server::Server(const std::string& sceneText, std::string hash, uint32_t idBlock) : m_hash(std::move(hash)), m_idBlock(idBlock ? idBlock : 1000) {
+Server::Server(const std::string& sceneText, std::string hash, uint32_t idBlock, std::string token)
+    : m_hash(std::move(hash)), m_idBlock(idBlock ? idBlock : 1000), m_token(std::move(token)) {
     m_valid = m_doc.parse(sceneText, m_error);
     for (uint32_t id : m_doc.ids()) m_nextIds = std::max(m_nextIds, id + 1);
 }
 
 void Server::broadcast(std::vector<Out>& out, const std::string& line) const {
-    for (const auto& [peer, name] : m_joined) out.push_back({peer, line});
+    for (const auto& [transport, member] : m_joined) out.push_back({transport, line});
 }
 
 std::vector<Server::Out> Server::grant(uint32_t peer, const char* what) {
@@ -47,45 +48,95 @@ std::vector<Server::Out> Server::grant(uint32_t peer, const char* what) {
 std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
     std::vector<Out> out;
     const std::vector<std::string_view> p = parts(line);
-    const bool in = m_joined.count(peer) != 0;
+    const auto joined = m_joined.find(peer);
+    const bool in = joined != m_joined.end();
     if (p[0] == "hello") {
         if (in || !m_valid) return out;
         uint32_t proto = 0;
-        std::string hash, name;
-        if (p.size() < 4 || !number(p[1], proto) || !unescapeText(p[2], hash) || !unescapeText(p[3], name)) {
-            out.push_back({peer, "reject\tbad hello"});
+        std::string hash, name, token, clientId;
+        if (p.size() < 7 || !number(p[1], proto) || !unescapeText(p[2], hash) || !unescapeText(p[3], name) || !unescapeText(p[4], token) ||
+            !unescapeText(p[5], clientId)) {
+            out.push_back({peer, "reject\t" + escapeText("bad hello")});
             return out;
         }
         if (proto != kProtocol) {
             out.push_back({peer, "reject\t" + escapeText("another co-edit protocol version")});
             return out;
         }
+        if (!m_token.empty() && token != m_token) {
+            out.push_back({peer, "reject\t" + escapeText("wrong room token")});
+            return out;
+        }
         if (hash != m_hash) {
             out.push_back({peer, "reject\t" + escapeText("another editor version or object kinds (" + hash + " | " + m_hash + ")")});
             return out;
         }
-        m_joined[peer] = name;
-        const uint32_t start = m_nextIds;
-        m_nextIds += m_idBlock;
-        out.push_back({peer, "welcome\t" + std::to_string(peer) + "\t" + std::to_string(m_seq) + "\t" + std::to_string(start) + "\t" +
-                                 std::to_string(m_idBlock) + "\t" + std::to_string(m_joined.size()) + "\t" + escapeText(m_doc.text())});
-        for (const auto& [other, otherName] : m_joined)
+        uint32_t last = 0;
+        const bool resume = !p[6].empty() && number(p[6], last);
+        uint32_t id = 0;
+        bool known = false;
+        for (auto& [number_, member] : m_members)
+            if (member.clientId == clientId && clientId != "-") {
+                id = number_;
+                known = true;
+            }
+        if (resume) {
+            const bool covered = known && last <= m_seq && (m_log.empty() ? last == m_seq : last + 1 >= m_log.front().seq);
+            if (!covered) {
+                out.push_back({peer, "reject\t" + escapeText("cannot continue the old session (too long ago): join again")});
+                return out;
+            }
+            Member& member = m_members[id];
+            if (member.bound) m_joined.erase(member.transport); // the old connection of this editor is gone
+            member.bound = true;
+            member.transport = peer;
+            m_joined[peer] = id;
+            out.push_back({peer, "resumed\t" + std::to_string(id) + "\t" + std::to_string(m_seq) + "\t" + std::to_string(m_joined.size())});
+            for (const Logged& l : m_log)
+                if (l.seq > last) out.push_back({peer, l.line});
+        } else {
+            if (!known) {
+                id = m_nextMember++;
+                if (m_members.size() > 256) // forget the ones that left long ago
+                    for (auto it = m_members.begin(); it != m_members.end();) it = it->second.bound ? std::next(it) : m_members.erase(it);
+            } else if (m_members[id].bound) {
+                m_joined.erase(m_members[id].transport);
+            }
+            Member& member = m_members[id];
+            member = Member{name, clientId, 0, true, peer};
+            m_joined[peer] = id;
+            const uint32_t start = m_nextIds;
+            m_nextIds += m_idBlock;
+            out.push_back({peer, "welcome\t" + std::to_string(id) + "\t" + std::to_string(m_seq) + "\t" + std::to_string(start) + "\t" +
+                                     std::to_string(m_idBlock) + "\t" + std::to_string(m_joined.size()) + "\t" + escapeText(m_doc.text())});
+        }
+        for (const auto& [other, otherId] : m_joined)
             if (other != peer) out.push_back({other, "peers\t" + std::to_string(m_joined.size())});
         return out;
     }
     if (!in) return out;
+    const uint32_t me = joined->second;
     if (p[0] == "op") {
         uint32_t cseq = 0;
         std::string text, error;
         Op op;
         if (p.size() < 3 || !number(p[1], cseq) || !unescapeText(p[2], text) || !parseOp(text, op, error)) return out; // not an op: ignored
+        Member& member = m_members[me];
+        if (cseq <= member.lastCseq) return out; // sent again after a reconnect: the server has it already (the answer is in the log)
+        member.lastCseq = cseq;
         const bool ok = m_doc.apply(op);
         if (!ok) ++m_dropped;
         ++m_seq;
-        broadcast(out, "op\t" + std::to_string(m_seq) + "\t" + std::to_string(peer) + "\t" + std::to_string(cseq) + "\t" + (ok ? "1" : "0") + "\t" + escapeText(text));
+        const std::string message = "op\t" + std::to_string(m_seq) + "\t" + std::to_string(me) + "\t" + std::to_string(cseq) + "\t" + (ok ? "1" : "0") + "\t" + escapeText(text);
+        m_log.push_back({m_seq, message});
+        if (m_log.size() > kLogOps) m_log.pop_front();
+        broadcast(out, message);
     } else if (p[0] == "ids") {
         return grant(peer, "ids");
+    } else if (p[0] == "ping") {
+        out.push_back({peer, "peers\t" + std::to_string(m_joined.size())});
     } else if (p[0] == "bye") {
+        m_members[me].clientId = "-"; // left on purpose: no coming back to the old place
         return disconnect(peer);
     }
     return out;
@@ -93,7 +144,10 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
 
 std::vector<Server::Out> Server::disconnect(uint32_t peer) {
     std::vector<Out> out;
-    if (!m_joined.erase(peer)) return out;
+    const auto it = m_joined.find(peer);
+    if (it == m_joined.end()) return out;
+    m_members[it->second].bound = false;
+    m_joined.erase(it);
     broadcast(out, "peers\t" + std::to_string(m_joined.size()));
     return out;
 }
@@ -110,6 +164,9 @@ bool parseServerLine(std::string_view line, ServerEvent& out, std::string& error
         if (p.size() < 7 || !number(p[1], e.peer) || !number(p[2], e.seq) || !number(p[3], e.idStart) || !number(p[4], e.idCount) ||
             !number(p[5], e.peers) || !unescapeText(p[6], e.text))
             return fail("bad welcome");
+    } else if (p[0] == "resumed") {
+        e.kind = ServerEvent::Kind::Resumed;
+        if (p.size() < 4 || !number(p[1], e.peer) || !number(p[2], e.seq) || !number(p[3], e.peers)) return fail("bad resumed");
     } else if (p[0] == "reject") {
         e.kind = ServerEvent::Kind::Reject;
         if (p.size() > 1) unescapeText(p[1], e.text);
@@ -134,9 +191,11 @@ bool parseServerLine(std::string_view line, ServerEvent& out, std::string& error
     return true;
 }
 
-std::string helloLine(const std::string& hash, const std::string& name) {
-    return "hello\t" + std::to_string(kProtocol) + "\t" + escapeText(hash) + "\t" + escapeText(name);
+std::string helloLine(const std::string& hash, const std::string& name, const std::string& token, const std::string& clientId, int64_t lastSeq) {
+    return "hello\t" + std::to_string(kProtocol) + "\t" + escapeText(hash) + "\t" + escapeText(name) + "\t" + escapeText(token) + "\t" + escapeText(clientId) +
+           "\t" + (lastSeq < 0 ? std::string() : std::to_string(lastSeq));
 }
+std::string pingLine() { return "ping"; }
 std::string opLine(uint32_t cseq, const Op& op) { return "op\t" + std::to_string(cseq) + "\t" + escapeText(opText(op)); }
 std::string idsLine() { return "ids"; }
 std::string byeLine() { return "bye"; }

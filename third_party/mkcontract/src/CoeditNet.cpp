@@ -208,7 +208,7 @@ std::vector<std::string> Connection::poll() {
     return lines;
 }
 
-bool Listener::listen(uint16_t port, std::string& error) {
+bool Listener::listen(uint16_t port, std::string& error, bool lan) {
     close();
     if (!startup()) {
         error = "sockets are not available";
@@ -226,10 +226,10 @@ bool Listener::listen(uint16_t port, std::string& error) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(0x7F000001u); // 127.0.0.1 only
+    addr.sin_addr.s_addr = htonl(lan ? INADDR_ANY : 0x7F000001u); // 127.0.0.1 unless asked
     if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || ::listen(s, 8) != 0 || !setNonBlocking(s)) {
         closeSock(s);
-        error = "cannot listen on 127.0.0.1:" + std::to_string(port);
+        error = "cannot listen on port " + std::to_string(port) + " (is it used by another program, or blocked by the firewall?)";
         return false;
     }
     socklen_t len = sizeof(addr);

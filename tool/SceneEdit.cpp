@@ -249,7 +249,6 @@ bool SceneEdit::inverse(const Op& fwd, Op& inv) const {
 }
 
 bool SceneEdit::apply(const Op& fwd) {
-    if (m_session && fwd.type == OpType::Move) return false; // reordering is not part of a session yet
     Op inv;
     if (!inverse(fwd, inv)) return false;
     if (!applyOp(m_scene, fwd)) return false;

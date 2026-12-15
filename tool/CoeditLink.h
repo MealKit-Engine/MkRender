@@ -5,34 +5,41 @@
 #include <mkcontract/CoeditNet.h>
 #include <mkcontract/CoeditSession.h>
 
+#include <chrono>
 #include <deque>
 #include <map>
 #include <memory>
 #include <string>
 
 // A co-edit session of this window (docs: notes/REALTIME_COEDIT_DESIGN, MealKit-Contract "Co-edit session"): the host runs the ordering
-// server and a listener on 127.0.0.1 and takes part itself; a joiner connects to a host. poll() once a frame does all the network work
-// and hands the server's ops to the edit API.
+// server and a listener and takes part itself; a joiner connects to a host. poll() once a frame does all the network work
+// and hands the server's ops to the edit API. A joiner whose connection breaks keeps editing and connects again every second:
+// the server gives it the ops it missed and the changes it made meanwhile are sent again.
 namespace mkrender::tool {
 
 class CoeditLink {
 public:
     enum class Mode { Off, Host, Join };
 
-    // The host's scene text is the session's start. false: error says why (port taken...)
-    bool host(const std::string& sceneText, const std::string& hash, uint16_t port, std::string& error);
+    // The host's scene text is the session's start. lan: other computers may join (needs a token: made here when `token` is empty)
+    bool host(const std::string& sceneText, const std::string& hash, uint16_t port, bool lan, std::string token, std::string& error);
     // Connects, says hello and waits for the scene (up to a few seconds). sceneText: the host's scene as of now
-    bool join(const std::string& address, const std::string& hash, std::string& error, std::string& sceneText);
+    bool join(const std::string& address, const std::string& hash, const std::string& token, std::string& error, std::string& sceneText);
     // After the scene is in place (and edit.reset() was called): ops flow both ways
     void attach(SceneEdit& edit);
     void stop();
 
     // Network and the server's ops for the editor; call once a frame
     void poll();
+    // Test aid: breaks the connection of a joiner as a network failure would (it then comes back by itself)
+    void dropConnection();
 
     Mode mode() const { return m_mode; }
     bool active() const { return m_mode != Mode::Off; }
+    bool lan() const { return m_lan; }
+    bool reconnecting() const { return m_mode == Mode::Join && !m_link.open(); }
     uint16_t port() const { return m_port; }
+    const std::string& token() const { return m_token; }
     size_t participants() const;
     // Short messages for the user (a lost line, a dropped connection), oldest first
     std::string takeNotice();
@@ -42,12 +49,19 @@ private:
     void route(const std::vector<mkcontract::coedit::Server::Out>& out);
     void handle(const mkcontract::coedit::ServerEvent& ev);
     void pushLine(const std::string& line);
+    void tryReconnect();
+    void resendUnconfirmed();
+    void leave(const std::string& why);
 
+    using Clock = std::chrono::steady_clock;
     Mode m_mode = Mode::Off;
     SceneEdit* m_edit = nullptr;
     uint16_t m_port = 0;
+    bool m_lan = false;
+    std::string m_token, m_hash, m_address, m_clientId;
     uint32_t m_me = 0;
     uint32_t m_peers = 1;
+    uint64_t m_lastSeq = 0;
     mkcontract::coedit::IdPool m_ids;
     std::deque<mkcontract::coedit::ServerEvent> m_events;
     std::deque<std::string> m_notices;
@@ -58,6 +72,10 @@ private:
     uint32_t m_nextPeer = 1;
     // join
     mkcontract::coedit::net::Connection m_link;
+    Clock::time_point m_lastHeard, m_lastPing, m_nextTry, m_lostAt;
+    bool m_silentNotice = false;
+    bool m_resuming = false;
+    bool m_lost = false;
 };
 
 } // namespace mkrender::tool

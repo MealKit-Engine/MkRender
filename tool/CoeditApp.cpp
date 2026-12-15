@@ -37,23 +37,23 @@ bool App::coeditBlocks(const char* what) {
     return true;
 }
 
-bool App::coeditHost(unsigned port) {
+bool App::coeditHost(unsigned port, bool lan, const std::string& token) {
     if (m_coedit.active()) return false;
     std::string error;
-    if (!m_coedit.host(writeScene(m_scene), coeditHash(), static_cast<uint16_t>(port), error)) {
+    if (!m_coedit.host(writeScene(m_scene), coeditHash(), static_cast<uint16_t>(port), lan, token, error)) {
         coeditNotice("Cannot host: " + error);
         return false;
     }
     m_edit.reset();
     m_coedit.attach(m_edit);
-    log("Co-edit: hosting on 127.0.0.1:" + std::to_string(m_coedit.port()));
+    log(std::string("Co-edit: hosting on ") + (lan ? "port " : "127.0.0.1:") + std::to_string(m_coedit.port()) + (lan ? ", room token " + m_coedit.token() : std::string()));
     return true;
 }
 
-bool App::coeditJoin(const std::string& address) {
+bool App::coeditJoin(const std::string& address, const std::string& token) {
     if (m_coedit.active()) return false;
     std::string error, text;
-    if (!m_coedit.join(address, coeditHash(), error, text)) {
+    if (!m_coedit.join(address, coeditHash(), token, error, text)) {
         coeditNotice("Cannot join: " + error);
         return false;
     }
@@ -135,6 +135,11 @@ void App::coeditFrame() {
     } else if (word == "join") {
         coeditJoin(rest);
         done();
+    } else if (word == "drop") { // the network breaks (a joiner connects again by itself)
+        m_coedit.dropConnection();
+        done();
+    } else if (word == "wait-connected") {
+        if (m_coedit.active() && !m_coedit.reconnecting()) done();
     } else if (word == "op") {
         Op op;
         std::string error;
@@ -178,6 +183,8 @@ void App::drawCoeditPopup() {
     if (m_coeditAsk) {
         ImGui::OpenPopup("###coedit");
         std::snprintf(m_coeditText, sizeof(m_coeditText), "%s", m_coeditAsk == 1 ? "7777" : "127.0.0.1:7777");
+        m_coeditToken[0] = 0;
+        m_coeditLan = false;
         m_coeditAsk = -m_coeditAsk; // negative: the dialog is open (1 host, 2 join)
     }
     const std::string title = std::string(m_coeditAsk == -2 ? tr("Join co-edit") : tr("Host co-edit")) + "###coedit";
@@ -189,11 +196,14 @@ void App::drawCoeditPopup() {
     ImGui::TextUnformatted(host ? tr("Others on this computer join with 127.0.0.1:<port>.") : tr("The host's address and port."));
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     const bool enter = ImGui::InputText(host ? tr("Port") : tr("Address:port"), m_coeditText, sizeof(m_coeditText), ImGuiInputTextFlags_EnterReturnsTrue);
+    if (host) ImGui::Checkbox(tr("Let other computers join (LAN)"), &m_coeditLan);
+    else ImGui::InputText(tr("Room token"), m_coeditToken, sizeof(m_coeditToken));
+    if (host && m_coeditLan) ImGui::TextDisabled("%s", tr("A token is made for the session: tell it to the others. The firewall may ask to allow this program."));
     const bool valid = m_coeditText[0] != 0;
     ImGui::BeginDisabled(!valid);
     if (ImGui::Button(host ? tr("Host") : tr("Join")) || (enter && valid)) {
-        if (host) coeditHost(static_cast<unsigned>(std::atoi(m_coeditText)));
-        else coeditJoin(m_coeditText);
+        if (host) coeditHost(static_cast<unsigned>(std::atoi(m_coeditText)), m_coeditLan);
+        else coeditJoin(m_coeditText, m_coeditToken);
         m_coeditAsk = 0;
         ImGui::CloseCurrentPopup();
     }

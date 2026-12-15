@@ -1,7 +1,7 @@
 // MkRender executable: SDL3 window, mkrender drawing into it (DX12 or Vulkan, the backend MkRender was built with),
 // Dear ImGui panels drawn by mkrhi's ImGui backend. The actual screen is App (scene editor).
 //   MkRender [--project <MealKit project folder>] [--file <.scene|.gltf|.glb>] [file] [--select <id>[,<id>...]]
-//            [--command <name>] [--palette <text>] [--coedit-host <port> | --coedit-join <host:port>] [--script <file>]
+//            [--command <name>] [--palette <text>] [--coedit-host <port> | --coedit-lan <port> | --coedit-join <host:port> [--coedit-token <text>]] [--script <file>]
 //            [--lighting pbr|toon|unlit] [--debug-layer] [--frames N --capture <png>] [--bake-probes] [--grading-capture] [--editor-play] [--window <name>] [--lang ko|en] [--render-golden <shots.txt> <folder>] [--version]
 //   MkRender --check-terrain <file.png|file.scatter>   decodes and encodes with mkterrain: "TERRAIN same" when the bytes come back
 //   MkRender --check-edits ...            every frame, the scene must equal the scene text of the last check plus the edit ops recorded since (always on in debug builds)
@@ -162,7 +162,9 @@ int main(int argc, char** argv) {
     bool debugLayer = false;
     int lighting = -1;
     int viewMode = 0; // --view-mode: render::DebugView (0 lit)
-    int coeditHost = -1;          // --coedit-host <port>
+    int coeditHost = -1;          // --coedit-host <port> (this computer only), --coedit-lan <port> (other computers too, with a room token)
+    bool coeditLan = false;
+    std::string coeditToken;      // --coedit-token <text>: the room token to join with (or to host with: else one is made)
     std::string coeditJoin, scriptFile; // --coedit-join <host:port>, --script <file> (test script, one line a frame: CoeditApp.cpp)
     bool checkEdits = false;      // --check-edits: compare the scene with the recorded edit ops every frame (always on in debug builds)
     int pixelX = -1, pixelY = -1; // --pixel x,y: pixel inspector at that window pixel
@@ -175,6 +177,8 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--debug-layer") == 0) debugLayer = true;
         else if (std::strcmp(argv[i], "--check-edits") == 0) checkEdits = true;
         else if (std::strcmp(argv[i], "--coedit-host") == 0 && i + 1 < argc) coeditHost = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--coedit-lan") == 0 && i + 1 < argc) coeditHost = std::atoi(argv[++i]), coeditLan = true;
+        else if (std::strcmp(argv[i], "--coedit-token") == 0 && i + 1 < argc) coeditToken = argv[++i];
         else if (std::strcmp(argv[i], "--coedit-join") == 0 && i + 1 < argc) coeditJoin = argv[++i];
         else if (std::strcmp(argv[i], "--script") == 0 && i + 1 < argc) scriptFile = argv[++i];
         else if (std::strcmp(argv[i], "--bake-probes") == 0) bakeProbes = true;
@@ -286,8 +290,8 @@ int main(int argc, char** argv) {
         else app.addToSelection(static_cast<mkrender::u32>(id));
         c = *end == ',' ? end + 1 : end;
     }
-    if (coeditHost >= 0) app.coeditHost(static_cast<unsigned>(coeditHost));
-    else if (!coeditJoin.empty()) app.coeditJoin(coeditJoin);
+    if (coeditHost >= 0) app.coeditHost(static_cast<unsigned>(coeditHost), coeditLan, coeditToken);
+    else if (!coeditJoin.empty()) app.coeditJoin(coeditJoin, coeditToken);
     if (!scriptFile.empty()) app.loadScript(scriptFile);
     if (bakeProbes) app.bakeProbes();
     if (gradingCapture) app.requestGradingCapture();

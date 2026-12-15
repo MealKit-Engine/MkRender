@@ -387,6 +387,11 @@ std::string g_scratch;
 
 struct Peer {
     uint32_t id;
+    uint32_t transport; // the connection number: a new one after every reconnect
+    uint32_t me = 0;    // the number in the session (the server's answer to hello)
+    uint64_t lastSeq = 0;
+    bool online = true, resuming = false;
+    size_t reconnects = 0;
     Scene scene = startScene();
     SceneEdit edit{scene, 100000};
     mkcontract::coedit::IdPool ids;
@@ -395,21 +400,25 @@ struct Peer {
     std::vector<std::string> trace; // everything about object 8
     std::deque<std::string> recent; // the last server messages (for a report)
     mkcontract::coedit::Doc confirmed; // the server's ops in its order: the scene must always be this plus my unconfirmed ops
-    Peer(uint32_t number) : id(number) {}
+    Peer(uint32_t number) : id(number), transport(number) {}
 };
 
 bool g_reportedDivergence = false;
 u32 g_traceId = std::getenv("TRACE_ID") ? static_cast<u32>(std::atoi(std::getenv("TRACE_ID"))) : 8;
 
-void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6) {
+void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6, int reconnectEvery = 0) {
     using namespace mkcontract::coedit;
     g_reportedDivergence = false;
     Server server(kStart, "h");
     Peer a(1), b(2);
+    const bool flaky = reconnectEvery > 0;
     a.confirmed.parse(kStart, g_scratch);
     b.confirmed.parse(kStart, g_scratch);
     const auto route = [&](const std::vector<Server::Out>& out) {
-        for (const Server::Out& o : out) (o.peer == 1 ? a : b).inbox.push_back(o.line);
+        for (const Server::Out& o : out) {
+            if (o.peer == a.transport) a.inbox.push_back(o.line);
+            else if (o.peer == b.transport) b.inbox.push_back(o.line);
+        }
     };
     for (Peer* p : {&a, &b}) {
         p->edit.setSession(true);
@@ -418,14 +427,14 @@ void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6) {
         p->edit.onConflict = [p](const std::string&) { ++p->conflicts; };
         p->edit.allocateId = [p, &route, &server] {
             const u32 id = p->ids.take();
-            if (p->ids.left() < 100) route(server.receive(p->id, idsLine()));
+            if (p->ids.left() < 100 && p->online && !p->resuming) route(server.receive(p->transport, idsLine()));
             return id;
         };
         p->edit.onLocalOp = [p, &route, &server](uint32_t cseq, const Op& op) {
             if (op.id == g_traceId) p->trace.push_back("local cseq " + std::to_string(cseq) + " " + opText(op).substr(0, 60));
-            route(server.receive(p->id, opLine(cseq, op)));
+            if (p->online && !p->resuming) route(server.receive(p->transport, opLine(cseq, op)));
         };
-        route(server.receive(p->id, helloLine("h", "peer")));
+        route(server.receive(p->transport, helloLine("h", "peer", "", "c" + std::to_string(p->id))));
     }
     const auto deliver = [&](Peer& p) {
         const std::string line = p.inbox.front();
@@ -434,12 +443,18 @@ void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6) {
         std::string error;
         CHECK(parseServerLine(line, ev, error));
         if (ev.kind == ServerEvent::Kind::Welcome || ev.kind == ServerEvent::Kind::Ids) p.ids.add(ev.idStart, ev.idCount);
-        else if (ev.kind == ServerEvent::Kind::Op) {
+        if (ev.kind == ServerEvent::Kind::Welcome) p.me = ev.peer, p.lastSeq = ev.seq;
+        if (ev.kind == ServerEvent::Kind::Reject) CHECK(false);
+        if (ev.kind == ServerEvent::Kind::Resumed) {
+            p.resuming = false;
+            for (const auto& [cseq, op] : p.edit.unconfirmedWithNumbers()) route(server.receive(p.transport, opLine(cseq, op)));
+        } else if (ev.kind == ServerEvent::Kind::Op) {
+            p.lastSeq = ev.seq;
             p.confirmed.apply(ev.op);
             if (ev.op.id == g_traceId) p.trace.push_back("server seq " + std::to_string(ev.seq) + " from " + std::to_string(ev.peer) + " cseq " + std::to_string(ev.cseq) + " ok " + std::to_string(ev.ok) + " " + opText(ev.op).substr(0, 60));
             p.recent.push_back("seq " + std::to_string(ev.seq) + " from " + std::to_string(ev.peer) + " ok " + std::to_string(ev.ok) + " " + opText(ev.op).substr(0, 70) + " | unconf " + std::to_string(p.edit.unconfirmed()));
             if (p.recent.size() > 12) p.recent.pop_front();
-            p.edit.remoteOp(ev.op, ev.peer == p.id, ev.cseq, ev.ok);
+            p.edit.remoteOp(ev.op, ev.peer == p.me, ev.cseq, ev.ok);
             Doc expected = p.confirmed;
             for (const Op& op : p.edit.unconfirmedOps()) expected.apply(op);
             if (expected.text() != writeScene(p.scene) && !g_reportedDivergence) {
@@ -459,6 +474,19 @@ void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6) {
     const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
     for (int i = 0; i < iterations; ++i) {
         Peer& p = pick(2) ? a : b;
+        if (flaky && pick(static_cast<size_t>(reconnectEvery)) == 0) {
+            if (p.online) { // the connection breaks: what was on its way is lost
+                p.online = false;
+                p.inbox.clear();
+                route(server.disconnect(p.transport));
+            } else { // it comes back with a new connection, saying where it was
+                p.transport += 10;
+                p.online = true;
+                p.resuming = true;
+                ++p.reconnects;
+                route(server.receive(p.transport, helloLine("h", "peer", "", "c" + std::to_string(p.id), static_cast<int64_t>(p.lastSeq))));
+            }
+        }
         switch (pick(static_cast<size_t>(deliverEvery))) {
         case 0:
         case 1:
@@ -469,6 +497,15 @@ void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6) {
         default: randomEdit(p.edit, p.scene, rng, i); break;
         }
         p.edit.verify();
+    }
+    for (Peer* p : {&a, &b}) {
+        if (!p->online) { // everybody is back at the end
+            p->transport += 10;
+            p->online = true;
+            p->resuming = true;
+            route(server.receive(p->transport, helloLine("h", "peer", "", "c" + std::to_string(p->id), static_cast<int64_t>(p->lastSeq))));
+        }
+        while (!p->inbox.empty()) deliver(*p);
     }
     for (Peer* p : {&a, &b})
         while (!p->inbox.empty()) deliver(*p);
@@ -487,8 +524,9 @@ void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6) {
     CHECK(a.edit.mismatches() == 0 && b.edit.mismatches() == 0);
     CHECK(a.conflicts + b.conflicts > 0); // somebody lost a line now and then
     CHECK(server.seq() > static_cast<uint64_t>(iterations / 2));
-    std::printf("  seed %u: %llu ops in the server's order, %llu dropped by the rules, %zu notices\n", seed, static_cast<unsigned long long>(server.seq()),
-                static_cast<unsigned long long>(server.opsDropped()), a.conflicts + b.conflicts);
+    if (flaky) CHECK(a.reconnects + b.reconnects > 10);
+    std::printf("  seed %u: %llu ops in the server's order, %llu dropped by the rules, %zu notices, %zu reconnects\n", seed, static_cast<unsigned long long>(server.seq()),
+                static_cast<unsigned long long>(server.opsDropped()), a.conflicts + b.conflicts, a.reconnects + b.reconnects);
 }
 
 } // namespace
@@ -511,6 +549,7 @@ int main() {
         return 1;
     }
     for (unsigned seed : {1u, 2u, 3u, 4u, 5u}) testSession(seed);
+    for (unsigned seed : {11u, 12u, 13u, 14u, 15u}) testSession(seed, 4000, 6, 40); // connections break and come back
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
     return g_failures ? 1 : 0;
 }

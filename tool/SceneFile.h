@@ -103,7 +103,8 @@ bool saveScene(const std::string& path, const Scene& scene, std::string& error);
 // roots (with children) in world coordinates relative to the first root's x/z, ids renumbered from 1; placing adds copies with new ids
 std::string writePrefab(const Scene& scene, const std::vector<u32>& roots);
 bool loadPrefab(const std::string& path, Scene& out, std::string& error);
-std::vector<u32> placePrefab(Scene& scene, const Scene& prefab, const Transform& at); // new root ids
+// ids: the new ids of the prefab's entities in order (a session hands out ids from its blocks); empty: the scene's next free ids
+std::vector<u32> placePrefab(Scene& scene, const Scene& prefab, const Transform& at, const std::vector<u32>& ids = {}); // new root ids
 Transform combineTransforms(const Transform& parent, const Transform& local);
 
 std::string floatText(f32 v);           // shortest text that reads back to the same float, -0 as 0 (the engine's text::writeFloats)

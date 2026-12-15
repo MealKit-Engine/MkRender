@@ -60,6 +60,11 @@ public:
     std::function<void(const std::string&)> onConflict; // a line of mine was overwritten by another editor, or an undo skipped one of theirs
     void remoteOp(const Op& op, bool mine, uint32_t cseq, bool ok);
     size_t unconfirmed() const { return m_unconfirmed.size(); }
+    std::vector<std::pair<uint32_t, Op>> unconfirmedWithNumbers() const { // for sending again after a reconnect
+        std::vector<std::pair<uint32_t, Op>> ops;
+        for (const Unconfirmed& u : m_unconfirmed) ops.emplace_back(u.cseq, u.change.fwd);
+        return ops;
+    }
     std::vector<Op> unconfirmedOps() const {
         std::vector<Op> ops;
         for (const Unconfirmed& u : m_unconfirmed) ops.push_back(u.change.fwd);

@@ -164,7 +164,6 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         return;
     }
     if (ext == ".prefab") {
-        if (coeditBlocks("Placing a prefab")) return;
         Scene prefab;
         std::string error;
         if (!loadPrefab(m_assets.resolve(path), prefab, error)) {
@@ -173,7 +172,12 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         }
         Scene placed; // the copies with their new ids, then created one by one
         placed.nextId = m_scene.nextId;
-        const std::vector<u32> roots = placePrefab(placed, prefab, {at, {}, {1, 1, 1}});
+        const std::vector<u32> ids = m_edit.reserveIds(prefab.entities.size());
+        if (std::find(ids.begin(), ids.end(), 0u) != ids.end()) {
+            coeditNotice("No free object ids from the host yet: try again in a moment");
+            return;
+        }
+        const std::vector<u32> roots = placePrefab(placed, prefab, {at, {}, {1, 1, 1}}, ids);
         createGroup(placed.entities);
         m_selection = roots;
         m_selected = roots.empty() ? 0 : roots.back();

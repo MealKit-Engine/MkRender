@@ -340,7 +340,10 @@ void App::drawMenu() {
             }
         }
         if (m_coedit.active()) {
-            ImGui::TextDisabled("   %s", (std::string(tr("Co-edit")) + " " + std::to_string(m_coedit.participants()) + " / 127.0.0.1:" + std::to_string(m_coedit.port())).c_str());
+            std::string status = std::string(tr("Co-edit")) + " " + std::to_string(m_coedit.participants()) + " / " + (m_coedit.lan() ? "port " : "127.0.0.1:") + std::to_string(m_coedit.port());
+            if (m_coedit.lan()) status += std::string(" / ") + tr("Room token") + " " + m_coedit.token();
+            if (m_coedit.reconnecting()) status += std::string(" / ") + tr("connecting again...");
+            ImGui::TextDisabled("   %s", status.c_str());
             if (!m_coeditNotice.empty() && m_time < m_coeditNoticeUntil) ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.35f, 1.0f), "  %s", m_coeditNotice.c_str());
         }
         ImGui::TextDisabled("   %s  |  %s", mkrhi::backendName(), m_renderer->adapterName());

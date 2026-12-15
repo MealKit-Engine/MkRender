@@ -38,8 +38,9 @@ private:
 class Listener {
 public:
     ~Listener() { close(); }
-    // Port 0 picks a free one (port() says which). Only 127.0.0.1 is listened on
-    bool listen(uint16_t port, std::string& error);
+    // Port 0 picks a free one (port() says which). Only 127.0.0.1 is listened on, unless lan: then every network card of this computer
+    // (the first listening may ask the user's firewall; the session then needs a room token)
+    bool listen(uint16_t port, std::string& error, bool lan = false);
     bool listening() const { return m_socket != Connection::kNone; }
     uint16_t port() const { return m_port; }
     void close();

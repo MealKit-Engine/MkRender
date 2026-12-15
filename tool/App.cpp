@@ -343,11 +343,15 @@ void App::duplicateSelected() {
     const std::vector<u32> roots = selectedRoots();
     if (roots.empty()) return;
     std::vector<u32> newRoots;
-    u32 next = m_scene.nextId; // the ids create() hands out, one after the other
     for (u32 root : roots) {
         const std::vector<u32> ids = subtree(m_scene, root);
+        const std::vector<u32> fresh = m_edit.reserveIds(ids.size()); // the scene's next ids, or this editor's block in a session
+        if (std::find(fresh.begin(), fresh.end(), 0u) != fresh.end()) {
+            coeditNotice("No free object ids from the host yet: try again in a moment");
+            return;
+        }
         std::map<u32, u32> remap;
-        for (u32 id : ids) remap[id] = next++;
+        for (size_t i = 0; i < ids.size(); ++i) remap[ids[i]] = fresh[i];
         std::vector<Entity> copies;
         for (u32 id : ids) {
             Entity e = *m_scene.find(id);

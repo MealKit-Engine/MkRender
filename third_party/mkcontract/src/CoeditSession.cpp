@@ -121,6 +121,7 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
             out.push_back({peer, "welcome\t" + std::to_string(id) + "\t" + std::to_string(m_seq) + "\t" + std::to_string(start) + "\t" +
                                      std::to_string(m_idBlock) + "\t" + std::to_string(m_joined.size()) + "\t" + escapeText(m_doc.text())});
             for (const std::string& a : m_assets) out.push_back({peer, "asset\t" + escapeText(a)});
+            for (const auto& [file, table] : m_tables) out.push_back({peer, "table\t" + escapeText(file) + "\t" + escapeText(table.text())});
         }
         for (const auto& [other, otherId] : m_joined)
             if (other != peer) {
@@ -140,7 +141,20 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
         Member& member = m_members[me];
         if (cseq <= member.lastCseq) return out; // sent again after a reconnect: the server has it already (the answer is in the log)
         member.lastCseq = cseq;
-        const bool ok = m_doc.apply(op);
+        bool ok = true;
+        if (op.type == OpType::Table) {
+            const auto at = m_tables.find(op.key);
+            if (op.how == "o") { // the first editor to open a file makes it; the others get the server's version
+                TableDoc made;
+                std::string why;
+                ok = at == m_tables.end() && m_tables.size() < kTableFiles && made.parse(op.value, why);
+                if (ok) m_tables.emplace(op.key, std::move(made));
+            } else {
+                ok = at != m_tables.end() && at->second.apply(op);
+            }
+        } else {
+            ok = m_doc.apply(op);
+        }
         if (!ok) ++m_dropped;
         if (ok && op.type == OpType::Asset) {
             if (m_assets.size() < kAssetOps) m_assets.push_back(text);
@@ -209,6 +223,9 @@ bool parseServerLine(std::string_view line, ServerEvent& out, std::string& error
             !parseOp(text, e.op, error))
             return fail("bad op message");
         e.ok = ok != 0;
+    } else if (p[0] == "table") {
+        e.kind = ServerEvent::Kind::Table;
+        if (p.size() < 3 || !unescapeText(p[1], e.name) || !unescapeText(p[2], e.text)) return fail("bad table message");
     } else if (p[0] == "asset") {
         e.kind = ServerEvent::Kind::Asset;
         std::string text;

@@ -209,6 +209,7 @@ bool SceneEdit::applyOp(Scene& scene, const Op& op, std::string* why) {
         return true;
     }
     case OpType::Asset: return true; // file data: the session's app applies it (SceneEdit::assetSink)
+    case OpType::Table: return true; // table files are the engine editor's: nothing in a scene changes
     }
     return drop(why, "unknown op");
 }
@@ -260,6 +261,7 @@ bool SceneEdit::inverse(const Op& fwd, Op& inv) const {
         }
         return true;
     }
+    case OpType::Table: return false; // not made here
     case OpType::Asset: {
         if (!assetSink) return false;
         Op back = fwd;
@@ -345,6 +347,7 @@ bool SceneEdit::stillAsLeft(const Op& op) const {
         return op.before < items.size() && (op.how[0] == 'i' ? true : items[op.before] == op.value);
     }
     case OpType::Asset: return true;
+    case OpType::Table: return true;
     case OpType::Create: return m_scene.find(op.id) != nullptr;
     case OpType::Delete: return m_scene.find(op.id) == nullptr;
     case OpType::Move: return true;

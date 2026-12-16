@@ -16,6 +16,7 @@
 //   editor -> server   hello|<proto>|<hash>|<name>|<token>|<clientId>|<lastSeq or empty>   op|<cseq>|<op>   ids   ping   presence|<text>   bye
 //   server -> editor   welcome|<peer>|<seq>|<idStart>|<idCount>|<peers>|<scene text>   reject|<reason>
 //                      presence|<peer>|<name>|<text>  (who is where: not numbered, not kept in the log; empty name: that editor left)
+//                      table|<file>|<text>  (after a welcome: one table or tuning file as it is now; not numbered)
 //                      asset|<op>  (after a welcome: one Asset op of the session so far; not numbered)
 //                      resumed|<peer>|<seq>|<peers>   op|<seq>|<peer>|<cseq>|<ok 0/1>|<op>   ids|<start>|<count>   peers|<n>
 // An editor that lost its connection says hello again with the same clientId and the number of the last op it got: the server gives the
@@ -25,6 +26,7 @@ namespace mkcontract::coedit {
 
 inline constexpr uint32_t kProtocol = 2;
 inline constexpr size_t kLogOps = 20000; // ops kept for editors that come back
+inline constexpr size_t kTableFiles = 256; // table and tuning files in one session
 inline constexpr size_t kAssetOps = 100000; // Asset ops kept for newcomers (more: newcomers are turned away until the session restarts)
 
 class Server {
@@ -49,6 +51,7 @@ public:
     size_t participants() const { return m_joined.size(); }
     uint64_t opsDropped() const { return m_dropped; }
     size_t assetOps() const { return m_assets.size(); }
+    const std::map<std::string, TableDoc>& tables() const { return m_tables; }
 
 private:
     std::vector<Out> grant(uint32_t peer, const char* what);
@@ -76,6 +79,7 @@ private:
     std::deque<Logged> m_log;
     std::vector<std::string> m_assets; // every Asset op since the start (op text): newcomers get them after the welcome
     bool m_assetsOverflow = false;
+    std::map<std::string, TableDoc> m_tables; // table and tuning files by path: made by an "o" op, kept up to date by the others
     uint32_t m_nextMember = 0;
     bool m_valid = false;
     std::string m_error;
@@ -83,7 +87,7 @@ private:
 
 // What a line from the server says
 struct ServerEvent {
-    enum class Kind { Welcome, Reject, Op, Ids, Peers, Resumed, Presence, Asset } kind = Kind::Peers;
+    enum class Kind { Welcome, Reject, Op, Ids, Peers, Resumed, Presence, Asset, Table } kind = Kind::Peers;
     uint32_t peer = 0;     // Welcome: your peer number; Op: who sent it
     uint64_t seq = 0;      // Welcome: ops so far (the scene text has them all); Op: its number
     uint32_t idStart = 0;  // Welcome, Ids
@@ -93,7 +97,8 @@ struct ServerEvent {
     bool ok = true;        // Op: false = the rules dropped it
     Op op;
     std::string text;      // Welcome: the scene; Reject: why; Presence: where the editor is (the editor decides the text)
-    std::string name;      // Presence: the editor's name (empty: it left)
+    std::string name;      // Presence: the editor's name (empty: it left); Table: the file
+    // Table: the file's text is in `text`
 };
 bool parseServerLine(std::string_view line, ServerEvent& out, std::string& error);
 

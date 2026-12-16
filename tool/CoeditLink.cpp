@@ -202,6 +202,7 @@ void CoeditLink::handle(const ServerEvent& ev) {
         if (ev.name.empty()) m_others.erase(ev.peer);
         else m_others[ev.peer] = {ev.name, ev.text};
         break;
+    case ServerEvent::Kind::Table: break; // table files belong to the engine editor
     case ServerEvent::Kind::Ids: m_ids.add(ev.idStart, ev.idCount); break;
     case ServerEvent::Kind::Peers: m_peers = ev.peers; break;
     case ServerEvent::Kind::Reject: m_notices.push_back(ev.text); break;

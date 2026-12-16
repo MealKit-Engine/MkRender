@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 
 namespace mkcontract::coedit {
@@ -120,6 +121,7 @@ std::string opText(const Op& op) {
     case OpType::Move: return "move\t" + std::to_string(op.id) + "\t" + std::to_string(op.before);
     case OpType::Elem:
         return "elem\t" + std::to_string(op.id) + "\t" + escape(op.key) + "\t" + escape(op.how) + "\t" + std::to_string(op.before) + "\t" + escape(op.value);
+    case OpType::Table: return "table\t" + escape(op.key) + "\t" + escape(op.how) + "\t" + escape(op.value);
     case OpType::Asset: return "asset\t" + escape(op.key) + "\t" + escape(op.how) + "\t" + escape(op.value);
     }
     return {};
@@ -161,6 +163,11 @@ bool parseOp(std::string_view line, Op& out, std::string& error) {
         if (!unescape(p[2], op.key) || op.key.empty() || !unescape(p[3], op.how) || op.how.size() != 2 || !std::strchr("sid", op.how[0])) return fail("elem: bad key or how");
         if (!parseId(p[4], op.before)) return fail("elem: bad index");
         if (!unescape(p[5], op.value)) return fail("elem: bad value");
+    } else if (p[0] == "table") {
+        op.type = OpType::Table;
+        if (!need(4) || !unescape(p[1], op.key) || op.key.empty()) return fail("table: bad file");
+        if (!unescape(p[2], op.how) || op.how.size() != 1 || !std::strchr("oriusdm", op.how[0])) return fail("table: bad how");
+        if (!unescape(p[3], op.value)) return fail("table: bad value");
     } else if (p[0] == "asset") {
         op.type = OpType::Asset;
         if (!need(4) || !unescape(p[1], op.key) || op.key.empty()) return fail("asset: bad file");
@@ -427,6 +434,197 @@ std::string joinList(const std::vector<std::string>& items, char separator) {
     return out;
 }
 
+std::string tableParts(const std::vector<std::string>& parts) {
+    std::string out;
+    for (size_t i = 0; i < parts.size(); ++i) out += (i ? "\t" : "") + escape(parts[i]);
+    return out;
+}
+
+bool splitTableParts(std::string_view value, std::vector<std::string>& parts) {
+    parts.clear();
+    for (std::string_view p : splitOn(value, '\t')) {
+        std::string one;
+        if (!unescape(p, one)) return false;
+        parts.push_back(std::move(one));
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- Tables
+
+namespace {
+bool validRowId(const std::string& id) {
+    return !id.empty() && std::all_of(id.begin(), id.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.'; });
+}
+bool oneLine(const std::string& s) { return s.find_first_of("\n\r") == std::string::npos; }
+bool validPath(const std::string& s) { return !s.empty() && s.find_first_of(" \t\n\r") == std::string::npos; }
+// "path value" -> (path, value)
+std::pair<std::string, std::string> splitLine(const std::string& line) {
+    const size_t sp = line.find(' ');
+    return sp == std::string::npos ? std::make_pair(line, std::string()) : std::make_pair(line.substr(0, sp), line.substr(sp + 1));
+}
+} // namespace
+
+int TableDoc::indexOf(const std::string& id) const {
+    for (size_t i = 0; i < m_rows.size(); ++i)
+        if (m_rows[i].id == id) return static_cast<int>(i);
+    return -1;
+}
+
+bool TableDoc::parse(std::string_view text, std::string& error) {
+    m_head.clear();
+    m_rows.assign(1, Row{});
+    Row* current = &m_rows[0];
+    bool skipping = false; // the fields of a row whose id was there already
+    bool started = false;
+    size_t at = 0;
+    while (at <= text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string_view::npos) end = text.size();
+        std::string line(text.substr(at, end - at));
+        at = end + 1;
+        while (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        if (line[0] == '#' || line[0] == '@') {
+            if (!started) m_head.push_back(line);
+            continue;
+        }
+        started = true;
+        if (line.compare(0, 4, "row ") == 0) {
+            const std::string id = line.substr(4);
+            if (!validRowId(id)) {
+                error = "bad row id: " + id;
+                return false;
+            }
+            skipping = indexOf(id) >= 0;
+            if (!skipping) {
+                m_rows.push_back(Row{id, {}});
+                current = &m_rows.back();
+            }
+            continue;
+        }
+        if (skipping) continue;
+        auto [path, value] = splitLine(line);
+        for (auto& l : current->lines)
+            if (l.first == path) {
+                l.second = value;
+                path.clear();
+            }
+        if (!path.empty()) current->lines.emplace_back(path, value);
+    }
+    return true;
+}
+
+std::string TableDoc::text() const {
+    std::string out;
+    for (const std::string& h : m_head) out += h + "\n";
+    for (const auto& l : m_rows[0].lines) out += l.first + (l.second.empty() ? "" : " " + l.second) + "\n";
+    for (size_t i = 1; i < m_rows.size(); ++i) {
+        out += "\nrow " + m_rows[i].id + "\n";
+        for (const auto& l : m_rows[i].lines) out += l.first + (l.second.empty() ? "" : " " + l.second) + "\n";
+    }
+    return out;
+}
+
+std::vector<std::string> TableDoc::rowIds() const {
+    std::vector<std::string> ids;
+    for (size_t i = 1; i < m_rows.size(); ++i) ids.push_back(m_rows[i].id);
+    return ids;
+}
+
+bool TableDoc::hasLine(const std::string& row, const std::string& path) const {
+    const int i = indexOf(row);
+    if (i < 0) return false;
+    for (const auto& l : m_rows[static_cast<size_t>(i)].lines)
+        if (l.first == path) return true;
+    return false;
+}
+
+std::string TableDoc::value(const std::string& row, const std::string& path) const {
+    const int i = indexOf(row);
+    if (i >= 0)
+        for (const auto& l : m_rows[static_cast<size_t>(i)].lines)
+            if (l.first == path) return l.second;
+    return {};
+}
+
+bool TableDoc::apply(const Op& op, std::string* why) {
+    const auto drop = [&](const char* reason) {
+        if (why) *why = reason;
+        return false;
+    };
+    if (op.type != OpType::Table || op.how.size() != 1) return drop("not a table op");
+    if (op.how[0] == 'r') {
+        TableDoc next;
+        std::string error;
+        if (!next.parse(op.value, error)) return drop("bad table text");
+        *this = std::move(next);
+        return true;
+    }
+    std::vector<std::string> p;
+    if (!splitTableParts(op.value, p)) return drop("bad parts");
+    switch (op.how[0]) {
+    case 's': {
+        if (p.size() != 3 || !validPath(p[1]) || !oneLine(p[2])) return drop("bad cell");
+        const int r = indexOf(p[0]);
+        if (r < 0) return drop("no such row");
+        for (auto& l : m_rows[static_cast<size_t>(r)].lines)
+            if (l.first == p[1]) {
+                l.second = p[2];
+                return true;
+            }
+        m_rows[static_cast<size_t>(r)].lines.emplace_back(p[1], p[2]);
+        return true;
+    }
+    case 'u': {
+        if (p.size() != 2) return drop("bad cell");
+        const int r = indexOf(p[0]);
+        if (r < 0) return drop("no such row");
+        auto& lines = m_rows[static_cast<size_t>(r)].lines;
+        const auto it = std::find_if(lines.begin(), lines.end(), [&](const auto& l) { return l.first == p[1]; });
+        if (it == lines.end()) return drop("no such line");
+        lines.erase(it);
+        return true;
+    }
+    case 'i': {
+        if (p.size() != 3 || !validRowId(p[0])) return drop("bad row");
+        if (indexOf(p[0]) >= 0) return drop("row exists");
+        const int before = p[1].empty() ? -1 : indexOf(p[1]);
+        Row row{p[0], {}};
+        for (std::string_view l : splitOn(p[2], '\n')) {
+            if (l.empty()) continue;
+            auto [path, value] = splitLine(std::string(l));
+            if (!validPath(path)) return drop("bad line");
+            const auto dup = std::find_if(row.lines.begin(), row.lines.end(), [&](const auto& x) { return x.first == path; });
+            if (dup != row.lines.end()) dup->second = value;
+            else row.lines.emplace_back(path, value);
+        }
+        m_rows.insert(before > 0 ? m_rows.begin() + before : m_rows.end(), std::move(row)); // a before that isn't there means last
+        return true;
+    }
+    case 'd': {
+        if (p.size() != 1 || p[0].empty()) return drop("bad row");
+        const int r = indexOf(p[0]);
+        if (r < 0) return drop("no such row");
+        m_rows.erase(m_rows.begin() + r);
+        return true;
+    }
+    case 'm': {
+        if (p.size() != 2 || p[0].empty()) return drop("bad row");
+        const int r = indexOf(p[0]);
+        if (r < 0) return drop("no such row");
+        if (p[1] == p[0]) return true;
+        if (!p[1].empty() && indexOf(p[1]) < 0) return drop("no such place");
+        Row row = std::move(m_rows[static_cast<size_t>(r)]);
+        m_rows.erase(m_rows.begin() + r);
+        const int before = p[1].empty() ? -1 : indexOf(p[1]);
+        m_rows.insert(before > 0 ? m_rows.begin() + before : m_rows.end(), std::move(row));
+        return true;
+    }
+    }
+    return drop("unknown table op");
+}
+
 bool applyElem(std::string& text, std::string_view how, uint32_t index, std::string_view value) {
     if (how.size() != 2) return false;
     std::vector<std::string> items = splitList(text, how[1]);
@@ -498,7 +696,8 @@ bool Doc::apply(const Op& op, std::string* why) {
             if (l.key == op.key) return applyElem(l.value, op.how, op.before, op.value) ? true : drop("index is outside the list");
         return drop("no such field");
     }
-    case OpType::Asset: return true; // not part of the scene text
+    case OpType::Asset:
+    case OpType::Table: return true; // not part of the scene text
     case OpType::Create: {
         if (!op.id || has(op.id)) return drop("id is taken");
         std::vector<std::string> block;

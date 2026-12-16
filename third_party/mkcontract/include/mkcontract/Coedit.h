@@ -25,6 +25,9 @@ enum class OpType {
             // h/s = a rectangle of heightmap/splat samples, a/e/c/r/x/t = scatter add / erase in a circle / clear / put back / remove at / cut the last n,
             // k = "check": the sender's hash of the file as it was before its first stroke (value "<h|s|t> <hex>"), so the others can tell they started from another file.
             // value = the data (the editor's format, see CONTRACT.md). The scene text doesn't change: the session server keeps the ops for newcomers
+    Table,  // a table or tuning file (assets/tables/*.table, game.tuning): key = the file's path, how = one character, value = parts (tableParts):
+            // o open [file text], r replace [file text], s set [row, path, text], u unset [row, path], i insert row [row, before row, "path value" lines],
+            // d delete row [row], m move row [row, before row]. Row "" is the lines outside any row (a tuning file). See TableDoc
 };
 
 struct Op {
@@ -33,7 +36,7 @@ struct Op {
     std::string key;
     std::string value;
     uint32_t before = 0; // Create/Move: the entity it comes in front of; Set: see above; Elem: the index
-    std::string how = {}; // Elem, Asset
+    std::string how = {}; // Elem, Asset, Table
     bool operator==(const Op&) const = default;
 };
 
@@ -42,6 +45,35 @@ std::vector<std::string> splitList(std::string_view text, char separator);
 std::string joinList(const std::vector<std::string>& items, char separator);
 // An Elem op on a list text. false: the index is outside (set/delete: index < size, insert: index <= size) or `how` is bad
 bool applyElem(std::string& text, std::string_view how, uint32_t index, std::string_view value);
+
+// The parts of a Table op's value: each escaped, joined by a tab
+std::string tableParts(const std::vector<std::string>& parts);
+bool splitTableParts(std::string_view value, std::vector<std::string>& parts);
+
+// A table or tuning file as the tools write it: "#" and "@format" lines, then "path value" lines outside any row (tuning), then "row <id>" blocks of
+// "path value" lines. The values are text: what they mean is the editor's business (the game's types), the rules here only keep every copy equal.
+// apply(): s/u/i/d/m/r of a Table op (o is the container's: it makes the document). false = dropped (why says which): a row that isn't there,
+// an id that exists or isn't valid (letters, digits _ - .), a path or text with a newline, a move in front of a row that isn't there.
+class TableDoc {
+public:
+    bool parse(std::string_view text, std::string& error);
+    std::string text() const;
+    bool apply(const Op& op, std::string* why = nullptr);
+
+    bool hasRow(const std::string& id) const { return indexOf(id) >= 0; } // "" (the lines outside rows) is always there
+    std::vector<std::string> rowIds() const;                              // in file order, without ""
+    bool hasLine(const std::string& row, const std::string& path) const;
+    std::string value(const std::string& row, const std::string& path) const; // "" if the line isn't there
+
+private:
+    struct Row {
+        std::string id;
+        std::vector<std::pair<std::string, std::string>> lines;
+    };
+    int indexOf(const std::string& id) const;
+    std::vector<std::string> m_head;
+    std::vector<Row> m_rows = {Row{}}; // [0] is the lines outside rows
+};
 
 // Text in one part of a line: backslash, newline, return and tab written \\ \n \r \t (also what the session messages use)
 std::string escapeText(std::string_view s);

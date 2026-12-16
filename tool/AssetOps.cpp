@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace mkrender::tool::assetops {
 namespace {
@@ -148,6 +149,44 @@ std::string indexedText(const std::vector<std::pair<size_t, ScatterInstance>>& r
 }
 
 } // namespace
+
+namespace {
+std::string hashText(u64 h) {
+    std::string out;
+    putHex(out, static_cast<u32>(h >> 32), 8);
+    putHex(out, static_cast<u32>(h), 8);
+    return out;
+}
+void mix(u64& h, u32 v) {
+    for (int i = 0; i < 4; ++i) h = (h ^ ((v >> (i * 8)) & 255u)) * 1099511628211ull;
+}
+} // namespace
+
+std::string hashHeight(const Heightmap& map) {
+    u64 h = 14695981039346656037ull;
+    mix(h, map.size);
+    for (u16 v : map.samples) mix(h, v);
+    return hashText(h);
+}
+
+std::string hashSplat(const Splatmap& map) {
+    u64 h = 14695981039346656037ull;
+    mix(h, map.size);
+    for (u32 v : map.texels) mix(h, v);
+    return hashText(h);
+}
+
+std::string hashScatter(const std::vector<ScatterInstance>& items) {
+    u64 h = 14695981039346656037ull;
+    mix(h, static_cast<u32>(items.size()));
+    for (const ScatterInstance& s : items)
+        for (f32 f : {s.position.x, s.position.y, s.position.z, s.yaw, s.scale}) {
+            u32 bits;
+            std::memcpy(&bits, &f, 4);
+            mix(h, bits);
+        }
+    return hashText(h);
+}
 
 std::string heightValue(const Heightmap& map, const SampleRect& r) {
     std::string out = std::to_string(map.size) + " " + std::to_string(r.x0) + " " + std::to_string(r.z0) + " " + std::to_string(r.x1 - r.x0 + 1) + " " +

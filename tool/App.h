@@ -323,6 +323,13 @@ private:
     std::deque<std::string> m_script;
     int m_scriptWait = 0;
     int m_scriptDrag = 0;
+    struct ScriptBrush { // a script's stroke: the brush acts as if the mouse were held down on this point
+        bool on = false, fresh = false;
+        Vec3 point;
+    } m_scriptBrush;
+    int m_scriptBrushFrames = 0;
+    std::map<std::string, std::string> m_brushBase; // brush file -> hash of its data when the session first touched it
+    void sendBrushBase(const std::string& file, char kind); // before the first stroke of mine on a file: its start hash goes to the others
     uint64_t m_scriptSleepUntil = 0;
     bool m_scriptDone = false;
     SceneEdit m_edit{m_scene}; // every change of m_scene goes through it (SceneEdit.h)

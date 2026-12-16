@@ -164,7 +164,7 @@ bool parseOp(std::string_view line, Op& out, std::string& error) {
     } else if (p[0] == "asset") {
         op.type = OpType::Asset;
         if (!need(4) || !unescape(p[1], op.key) || op.key.empty()) return fail("asset: bad file");
-        if (!unescape(p[2], op.how) || op.how.size() != 1 || !std::strchr("hsaerctx", op.how[0])) return fail("asset: bad how");
+        if (!unescape(p[2], op.how) || op.how.size() != 1 || !std::strchr("hsaerctxk", op.how[0])) return fail("asset: bad how");
         if (!unescape(p[3], op.value)) return fail("asset: bad value");
     } else {
         return fail("unknown op");

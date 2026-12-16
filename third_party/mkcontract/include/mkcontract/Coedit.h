@@ -22,7 +22,8 @@ enum class OpType {
             // how = "s ", "i;", "d;": set / insert before / delete, and the character the list is separated by. Two editors painting different
             // cells (or moving different points) keep both; the same element: the later one stays
     Asset,  // painted file data outside the scene text (terrain heightmap, splat map, scatter file): key = the file's path, how = one character:
-            // h/s = a rectangle of heightmap/splat samples, a/e/c/r/x/t = scatter add / erase in a circle / clear / put back / remove at / cut the last n.
+            // h/s = a rectangle of heightmap/splat samples, a/e/c/r/x/t = scatter add / erase in a circle / clear / put back / remove at / cut the last n,
+            // k = "check": the sender's hash of the file as it was before its first stroke (value "<h|s|t> <hex>"), so the others can tell they started from another file.
             // value = the data (the editor's format, see CONTRACT.md). The scene text doesn't change: the session server keeps the ops for newcomers
 };
 

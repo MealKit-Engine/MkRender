@@ -616,7 +616,7 @@ void App::frame(f64 dt) {
         };
     m_notices.drawToast({m_uiX + m_uiW - 10.0f, m_uiY + m_uiH - 10.0f}, iconFont, baking);
     m_edit.verify();
-    if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) endEditStep();
+    if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !m_brushStroke) endEditStep();
 }
 
 } // namespace mkrender::tool

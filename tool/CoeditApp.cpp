@@ -2,6 +2,8 @@
 #include "App.h"
 #include "AppShared.h"
 #include "AssetOps.h"
+
+#include <cstring>
 #include "Strings.h"
 
 #include <chrono>
@@ -33,9 +35,44 @@ void App::coeditNotice(const std::string& text) {
 }
 
 // Brush data of a session: an Asset op changes a file in memory (heightmap, splat map, scatter file); the other editors apply the same op
+static std::string brushHash(Assets& assets, const std::string& file, char kind) {
+    if (kind == 'h') {
+        const Heightmap* m = assets.heightmap(file);
+        return m ? assetops::hashHeight(*m) : std::string();
+    }
+    if (kind == 's') {
+        const Splatmap* m = assets.splatmap(file);
+        return m ? assetops::hashSplat(*m) : std::string();
+    }
+    return assetops::hashScatter(assets.scatter(file).items);
+}
+
+// The file as this editor found it when the session first touched it; the first stroke of mine sends it, so the others can compare
+void App::sendBrushBase(const std::string& file, char kind) {
+    if (!m_edit.session() || m_brushBase.count(file)) return;
+    const std::string hash = brushHash(m_assets, file, kind);
+    if (hash.empty()) return;
+    m_brushBase[file] = hash;
+    m_edit.applyOpen(Op{OpType::Asset, 0, file, std::string(1, kind) + " " + hash, 0, "k"});
+}
+
 bool App::assetOp(const Op& op, Op* inv, bool apply) {
     if (op.how.size() != 1 || op.key.empty()) return false;
     const char how = op.how[0];
+    if (how == 'k') { // somebody's start hash of this file: mine must be the same
+        if (op.value.size() < 3 || !std::strchr("hst", op.value[0]) || op.value[1] != ' ') return false;
+        const std::string mine = m_brushBase.count(op.key) ? m_brushBase[op.key] : brushHash(m_assets, op.key, op.value[0]);
+        if (mine.empty()) return false;
+        m_brushBase.emplace(op.key, mine);
+        if (apply && mine != op.value.substr(2)) coeditNotice("Brush file " + op.key + " is not the same as another editor's: strokes may not match");
+        if (inv) *inv = op;
+        return true;
+    }
+    if (!m_brushBase.count(op.key)) { // first touch: the data is still as it was loaded
+        const char kind = how == 'h' ? 'h' : how == 's' ? 's' : 't';
+        const std::string hash = brushHash(m_assets, op.key, kind);
+        if (!hash.empty()) m_brushBase[op.key] = hash;
+    }
     assetops::Inverse back;
     SampleRect touched;
     bool changed = false, ok = false;
@@ -79,6 +116,7 @@ bool App::coeditHost(unsigned port, bool lan, const std::string& token) {
         return false;
     }
     m_edit.reset();
+    m_brushBase.clear();
     m_coedit.attach(m_edit);
     log(std::string("Co-edit: hosting on ") + (lan ? "port " : "127.0.0.1:") + std::to_string(m_coedit.port()) + (lan ? ", room token " + m_coedit.token() : std::string()));
     return true;
@@ -105,6 +143,7 @@ bool App::coeditJoin(const std::string& address, const std::string& token) {
     m_brushStroke = false;
     m_savedText = writeScene(m_scene);
     m_edit.reset();
+    m_brushBase.clear();
     m_warnings = warnings;
     m_selected = 0;
     m_selection.clear();
@@ -116,7 +155,8 @@ bool App::coeditJoin(const std::string& address, const std::string& token) {
 void App::coeditLeave() {
     if (!m_coedit.active()) return;
     m_coedit.stop();
-    m_edit.reset(); // unconfirmed changes stay in the scene; the steps of the session do not carry over
+    m_edit.reset();
+    m_brushBase.clear(); // unconfirmed changes stay in the scene; the steps of the session do not carry over
     log("Co-edit: left the session");
 }
 
@@ -217,11 +257,45 @@ void App::coeditFrame() {
         args >> id >> x;
         const Entity* e = m_scene.find(id);
         if (e && e->position.x >= x) done();
+    } else if (word == "brush") { // brush <id> <x> <y> <z> <mode> <frames>: hold the brush on that point (mode: terrain brush 0..5, scatter 10 paint / 11 erase)
+        std::istringstream args(rest);
+        u32 id = 0;
+        float x = 0, y = 0, z = 0;
+        int mode = 0, frames = 1;
+        args >> id >> x >> y >> z >> mode >> frames;
+        if (m_scriptBrushFrames == 0) {
+            m_selected = id;
+            m_selection = {id};
+            m_brushOn = true;
+            if (mode < 10) m_brush = mode;
+            else m_scatterErase = mode == 11;
+            m_scriptBrush = {true, true, {x, y, z}};
+        }
+        if (++m_scriptBrushFrames > frames) {
+            m_scriptBrush.on = false;
+            m_scriptBrushFrames = 0;
+            done();
+        }
+        return;
+    } else if (word == "wait-height-above") { // wait-height-above <file> <x> <z> <hex>: until that sample is higher
+        std::istringstream args(rest);
+        std::string file, hex;
+        u32 x = 0, z = 0;
+        args >> file >> x >> z >> hex;
+        const Heightmap* map = m_assets.heightmap(file);
+        if (map && x < map->size && z < map->size && map->at(x, z) > static_cast<u16>(std::stoul(hex, nullptr, 16))) done();
+    } else if (word == "wait-scatter-min") { // wait-scatter-min <file> <n>: until the scatter file has at least n instances
+        std::istringstream args(rest);
+        std::string file;
+        size_t n = 0;
+        args >> file >> n;
+        if (m_assets.scatter(file).items.size() >= n) done();
     } else if (word == "newmaps") { // newmaps <heightmap> <splatmap>: flat brush files on disk (the start of a brush test)
         std::istringstream args(rest);
         std::string h, sp, error;
-        args >> h >> sp;
-        m_assets.createHeightmap(h, flatHeightmap(33, 1000));
+        int level = 1000;
+        args >> h >> sp >> level;
+        m_assets.createHeightmap(h, flatHeightmap(33, static_cast<u16>(level)));
         m_assets.createSplatmap(sp, flatSplatmap(32));
         if (!m_assets.saveEdits(error)) log("Script: " + error);
         done();
@@ -231,6 +305,7 @@ void App::coeditFrame() {
         args >> file >> how;
         args.ignore(1);
         std::getline(args, value);
+        sendBrushBase(file, how == "h" ? 'h' : how == "s" ? 's' : 't');
         if (!m_edit.applyStep(Op{OpType::Asset, 0, file, value, 0, how})) log("Script: asset op not applied: " + line);
         done();
     } else if (word == "wait-height") { // wait-height <file> <x> <z> <hex>: until that sample has the value

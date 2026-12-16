@@ -1032,7 +1032,14 @@ bool App::brushInput(bool free) {
             m_brushPoint = eye + dir * t;
         }
     }
-    if (m_brushStroke && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) { // stroke done: one undo step
+    if (m_scriptBrush.on) {
+        m_brushHit = true;
+        m_brushPoint = m_scriptBrush.point;
+    }
+    const bool mouseDown = m_scriptBrush.on || ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    const bool mouseClicked = m_scriptBrush.on ? m_scriptBrush.fresh : ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    m_scriptBrush.fresh = false;
+    if (m_brushStroke && !mouseDown) { // stroke done: one undo step
         m_brushStroke = false;
         if (m_edit.session()) {
             m_edit.commit(); // the stroke was sent as ops: one undo step
@@ -1041,7 +1048,7 @@ bool App::brushInput(bool free) {
             m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1));
         }
     }
-    if (!m_brushStroke && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && m_brushHit && !io.KeyAlt) {
+    if (!m_brushStroke && mouseClicked && m_brushHit && !io.KeyAlt) {
         m_brushStroke = true;
         m_brushAcc = 0.0f;
         m_strokeBefore = {};
@@ -1071,7 +1078,10 @@ bool App::brushInput(bool free) {
         if (m_brushAcc >= 0.05f) {
             dt = m_brushAcc;
             m_brushAcc = 0.0f;
-            const auto asset = [&](char how, std::string value) { m_edit.applyOpen(Op{OpType::Asset, 0, painting ? splatPath : path, std::move(value), 0, std::string(1, how)}); };
+            const auto asset = [&](char how, std::string value) {
+                sendBrushBase(painting ? splatPath : path, painting ? 's' : terrain ? 'h' : 't');
+                m_edit.applyOpen(Op{OpType::Asset, 0, painting ? splatPath : path, std::move(value), 0, std::string(1, how)});
+            };
             if (painting) {
                 if (Splatmap* s = m_assets.splatmap(splatPath)) {
                     const Splatmap pre = *s;
@@ -1206,6 +1216,7 @@ void App::drawBrushInspector(Entity& e) {
         ImGui::SameLine();
         if (iconButton(kIconClear, tr("Clear instances")) && !m_assets.scatter(path).items.empty()) {
             if (m_edit.session()) {
+                sendBrushBase(path, 't');
                 m_edit.applyStep(Op{OpType::Asset, 0, path, {}, 0, "c"});
             } else {
                 m_strokeBefore = {};

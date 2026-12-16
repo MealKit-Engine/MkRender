@@ -139,14 +139,17 @@ struct PointLight {
     Vec3 color{1, 1, 1}; // linear color × intensity
 };
 inline constexpr u32 kMaxPointLights = 255;      // per frame (8-bit index, beyond this from the front)
-inline constexpr u32 kMaxForwardPlusLights = 1024; // per frame while Forward+ is on (the cluster lists use 32-bit indices)
+inline constexpr u32 kMaxForwardPlusLights = 16384; // per frame while Forward+ is on, ForwardPlusSettings::maxLights picks the real limit (the cluster lists use 32-bit indices)
 inline constexpr u32 kMaxLightsPerObject = 8;    // 8 indices per instance (8 bytes)
 inline constexpr u32 kInstancePickBytes = 12;    // per instance on the GPU: 8 point light indices (0xFF = end), u32 reflection probe (cube + 1, 0 = sky)
 
 // Forward+ (Renderer::setForwardPlus). Cluster grid: tilePx × tilePx pixel tiles of the scene target × slices depth slices (slice 0 from the camera,
 // then exponential from zNear to zFar, the last one open ended). At most maxPerCluster lights are kept per cluster, in light table order
 struct ForwardPlusSettings {
-    bool enabled = false;
+    bool enabled = false;   // always light through the clusters (where supported)
+    bool automatic = false; // with enabled false: light through the clusters only in frames with more than autoLights lights (leaves below 90% of it)
+    u32 autoLights = 64;    // threshold of automatic
+    u32 maxLights = 4096;   // lights used per frame, 1..kMaxForwardPlusLights; the rest are dropped (a warning is logged once)
     u32 maxPerCluster = 32; // 4..256. A cluster with more lights loses the later ones
     u32 tilePx = 64;        // 16..256
     u32 slices = 24;        // 1..64
@@ -391,8 +394,13 @@ public:
     // Main view only, perspective cameras only (others keep the picks). Takes effect from the next frame
     void setForwardPlus(const ForwardPlusSettings& settings);
     const ForwardPlusSettings& forwardPlus() const;
-    bool forwardPlusSupported() const; // false without compute (WebGPU in this version): setForwardPlus then does nothing
+    bool forwardPlusSupported() const; // false where the light culling pipeline can't be made (no compute): setForwardPlus then does nothing. True on DX12, Vulkan and WebGPU
     bool forwardPlusActive() const;    // the last frame was lit through the clusters (on, supported, a perspective view and at least one light)
+    // Point lights of the last main view: submitted by the caller, used (after the limit: kMaxPointLights, or maxLights when lit through the clusters)
+    struct LightStats {
+        u32 submitted = 0, used = 0;
+    };
+    LightStats lightStats() const;
     // Sun shadows (project setting). When size/cascade count change, a new shadow map is made (the old one remains)
     void setShadows(const ShadowSettings& shadows);
     const ShadowSettings& shadows() const;

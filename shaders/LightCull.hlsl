@@ -69,7 +69,8 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         boxMin = min(boxMin, min(a, e));
         boxMax = max(boxMax, max(a, e));
     }
-    float grow = d1 * 0.002;
+    // Same margin as clusterBounds in LightCluster.h: the open ended last slice must not grow by 0.2% of 1e5 m
+    float grow = min(d1, max(2.0 * d0, 0.2)) * 0.002;
     boxMin -= grow;
     boxMax += grow;
 

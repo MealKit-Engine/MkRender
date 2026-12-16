@@ -757,6 +757,54 @@ int main(int argc, char** argv) {
             writePng(outDir / (std::string(shot.name) + "-diff.png"), diff);
         }
     }
+    // Light limits and the automatic switch (no images: what the renderer reports after a few frames). lights = the two main lights + extra
+    if (renderer.forwardPlusSupported()) {
+        auto run = [&](u32 extra, const ForwardPlusSettings& settings) {
+            const Shot shot{"light_limits", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, extra};
+            renderer.setForwardPlus(settings);
+            for (int frame = 0; frame < 3; ++frame) {
+                pumpMessages(window);
+                list.clear();
+                fill(list, ids, shot);
+                if (!renderer.beginFrame(frameFor(shot, lights))) continue;
+                list.submit(renderer);
+                renderer.endFrame();
+            }
+            renderer.waitIdle();
+        };
+        auto expect = [&](const char* what, bool active, u32 submitted, u32 used) {
+            const Renderer::LightStats stats = renderer.lightStats();
+            const bool ok = renderer.forwardPlusActive() == active && stats.submitted == submitted && stats.used == used;
+            std::printf("%s light limits: %s (clusters %d, %u submitted, %u used; wanted %d, %u, %u)\n", ok ? "OK  " : "FAIL", what,
+                        renderer.forwardPlusActive(), stats.submitted, stats.used, active, submitted, used);
+            failures += ok ? 0 : 1;
+        };
+        renderer.setLightingModel(LightingModel::Pbr);
+        ForwardPlusSettings automatic;
+        automatic.automatic = true;
+        automatic.autoLights = 100;
+        run(10, automatic);
+        expect("automatic, 12 lights stay on the per-object picks", false, 12, 12);
+        run(150, automatic);
+        expect("automatic, 152 lights switch to the clusters", true, 152, 152);
+        run(95, automatic); // 97 lights: above 90% of the threshold, stays on
+        expect("automatic, 97 lights keep the clusters (hysteresis)", true, 97, 97);
+        run(80, automatic); // 82 lights: below 90 of 100
+        expect("automatic, 82 lights leave the clusters", false, 82, 82);
+        ForwardPlusSettings capped;
+        capped.enabled = true;
+        capped.maxLights = 50;
+        run(100, capped);
+        expect("Forward+ with maxLights 50 and 102 lights", true, 102, 50);
+        run(300, ForwardPlusSettings{});
+        expect("no Forward+, 302 lights stop at kMaxPointLights", false, 302, kMaxPointLights);
+        ForwardPlusSettings many;
+        many.enabled = true;
+        many.maxLights = 4096;
+        run(2000, many);
+        expect("Forward+ with 2002 lights uses all of them", true, 2002, 2002);
+        renderer.setForwardPlus(ForwardPlusSettings{});
+    }
     renderer.shutdown();
     destroyWindow(window);
     std::printf("%s: %d shots, %d failures%s\n", failures ? "FAIL" : "OK", static_cast<int>(sizeof(kShots) / sizeof(kShots[0])), failures,

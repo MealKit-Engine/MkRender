@@ -329,11 +329,14 @@ struct Renderer::Impl {
     u32 lightsPerObject = 4;
     // Forward+ (setForwardPlus): the compute pass writes per-cluster light lists into clusterBuffer before the main scene pass
     ForwardPlusSettings forwardPlus;
-    mkrhi::Pipeline cullPipeline;          // shaders/LightCull.hlsl (none where compute isn't used: WebGPU)
+    mkrhi::Pipeline cullPipeline;          // shaders/LightCull.hlsl (none where compute is not available)
     mkrhi::Buffer clusterBuffer;
     u64 clusterBytes = 0;
     std::vector<mkrhi::Buffer> retiredClusterBuffers; // replaced by a larger one during a frame; destroyed at the next beginFrame
     bool fpActive = false;                 // this frame's main view is lit through the clusters
+    bool fpAutoOn = false;                 // automatic mode: the last main view had more lights than the threshold (with hysteresis)
+    bool lightLimitWarned = false;         // the "lights dropped" warning was logged and the count hasn't gone back under the limit
+    Renderer::LightStats lightStatsLast;   // last main view
     ClusterGrid fpGrid;
     u32 fpLightCount = 0, fpMaxPerCluster = 0;
     u64 fpLightOffset = 0;                 // ring offset of the light table
@@ -608,7 +611,7 @@ bool Renderer::init(const RendererDesc& desc) {
     deviceDesc.beforeDeviceCreate = desc.beforeDeviceCreate;
     deviceDesc.pipelineCache = desc.pipelineCache;
     if (!m->device.init(deviceDesc)) return false;
-    if (std::strcmp(mkrhi::backendName(), "webgpu") != 0) m->cullPipeline = m->device.createComputePipeline({{g_LightCullCS, sizeof(g_LightCullCS)}});
+    m->cullPipeline = m->device.createComputePipeline({{g_LightCullCS, sizeof(g_LightCullCS)}}); // empty where compute is not available
 
     // Style presets: all three lighting models + the outline pipeline are built here (once during loading, so no unseen combination appears during play)
     mkrhi::PipelineDesc forward;
@@ -761,7 +764,11 @@ void Renderer::setForwardPlus(const ForwardPlusSettings& settings) {
     if (!m) return;
     m->forwardPlus = settings;
     m->forwardPlus.maxPerCluster = std::clamp(settings.maxPerCluster, 4u, 256u);
+    m->forwardPlus.maxLights = std::clamp(settings.maxLights, 1u, kMaxForwardPlusLights);
+    m->forwardPlus.autoLights = std::max(settings.autoLights, 1u);
 }
+
+Renderer::LightStats Renderer::lightStats() const { return m ? m->lightStatsLast : LightStats{}; }
 
 const ForwardPlusSettings& Renderer::forwardPlus() const {
     static const ForwardPlusSettings none{};
@@ -1255,8 +1262,14 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     fc.probes[1] = static_cast<u32>(frameProbes.size());
     // Forward+ only for the main view and a perspective projection (the cluster rays assume one); others keep the 8-bit per-object picks
     if (mainView) fpActive = false;
-    const bool wantClusters = mainView && forwardPlus.enabled && cullPipeline && fc.depthParams[3] == 1.0f;
-    frameLights.assign(p.lights, p.lights + (p.lights ? std::min(p.lightCount, wantClusters ? kMaxForwardPlusLights : kMaxPointLights) : 0u));
+    const u32 submitted = p.lights ? p.lightCount : 0u;
+    if (mainView) { // automatic: on above the threshold, off again below 90% of it (no flicker around it)
+        const u32 on = forwardPlus.autoLights, off = on - on / 10;
+        fpAutoOn = forwardPlus.automatic && (fpAutoOn ? submitted > off : submitted > on);
+    }
+    const bool wantClusters = mainView && (forwardPlus.enabled || fpAutoOn) && cullPipeline && fc.depthParams[3] == 1.0f;
+    const u32 lightLimit = wantClusters ? forwardPlus.maxLights : kMaxPointLights;
+    frameLights.assign(p.lights, p.lights + std::min(submitted, lightLimit));
     if (!frameLights.empty()) {
         struct LightGpu {
             f32 position[3];
@@ -1308,6 +1321,17 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         }
     }
     if (mainView && !fpActive && frameLights.size() > kMaxPointLights) frameLights.resize(kMaxPointLights); // 8-bit picks
+    if (mainView) {
+        lightStatsLast = {submitted, static_cast<u32>(frameLights.size())};
+        if (submitted > frameLights.size() && !lightLimitWarned) {
+            MKRHI_WARN("%u point lights submitted, %zu used: the limit is %u %s", submitted, frameLights.size(), lightLimit,
+                       fpActive ? "(Forward+ maxLights)"
+                                : "(per frame without Forward+; Forward+ lifts it where compute is supported, in a perspective main view)");
+            lightLimitWarned = true;
+        } else if (submitted <= frameLights.size()) {
+            lightLimitWarned = false;
+        }
+    }
     if (withShadows) computeCascades(p, fc);
     fc.materials[0] = static_cast<u32>(materialOffset);
     fc.materials[1] = static_cast<u32>(materials.size());

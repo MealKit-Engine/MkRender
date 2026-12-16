@@ -68,7 +68,7 @@ inline Vec3 clusterUnproject(const f32 m[16], f32 x, f32 y, f32 z) {
     return {wx * inv, wy * inv, wz * inv};
 }
 
-// World-space box around one cluster: the four tile corner rays cut at the slice's two view depths, then grown by 0.2 % of the far depth so a pixel
+// World-space box around one cluster: the four tile corner rays cut at the slice's two view depths, then grown by 0.2 % of the far depth (see below) so a pixel
 // that lands on the other side of an edge through rounding still sees the lights of its cluster
 inline void clusterBounds(const ClusterGrid& g, const ClusterCamera& cam, u32 tx, u32 ty, u32 slice, Vec3& boxMin, Vec3& boxMax) {
     const f32 px0 = static_cast<f32>(tx * g.tilePx), px1 = static_cast<f32>(std::min((tx + 1) * g.tilePx, g.width));
@@ -89,7 +89,9 @@ inline void clusterBounds(const ClusterGrid& g, const ClusterCamera& cam, u32 tx
             boxMax = {std::max(boxMax.x, p.x), std::max(boxMax.y, p.y), std::max(boxMax.z, p.z)};
         }
     }
-    const f32 grow = d1 * 0.002f;
+    // The last slice is open ended (d1 = 1e5 m): growing by its far depth would add 200 m and swallow every light of a scene, so the margin is
+    // taken from at most twice the near depth (the other slices have d1 < 2 * d0, slice 0 uses 0.2 m)
+    const f32 grow = std::min(d1, std::max(2.0f * d0, 0.2f)) * 0.002f;
     boxMin = boxMin - Vec3{grow, grow, grow};
     boxMax = boxMax + Vec3{grow, grow, grow};
 }

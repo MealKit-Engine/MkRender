@@ -31,11 +31,16 @@ std::string composeSet(const std::string& text, const std::string& kind, const s
 // One registered system of the game code (build/editor/systems.txt, MealKit-Contract "Composition systems")
 struct SystemInfo {
     std::string name;
-    bool component = false; // a kind can use it
+    bool component = false; // the system has a component
+    bool match = false;     // one component for the whole match: only the kind "Match" takes it
+    bool view = false;      // settings only: only the kind "Match" takes it
+    std::vector<std::string> kinds; // the object kinds it may attach to (empty = any)
     std::vector<std::string> events, actions;
     std::vector<std::string> inputs, outputs; // an input can be fed from an output of the same kind ("input @system.output")
     std::vector<KindField> fields; // its settings
 };
+// Whether the system may be added to the kind: a match or view system only to "Match", any other only to a kind it allows
+bool systemFitsKind(const SystemInfo& system, const std::string& kind);
 bool loadSystems(const std::string& path, std::vector<SystemInfo>& out, std::string& error);
 
 // The `from` values of a flow table's rows (assets/tables/flow.table): the names scene objects can take to be heard by a row

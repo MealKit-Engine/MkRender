@@ -557,7 +557,7 @@ void Device::destroyBuffer(Buffer buffer) {
     b = {};
 }
 
-// ---------------------------------------------------------------- compute resources (G1; written on Linux, not built or run yet)
+// ---------------------------------------------------------------- compute resources (G1; written on Linux, checked by hand on Windows 2026-12-07, docs/CHANGELOG.md "DX12 hand check")
 
 Buffer Device::createStorageBuffer(u64 bytes) {
     if (m->freeBufferSlots.empty() || m->freeRwBufferSlots.empty()) MKRHI_FATAL("Storage buffer slots exhausted (%u)", kMaxStorageBuffers);

@@ -185,6 +185,12 @@ std::string composeSet(const std::string& text, const std::string& kind, const s
     return join(lines);
 }
 
+bool systemFitsKind(const SystemInfo& system, const std::string& kind) {
+    if (kind == "Match") return system.match || system.view;
+    if (!system.component || system.match || system.view) return false;
+    return system.kinds.empty() || std::find(system.kinds.begin(), system.kinds.end(), kind) != system.kinds.end();
+}
+
 bool loadSystems(const std::string& path, std::vector<SystemInfo>& out, std::string& error) {
     std::ifstream in(pathOf(path), std::ios::binary);
     if (!in) {
@@ -210,6 +216,12 @@ bool loadSystems(const std::string& path, std::vector<SystemInfo>& out, std::str
         KindField* f = info.fields.empty() ? nullptr : &info.fields.back();
         if (line.word == "component") {
             info.component = true;
+        } else if (line.word == "match") {
+            info.match = true;
+        } else if (line.word == "view") {
+            info.view = true;
+        } else if (line.word == "kind") {
+            info.kinds.push_back(line.rest);
         } else if (line.word == "event") {
             info.events.push_back(line.rest);
         } else if (line.word == "action") {

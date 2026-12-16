@@ -500,7 +500,7 @@ void App::drawComposition() {
             if (ImGui::BeginCombo("##add", tr("Add system..."), ImGuiComboFlags_HeightLarge)) {
                 for (const SystemInfo& s : m_systems) {
                     const bool used = std::any_of(kind.uses.begin(), kind.uses.end(), [&](const ComposeUse& u) { return u.system == s.name; });
-                    if (s.component && !used && ImGui::Selectable(s.name.c_str())) {
+                    if (systemFitsKind(s, kind.name) && !used && ImGui::Selectable(s.name.c_str())) {
                         m_composeUndo.push_back(m_compose);
                         writeCompose(composeAdd(m_compose, kind.name, s.name));
                     }

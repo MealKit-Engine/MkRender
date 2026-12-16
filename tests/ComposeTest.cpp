@@ -50,6 +50,15 @@ int main() {
               systems[0].fields[0].value == "1" && systems[0].actions.front() == "use" &&
               systems[0].inputs.front() == "speed" && systems[0].outputs.front() == "ratio",
           "systems file");
+    std::ofstream(path) << "@format systems 1\n\nsystem cooldown\ncomponent\n\nsystem matchflow\ncomponent\nmatch\n\nsystem screens\nview\n\n"
+                           "system pawn.dash\ncomponent\nkind Pawn\nkind Bot\n";
+    check(loadSystems(path, systems, error) && systems.size() == 4 && systems[1].match && systems[2].view && !systems[2].component &&
+              systems[3].kinds.size() == 2,
+          "match, view and kind lines");
+    check(systemFitsKind(systems[0], "Pawn") && !systemFitsKind(systems[0], "Match"), "an object system fits object kinds only");
+    check(systemFitsKind(systems[1], "Match") && !systemFitsKind(systems[1], "Pawn"), "a match system fits Match only");
+    check(systemFitsKind(systems[2], "Match") && !systemFitsKind(systems[2], "Pawn"), "a view system fits Match only");
+    check(systemFitsKind(systems[3], "Bot") && !systemFitsKind(systems[3], "Zone"), "a kind list limits the system");
     std::remove(path);
     return failures ? 1 : 0;
 }

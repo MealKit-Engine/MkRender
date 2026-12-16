@@ -563,7 +563,8 @@ TerrainSurface terrainSurface(FrameConstants frame, Material mat, VSOutput input
     float det = dot(dpdx, r1);
     float3 grad = sign(det) * (ddx(h) * r1 + ddy(h) * r2);
     s.normal = normalize(abs(det) * n - grad);
-    if (any(isnan(s.normal)))
+    // not isnan(): current Tint refuses OpIsNan (no NaN in WGSL); a NaN or zero length fails this comparison the same way
+    if (!(dot(s.normal, s.normal) > 0.0))
         s.normal = n;
     return s;
 }

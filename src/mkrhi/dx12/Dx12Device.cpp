@@ -285,6 +285,19 @@ void Device::Impl::createRootSignature() {
     HR(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSignature)));
 }
 
+HRESULT Device::Impl::createResource(const D3D12_HEAP_PROPERTIES& heap, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state,
+                                     const D3D12_CLEAR_VALUE* clear, GpuResource& out) {
+    D3D12MA::ALLOCATION_DESC ad{};
+    ad.HeapType = heap.Type;
+    constexpr D3D12_RESOURCE_FLAGS kOwnMemory = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL |
+                                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if (desc.Flags & kOwnMemory) ad.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
+    GpuResource created;
+    const HRESULT hr = allocator->CreateResource(&ad, &desc, state, clear, created.alloc.GetAddressOf(), IID_PPV_ARGS(created.res.GetAddressOf()));
+    if (SUCCEEDED(hr)) out = std::move(created);
+    return hr;
+}
+
 // ---------------------------------------------------------------- Device
 
 Device::~Device() { shutdown(); }
@@ -322,6 +335,11 @@ bool Device::init(const DeviceDesc& desc) {
     }
     HR(D3D12CreateDevice(m->adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m->device)));
     g_errorDevice = m->device.Get();
+
+    D3D12MA::ALLOCATOR_DESC allocatorDesc{};
+    allocatorDesc.pDevice = m->device.Get();
+    allocatorDesc.pAdapter = m->adapter.Get();
+    HR(D3D12MA::CreateAllocator(&allocatorDesc, m->allocator.GetAddressOf()));
 
     describeGpu(m->adapter.Get(), m->device.Get(), m->gpu);
     const GpuInfo& gpu = m->gpu;
@@ -402,8 +420,7 @@ bool Device::init(const DeviceDesc& desc) {
     const u64 ringBytes = kUploadBytesPerFrame * kFramesInFlight;
     const D3D12_HEAP_PROPERTIES uploadHeap = heapProperties(D3D12_HEAP_TYPE_UPLOAD);
     const D3D12_RESOURCE_DESC uploadDesc = bufferDesc(ringBytes);
-    HR(m->device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &uploadDesc,
-                                          D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&m->uploadBuffer)));
+    HR(m->createResource(uploadHeap, uploadDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, m->uploadBuffer));
     const D3D12_RANGE noRead{0, 0};
     HR(m->uploadBuffer->Map(0, &noRead, reinterpret_cast<void**>(&m->uploadCpu)));
     D3D12_SHADER_RESOURCE_VIEW_DESC rv{};
@@ -423,9 +440,7 @@ bool Device::init(const DeviceDesc& desc) {
         const D3D12_HEAP_PROPERTIES readbackHeap = heapProperties(D3D12_HEAP_TYPE_READBACK);
         const D3D12_RESOURCE_DESC rbDesc = bufferDesc(timestampDesc.Count * 8ull);
         if (SUCCEEDED(m->device->CreateQueryHeap(&timestampDesc, IID_PPV_ARGS(&m->queryHeap))) &&
-            SUCCEEDED(m->device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
-                                                         D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                                         IID_PPV_ARGS(&m->queryReadback))) &&
+            SUCCEEDED(m->createResource(readbackHeap, rbDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, m->queryReadback)) &&
             SUCCEEDED(m->queryReadback->Map(0, nullptr, reinterpret_cast<void**>(const_cast<u64**>(&m->queryCpu))))) {
             m->timestampMsPerTick = 1000.0 / static_cast<f64>(frequency);
         } else {
@@ -522,11 +537,9 @@ Buffer Device::createBuffer(BufferUsage usage, const void* data, u64 bytes) {
     Impl::BufferEntry entry;
     entry.bytes = bytes;
     entry.usage = usage;
-    HR(m->device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
-                                          nullptr, IID_PPV_ARGS(&entry.resource)));
-    ComPtr<ID3D12Resource> staging;
-    HR(m->device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                          nullptr, IID_PPV_ARGS(&staging)));
+    HR(m->createResource(defaultHeap, desc, D3D12_RESOURCE_STATE_COMMON, nullptr, entry.resource));
+    GpuResource staging;
+    HR(m->createResource(uploadHeap, desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, staging));
     void* mapped = nullptr;
     const D3D12_RANGE noRead{0, 0};
     HR(staging->Map(0, &noRead, &mapped));
@@ -568,8 +581,7 @@ Buffer Device::createStorageBuffer(u64 bytes) {
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     const D3D12_HEAP_PROPERTIES defaultHeap = heapProperties(D3D12_HEAP_TYPE_DEFAULT);
     // Starts in the ShaderRead state; committed default-heap memory is zero-filled by the runtime
-    HR(m->device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &desc, toD3d(BufferState::ShaderRead), nullptr,
-                                          IID_PPV_ARGS(&entry.resource)));
+    HR(m->createResource(defaultHeap, desc, toD3d(BufferState::ShaderRead), nullptr, entry.resource));
     entry.slot = m->freeBufferSlots.back();
     m->freeBufferSlots.pop_back();
     entry.rwSlot = m->freeRwBufferSlots.back();
@@ -601,9 +613,8 @@ bool Device::readBuffer(Buffer buffer, u64 offset, void* dst, u64 bytes) {
     m->waitIdle();
     const D3D12_HEAP_PROPERTIES readbackHeap = heapProperties(D3D12_HEAP_TYPE_READBACK);
     const D3D12_RESOURCE_DESC desc = bufferDesc(bytes);
-    ComPtr<ID3D12Resource> readback;
-    HR(m->device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                          IID_PPV_ARGS(&readback)));
+    GpuResource readback;
+    HR(m->createResource(readbackHeap, desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, readback));
     ComPtr<ID3D12CommandAllocator> allocator;
     HR(m->device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)));
     ComPtr<ID3D12GraphicsCommandList> list;
@@ -639,8 +650,7 @@ Texture Device::createStorageTexture(u32 width, u32 height, Format format) {
     td.SampleDesc.Count = 1;
     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     const D3D12_HEAP_PROPERTIES defaultHeap = heapProperties(D3D12_HEAP_TYPE_DEFAULT);
-    HR(m->device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &td, toD3d(TextureState::ShaderRead), nullptr,
-                                          IID_PPV_ARGS(&entry.resource)));
+    HR(m->createResource(defaultHeap, td, toD3d(TextureState::ShaderRead), nullptr, entry.resource));
     entry.slot = m->allocTextureSlot();
     entry.rwSlot = m->freeRwTextureSlots.back();
     m->freeRwTextureSlots.pop_back();
@@ -672,8 +682,7 @@ Texture Device::createTexture(u32 width, u32 height, Format format) {
     td.Format = entry.format;
     td.SampleDesc.Count = 1;
     const D3D12_HEAP_PROPERTIES defaultHeap = heapProperties(D3D12_HEAP_TYPE_DEFAULT);
-    HR(m->device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &td, toD3d(TextureState::ShaderRead),
-                                          nullptr, IID_PPV_ARGS(&entry.resource)));
+    HR(m->createResource(defaultHeap, td, toD3d(TextureState::ShaderRead), nullptr, entry.resource));
     entry.slot = m->allocTextureSlot();
     D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.Format = entry.format;
@@ -698,8 +707,7 @@ Texture Device::createTexture(const TextureInit& init) {
     td.Format = entry.format;
     td.SampleDesc.Count = 1;
     const D3D12_HEAP_PROPERTIES defaultHeap = heapProperties(D3D12_HEAP_TYPE_DEFAULT);
-    HR(m->device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                          IID_PPV_ARGS(&entry.resource)));
+    HR(m->createResource(defaultHeap, td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, entry.resource));
 
     // Each subresource (per face from mip 0) is moved into the upload buffer at the GPU row pitch (256-byte aligned) and copied in one go
     const u32 subresources = init.mipLevels * layers;
@@ -710,9 +718,8 @@ Texture Device::createTexture(const TextureInit& init) {
     m->device->GetCopyableFootprints(&td, 0, subresources, 0, footprints.data(), rows.data(), rowBytes.data(), &total);
     const D3D12_HEAP_PROPERTIES uploadHeap = heapProperties(D3D12_HEAP_TYPE_UPLOAD);
     const D3D12_RESOURCE_DESC stagingDesc = bufferDesc(total);
-    ComPtr<ID3D12Resource> staging;
-    HR(m->device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &stagingDesc, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                          nullptr, IID_PPV_ARGS(&staging)));
+    GpuResource staging;
+    HR(m->createResource(uploadHeap, stagingDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, staging));
     u8* mapped = nullptr;
     const D3D12_RANGE noRead{0, 0};
     HR(staging->Map(0, &noRead, reinterpret_cast<void**>(&mapped)));
@@ -783,8 +790,7 @@ RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) 
     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     // The clear color differs per user (lighting preset backgrounds), so no optimized clear value is given
     const D3D12_HEAP_PROPERTIES defaultHeap = heapProperties(D3D12_HEAP_TYPE_DEFAULT);
-    HR(m->device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &td, toD3d(TextureState::ShaderRead), nullptr,
-                                          IID_PPV_ARGS(&color.resource)));
+    HR(m->createResource(defaultHeap, td, toD3d(TextureState::ShaderRead), nullptr, color.resource));
     color.slot = m->allocTextureSlot();
     D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.Format = color.format;
@@ -811,8 +817,7 @@ RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) 
         dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         D3D12_CLEAR_VALUE depthClear{};
         depthClear.Format = kDepthFormat;
-        HR(m->device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                                              &depthClear, IID_PPV_ARGS(&target.depth)));
+        HR(m->createResource(defaultHeap, dd, D3D12_RESOURCE_STATE_DEPTH_WRITE, &depthClear, target.depth));
         D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};
         dsv.Format = kDepthFormat;
         dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
@@ -862,8 +867,7 @@ RenderTarget Device::createDepthTarget(u32 width, u32 height) {
     const D3D12_HEAP_PROPERTIES defaultHeap = heapProperties(D3D12_HEAP_TYPE_DEFAULT);
     D3D12_CLEAR_VALUE clear{};
     clear.Format = kDepthFormat;
-    HR(m->device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &td, toD3d(TextureState::ShaderRead), &clear,
-                                          IID_PPV_ARGS(&depth.resource)));
+    HR(m->createResource(defaultHeap, td, toD3d(TextureState::ShaderRead), &clear, depth.resource));
     depth.slot = m->allocTextureSlot();
     D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.Format = depth.format;
@@ -1052,7 +1056,7 @@ void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCo
     const D3D12_RESOURCE_STATES current =
         m->backBufferIsTarget ? D3D12_RESOURCE_STATE_RENDER_TARGET : D3D12_RESOURCE_STATE_PRESENT;
 
-    ComPtr<ID3D12Resource> readback;
+    GpuResource readback;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
     u64 readbackBytes = 0;
     ID3D12Resource* captured = capture && capture->source ? m->textures[m->targets[capture->source.id - 1].texture - 1].resource.Get()
@@ -1063,8 +1067,7 @@ void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCo
         m->device->GetCopyableFootprints(&texDesc, 0, 1, 0, &footprint, nullptr, nullptr, &readbackBytes);
         const D3D12_HEAP_PROPERTIES readbackHeap = heapProperties(D3D12_HEAP_TYPE_READBACK);
         const D3D12_RESOURCE_DESC rbDesc = bufferDesc(readbackBytes);
-        HR(m->device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
-                                              D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback)));
+        HR(m->createResource(readbackHeap, rbDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, readback));
         const D3D12_RESOURCE_BARRIER toCopy = transition(captured, capturedState, D3D12_RESOURCE_STATE_COPY_SOURCE);
         list->ResourceBarrier(1, &toCopy);
         D3D12_TEXTURE_COPY_LOCATION dst{};
@@ -1081,13 +1084,12 @@ void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCo
     }
     // Pixel inspector: one texel each into a shared readback buffer (a capture frame skips them)
     constexpr u32 kPixelSlot = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT; // one placed footprint per read
-    ComPtr<ID3D12Resource> pixelReadback;
+    GpuResource pixelReadback;
     if (capture || readCount > kMaxPixelReads) readCount = 0;
     if (readCount && reads) {
         const D3D12_HEAP_PROPERTIES readbackHeap = heapProperties(D3D12_HEAP_TYPE_READBACK);
         const D3D12_RESOURCE_DESC rbDesc = bufferDesc(static_cast<u64>(kPixelSlot) * readCount);
-        if (SUCCEEDED(m->device->CreateCommittedResource(&readbackHeap, D3D12_HEAP_FLAG_NONE, &rbDesc, D3D12_RESOURCE_STATE_COPY_DEST,
-                                                         nullptr, IID_PPV_ARGS(&pixelReadback)))) {
+        if (SUCCEEDED(m->createResource(readbackHeap, rbDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, pixelReadback))) {
             for (u32 i = 0; i < readCount; ++i) {
                 PixelRead& read = reads[i];
                 read.valid = false;

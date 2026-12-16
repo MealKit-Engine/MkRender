@@ -7,6 +7,8 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include <D3D12MemAlloc.h> // D3D12MA (third_party/d3d12ma)
+
 #if defined(TRACY_ENABLE)
 #include <optional>
 #include <tracy/TracyD3D12.hpp>
@@ -32,6 +34,19 @@ constexpr DXGI_FORMAT kOverlayFormat = DXGI_FORMAT_R8G8B8A8_UNORM; // back buffe
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
 constexpr u32 kQueriesPerFrame = 2 + 2 * kMaxGpuTimers; // frame start/end + start/end per section
 
+// A resource and the D3D12MA allocation that owns its memory. alloc is declared first so the resource is released before the memory
+struct GpuResource {
+    ComPtr<D3D12MA::Allocation> alloc;
+    ComPtr<ID3D12Resource> res;
+    ID3D12Resource* Get() const { return res.Get(); }
+    ID3D12Resource* operator->() const { return res.Get(); }
+    explicit operator bool() const { return res != nullptr; }
+    void Reset() {
+        res.Reset();
+        alloc.Reset();
+    }
+};
+
 void checkHr(HRESULT hr, const char* expr, const char* file, int line);
 #define MKRHI_HR(expr) ::mkrhi::checkHr((expr), #expr, __FILE__, __LINE__)
 
@@ -41,6 +56,7 @@ struct Device::Impl {
     ComPtr<IDXGIAdapter1> adapter;
     ComPtr<IDXGIAdapter3> adapter3; // QueryVideoMemoryInfo (GPU memory 0 if absent)
     ComPtr<ID3D12Device> device;
+    ComPtr<D3D12MA::Allocator> allocator; // after device, before every resource: released after them, before the device
     ComPtr<ID3D12CommandQueue> queue;
     // Pipeline cache (PipelineCache.h): libraryData must outlive the library (it reads from that memory).
     // File = u32 count + the stored keys + the serialized library; only stored keys are loaded (a miss is a debug layer warning)
@@ -77,21 +93,21 @@ struct Device::Impl {
     HANDLE fenceEvent = nullptr;
     u64 fenceCounter = 0;
 
-    ComPtr<ID3D12Resource> uploadBuffer; // one section per frame, persistently mapped (no copy on UMA)
+    GpuResource uploadBuffer; // one section per frame, persistently mapped (no copy on UMA)
     u8* uploadCpu = nullptr;
     u64 uploadOffset = 0;
     u64 uploadLimit = 0;
 
     ComPtr<ID3D12RootSignature> rootSignature; // shared by all pipelines
     struct BufferEntry {
-        ComPtr<ID3D12Resource> resource;
+        GpuResource resource;
         u64 bytes = 0;
         BufferUsage usage = BufferUsage::Vertex;
         u32 slot = kNoSlot, rwSlot = kNoSlot; // storage buffers: g_buffers[] / g_rwBuffers[] slots
     };
     std::vector<BufferEntry> buffers;
     struct TextureEntry {
-        ComPtr<ID3D12Resource> resource;
+        GpuResource resource;
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         u32 slot = 0;
         u32 rwSlot = kNoSlot; // storage textures: g_rwTextures[] slot
@@ -100,7 +116,7 @@ struct Device::Impl {
     // Offscreen targets: RTV + SRV on the color (a slot in textures), depth only for TargetKind::Scene (per target)
     struct TargetEntry {
         u32 texture = 0; // textures index (Texture::id)
-        ComPtr<ID3D12Resource> depth;
+        GpuResource depth;
         ComPtr<ID3D12DescriptorHeap> rtvHeap, dsvHeap;
         ComPtr<ID3D12DescriptorHeap> dsvReadHeap; // scene targets: DSV with READ_ONLY_DEPTH (soft particles, beginDepthRead)
         u32 depthSlot = 0; // scene targets: heap slot of the R32 depth SRV
@@ -113,7 +129,7 @@ struct Device::Impl {
 
     // GPU time: kQueriesPerFrame slots per frame, results collected into a persistently mapped readback buffer
     ComPtr<ID3D12QueryHeap> queryHeap;
-    ComPtr<ID3D12Resource> queryReadback;
+    GpuResource queryReadback;
     const u64* queryCpu = nullptr;
     f64 timestampMsPerTick = 0.0;
     GpuTimes gpuTimes;
@@ -147,6 +163,10 @@ struct Device::Impl {
         list->ResolveQueryData(queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first, count, queryReadback.Get(), first * 8ull);
     }
     void readGpuTimes(const Frame& frame, u32 base);
+    // Allocates a resource from D3D12MA (sub-allocated in shared heaps). Render targets, depth and storage (UAV) resources get their own
+    // committed memory: the driver zero-fills it (storage buffers rely on that) and they need no initialization before first use
+    HRESULT createResource(const D3D12_HEAP_PROPERTIES& heap, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state,
+                           const D3D12_CLEAR_VALUE* clear, GpuResource& out);
     u32 allocTextureSlot(); // index within the heap (kMaxBuffers or more). Fatal error when exhausted
     void freeTextureSlot(u32 heapIndex) { freeTextureSlots.push_back(heapIndex); }
 };

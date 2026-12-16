@@ -9,6 +9,7 @@
 #   MKRHI_DAWN_DIR             WebGPU: Dawn's CMake package folder (lib64/cmake/Dawn; default: MealKit's download cache)
 #   MKRENDER_TINT              WebGPU: Tint (SPIR-V to WGSL; default: bin/tint next to that Dawn package)
 #   MKRHI_VULKAN_INCLUDE_DIRS  Vulkan headers, volk and VMA folders (default: this repo's third_party/; the loader is loaded at run time by volk)
+#   MKRHI_DX12_INCLUDE_DIRS    DX12: D3D12MA folder (D3D12MemAlloc.h and .cpp; default: this repo's third_party/d3d12ma)
 #   MKRHI_IMGUI_TARGET         Dear ImGui target with the backend for MKRHI_BACKEND: builds mkrhi::imgui* (debug UI drawing).
 #                              Only its include folders and definitions are used; the host links ImGui itself
 #   MKRHI_TRACY_TARGET         Tracy target (defines TRACY_ENABLE when profiling): GPU frame zones on DX12. Used the same way
@@ -45,6 +46,10 @@ if(MKRHI_BACKEND STREQUAL "Vulkan" AND NOT MKRHI_VULKAN_INCLUDE_DIRS)
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/volk ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vma)
 endif()
 
+if(MKRHI_BACKEND STREQUAL "DX12" AND NOT MKRHI_DX12_INCLUDE_DIRS)
+    set(MKRHI_DX12_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/d3d12ma)
+endif()
+
 # The scene editor's SDL3 and ImGui targets come first: mkrhi builds its ImGui backend against them (MKRHI_IMGUI_TARGET)
 if(MKRENDER_BUILD_TOOL AND NOT MKRHI_IMGUI_TARGET)
     include(tool/Libs.cmake)
@@ -64,7 +69,7 @@ if(MKRHI_BACKEND STREQUAL "Vulkan")
     list(APPEND mkrhi_sources src/mkrhi/vulkan/Vk.h src/mkrhi/vulkan/VkDevice.cpp src/mkrhi/vulkan/VkLibs.cpp)
     set(mkrhi_imgui_source src/mkrhi/vulkan/VkImGui.cpp)
 elseif(MKRHI_BACKEND STREQUAL "DX12")
-    list(APPEND mkrhi_sources src/mkrhi/dx12/Dx12.h src/mkrhi/dx12/Dx12Device.cpp)
+    list(APPEND mkrhi_sources src/mkrhi/dx12/Dx12.h src/mkrhi/dx12/Dx12Device.cpp src/mkrhi/dx12/Dx12Libs.cpp)
     set(mkrhi_imgui_source src/mkrhi/dx12/Dx12ImGui.cpp)
 elseif(MKRHI_BACKEND STREQUAL "WebGPU")
     list(APPEND mkrhi_sources src/mkrhi/webgpu/Wgpu.h src/mkrhi/webgpu/WgpuDevice.cpp)
@@ -101,6 +106,8 @@ endif()
 if(MKRHI_BACKEND STREQUAL "Vulkan")
     target_include_directories(mkrhi SYSTEM PRIVATE ${MKRHI_VULKAN_INCLUDE_DIRS})
     target_compile_definitions(mkrhi PRIVATE VK_NO_PROTOTYPES $<$<BOOL:${WIN32}>:VK_USE_PLATFORM_WIN32_KHR> $<$<BOOL:${ANDROID}>:VK_USE_PLATFORM_ANDROID_KHR> $<$<BOOL:${APPLE}>:VK_USE_PLATFORM_METAL_EXT>)
+elseif(MKRHI_BACKEND STREQUAL "DX12")
+    target_include_directories(mkrhi SYSTEM PRIVATE ${MKRHI_DX12_INCLUDE_DIRS})
 elseif(MKRHI_BACKEND STREQUAL "WebGPU" AND EMSCRIPTEN)
     # JSPI: blocking waits (adapter/device requests, readbacks, frame pacing) suspend the program instead of the browser thread
     # (Chrome 137+, Firefox 139+). Executables linking mkrhi get these options
@@ -124,6 +131,7 @@ endif()
 if(MSVC)
     target_compile_options(mkrhi PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
     set_source_files_properties(src/mkrhi/vulkan/VkLibs.cpp PROPERTIES COMPILE_OPTIONS "/W0") # volk + VMA implementation
+    set_source_files_properties(src/mkrhi/dx12/Dx12Libs.cpp PROPERTIES COMPILE_OPTIONS "/W0") # D3D12MA implementation
 else()
     target_compile_options(mkrhi PRIVATE -Wall -Wextra)
 endif()

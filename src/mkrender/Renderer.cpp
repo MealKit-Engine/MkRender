@@ -1,6 +1,7 @@
 #include "mkrender/Renderer.h"
 
 #include "mkrender/DrawList.h"
+#include "mkrender/LightCluster.h"
 #include "mkrhi/Log.h"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 
 #if MKRENDER_DEBUG_VIEWS
 #include "g_ForwardDebugPS.h"
+#include "g_LightCullCS.h"
 #endif
 #include "g_ForwardMagicPS.h"
 #include "g_ForwardPbrPS.h"
@@ -66,8 +68,19 @@ struct FrameConstants {
     u32 shadow[4];        // shadow map texture (bindless), cascade count (0 = no shadows), size of one cascade, 0
     f32 depthParams[4];   // scene depth → view depth (soft particles, linearDepthParams): perspective: x = a, y = b, w = 1 (b / (z - a)); orthographic: z = 1 / scale, w = 0 (-z / scale)
     f32 heightFog[4];     // density at the base height (0 = off), base height (world y), falloff (1/m), max opacity
+    u32 cluster[4];       // Forward+: cluster list buffer (g_buffers index + 1, 0 = off), tiles x, tiles y, slices
+    f32 clusterView[4];   // Forward+: scene viewport origin x, y (target pixels), near depth, far depth
+    u32 cluster2[4];      // Forward+: tile size in pixels, lights kept per cluster, 0, 0
 };
-static_assert(sizeof(FrameConstants) == 704);
+static_assert(sizeof(FrameConstants) == 752);
+
+// Push constants of shaders/LightCull.hlsl (CullPush)
+struct CullPush {
+    u32 ring, frameOffset, lightOffset, lightCount, outBuffer, tilesX, tilesY, slices, tilePx, maxPerCluster, width, height;
+    f32 zNear, zFar;
+    u32 pad0, pad1;
+};
+static_assert(sizeof(CullPush) == 64);
 
 // Depth buffer value → view depth in meters, from viewProj alone (row vectors: clip.z = p·col2 + m32, clip.w = p·col3 + m33).
 // Perspective: col2.xyz = (P22/P23)·col3.xyz, so z = a + b / w with a = col2·col3 / |col3|², b = m32 − a·m33, and w / |col3| is the
@@ -314,6 +327,18 @@ struct Renderer::Impl {
     };
     std::vector<ProbePick> frameProbes;    // reflection probes in this frame's table (drawInstances picks the nearest per instance)
     u32 lightsPerObject = 4;
+    // Forward+ (setForwardPlus): the compute pass writes per-cluster light lists into clusterBuffer before the main scene pass
+    ForwardPlusSettings forwardPlus;
+    mkrhi::Pipeline cullPipeline;          // shaders/LightCull.hlsl (none where compute isn't used: WebGPU)
+    mkrhi::Buffer clusterBuffer;
+    u64 clusterBytes = 0;
+    std::vector<mkrhi::Buffer> retiredClusterBuffers; // replaced by a larger one during a frame; destroyed at the next beginFrame
+    bool fpActive = false;                 // this frame's main view is lit through the clusters
+    ClusterGrid fpGrid;
+    u32 fpLightCount = 0, fpMaxPerCluster = 0;
+    u64 fpLightOffset = 0;                 // ring offset of the light table
+    bool ensureClusterBuffer(u64 bytes);
+    void dispatchLightCull();
     std::vector<u8> instancePicks;         // drawInstances work buffer (kInstancePickBytes per instance)
 
     // Sun shadows: one depth atlas with the cascades side by side (cascade i at x = i × size)
@@ -418,7 +443,7 @@ struct Renderer::Impl {
     u64 frameOffset = 0; // ring offset of this frame's FrameConstants
     u64 materialOffset = 0; // ring offset of this frame's material table (shared by main view and offscreen)
     // Writes to the upload ring and puts the position in offset. withShadows: main view (decides and fills sun shadow cascades)
-    void writeFrameConstants(const FrameParams& p, u64* offset, bool withShadows);
+    void writeFrameConstants(const FrameParams& p, u64* offset, bool withShadows, bool mainView = false);
     // Textures the scene shaders read that may not be pooled (mkrhi useTextures: WebGPU binds only those): shadow map, sky and
     // reflection cubes, toon ramp. lastFrameTextures is the latest writeFrameConstants call's, sceneTextures the main view's
     std::array<u32, 4> lastFrameTextures{kNoTexture, kNoTexture, kNoTexture, kNoTexture};
@@ -583,6 +608,7 @@ bool Renderer::init(const RendererDesc& desc) {
     deviceDesc.beforeDeviceCreate = desc.beforeDeviceCreate;
     deviceDesc.pipelineCache = desc.pipelineCache;
     if (!m->device.init(deviceDesc)) return false;
+    if (std::strcmp(mkrhi::backendName(), "webgpu") != 0) m->cullPipeline = m->device.createComputePipeline({{g_LightCullCS, sizeof(g_LightCullCS)}});
 
     // Style presets: all three lighting models + the outline pipeline are built here (once during loading, so no unseen combination appears during play)
     mkrhi::PipelineDesc forward;
@@ -730,6 +756,20 @@ const ShadowSettings& Renderer::shadows() const {
 void Renderer::setLightsPerObject(u32 count) {
     if (m) m->lightsPerObject = std::clamp<u32>(count, 1, kMaxLightsPerObject);
 }
+
+void Renderer::setForwardPlus(const ForwardPlusSettings& settings) {
+    if (!m) return;
+    m->forwardPlus = settings;
+    m->forwardPlus.maxPerCluster = std::clamp(settings.maxPerCluster, 4u, 256u);
+}
+
+const ForwardPlusSettings& Renderer::forwardPlus() const {
+    static const ForwardPlusSettings none{};
+    return m ? m->forwardPlus : none;
+}
+
+bool Renderer::forwardPlusSupported() const { return m && m->cullPipeline; }
+bool Renderer::forwardPlusActive() const { return m && m->fpActive; }
 
 void Renderer::setLightingModel(LightingModel model) {
     if (m && static_cast<u32>(model) < kLightingModelCount) m->lighting = model;
@@ -907,6 +947,10 @@ MeshId Renderer::createMesh(const MeshData& data) {
 bool Renderer::beginFrame(const FrameParams& p) {
     if (m && width() && height() && (m->mainChain.width != width() || m->mainChain.height != height()))
         m->resizeChain(m->mainChain, width(), height()); // the HDR scene target is window size (deletion happens outside a frame)
+    if (m) { // cluster buffers replaced last frame (destroying waits for the GPU, which is rare: the buffer only grows)
+        for (const mkrhi::Buffer b : m->retiredClusterBuffers) m->device.destroyBuffer(b);
+        m->retiredClusterBuffers.clear();
+    }
     if (!m || !m->mainChain.scene || !m->device.beginFrame()) return false;
     mkrhi::CommandList& cmd = m->device.cmd();
 
@@ -937,7 +981,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     if (u8* mat = m->device.allocUpload(materialBytes, kRingAlignment, &m->materialOffset)) std::memcpy(mat, m->materials.data(), materialBytes);
     else m->warnOverflow(materialBytes);
     m->shadowCascades = 0;
-    m->writeFrameConstants(p, &m->frameOffset, true); // also decides shadow cascades (shadowCascades)
+    m->writeFrameConstants(p, &m->frameOffset, true, true); // also decides shadow cascades (shadowCascades) and Forward+
     m->sceneTextures = m->lastFrameTextures;
     if (m->shadowCascades) { // per cascade, frame constants with only viewProj changed (vertex shader of the shadow pass)
         FrameParams sp = p;
@@ -975,11 +1019,37 @@ bool Renderer::beginFrame(const FrameParams& p) {
     return true;
 }
 
+bool Renderer::Impl::ensureClusterBuffer(u64 bytes) {
+    if (clusterBuffer && clusterBytes >= bytes) return true;
+    const u64 grown = bytes + bytes / 4; // headroom, so a window resize doesn't replace it every time
+    const mkrhi::Buffer fresh = device.createStorageBuffer(grown);
+    if (!fresh) return false;
+    if (clusterBuffer) retiredClusterBuffers.push_back(clusterBuffer); // may still be read by a frame in flight
+    clusterBuffer = fresh;
+    clusterBytes = grown;
+    return true;
+}
+
+// Forward+ (shaders/LightCull.hlsl): one compute pass writes the light list of every cluster; the scene pass reads them
+void Renderer::Impl::dispatchLightCull() {
+    mkrhi::CommandList& cmd = device.cmd();
+    beginPass(GpuPass::LightCull);
+    CullPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(fpLightOffset), fpLightCount,
+                  device.storageBufferIndex(clusterBuffer), fpGrid.tilesX, fpGrid.tilesY, fpGrid.slices, fpGrid.tilePx, fpMaxPerCluster,
+                  fpGrid.width, fpGrid.height, fpGrid.zNear, fpGrid.zFar, 0, 0};
+    cmd.bufferBarrier(clusterBuffer, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+    cmd.setPipeline(cullPipeline);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.dispatch((fpGrid.tilesX + 7) / 8, (fpGrid.tilesY + 7) / 8, fpGrid.slices);
+    cmd.bufferBarrier(clusterBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+}
+
 void Renderer::Impl::ensureScene() {
     if (sceneBound) return;
     sceneBound = true;
     shadowPending = false; // no shadow map drawing after binding the main view (this frame's is empty or already drawn)
     mkrhi::CommandList& cmd = device.cmd();
+    if (fpActive) dispatchLightCull(); // a compute pass can't run inside the scene pass
     beginPass(GpuPass::Opaque);
     cmd.beginTarget(mainChain.scene, sceneClear, 0.0f, softParticles); // HDR scene target, reversed-Z: far is 0
     depthTarget = softParticles && device.depthTextureIndex(mainChain.scene) ? mainChain.scene : mkrhi::RenderTarget{};
@@ -1139,7 +1209,7 @@ void Renderer::drawShadows(const DrawList& list) {
     cmd.endTarget(m->shadowTarget);
 }
 
-void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool withShadows) {
+void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool withShadows, bool mainView) {
     FrameConstants fc{};
     std::memcpy(fc.viewProj, p.viewProj.m, sizeof(fc.viewProj));
     const Vec3 sun = normalize(p.sunDirection);
@@ -1183,7 +1253,10 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         if (probe.id && probe.id <= probes.size()) frameProbes.push_back({probe.position, probe.halfExtents, probes[probe.id - 1]});
     }
     fc.probes[1] = static_cast<u32>(frameProbes.size());
-    frameLights.assign(p.lights, p.lights + (p.lights ? std::min(p.lightCount, kMaxPointLights) : 0u));
+    // Forward+ only for the main view and a perspective projection (the cluster rays assume one); others keep the 8-bit per-object picks
+    if (mainView) fpActive = false;
+    const bool wantClusters = mainView && forwardPlus.enabled && cullPipeline && fc.depthParams[3] == 1.0f;
+    frameLights.assign(p.lights, p.lights + (p.lights ? std::min(p.lightCount, wantClusters ? kMaxForwardPlusLights : kMaxPointLights) : 0u));
     if (!frameLights.empty()) {
         struct LightGpu {
             f32 position[3];
@@ -1206,6 +1279,35 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
             frameLights.clear();
         }
     }
+    if (wantClusters && !frameLights.empty()) {
+        const f32 scale = sceneScale;
+        const ClusterGrid grid = makeClusterGrid(static_cast<u32>(std::max(1.0f, sceneViewport[2] * scale)),
+                                                 static_cast<u32>(std::max(1.0f, sceneViewport[3] * scale)), forwardPlus.tilePx,
+                                                 forwardPlus.slices, forwardPlus.zNear, forwardPlus.zFar);
+        const u32 maxPer = std::clamp(forwardPlus.maxPerCluster, 4u, 256u);
+        if (ensureClusterBuffer(static_cast<u64>(grid.count()) * clusterStride(maxPer) * 4)) {
+            // The cull pass and the pixel shader both measure depth along this direction. computeCascades writes the same value, but only with shadows on
+            const Vec3 ahead = normalize(transformPoint(fc.invViewProj, {0.0f, 0.0f, 1.0f}) - p.cameraPos); // center of the near plane (reversed-Z)
+            const f32 forward[4] = {ahead.x, ahead.y, ahead.z, 0.0f};
+            std::memcpy(fc.shadowForward, forward, sizeof(forward));
+            fc.cluster[0] = device.bufferIndex(clusterBuffer) + 1;
+            fc.cluster[1] = grid.tilesX;
+            fc.cluster[2] = grid.tilesY;
+            fc.cluster[3] = grid.slices;
+            fc.clusterView[0] = sceneViewport[0] * scale;
+            fc.clusterView[1] = sceneViewport[1] * scale;
+            fc.clusterView[2] = grid.zNear;
+            fc.clusterView[3] = grid.zFar;
+            fc.cluster2[0] = grid.tilePx;
+            fc.cluster2[1] = maxPer;
+            fpActive = true;
+            fpGrid = grid;
+            fpMaxPerCluster = maxPer;
+            fpLightCount = static_cast<u32>(frameLights.size());
+            fpLightOffset = fc.lights[0];
+        }
+    }
+    if (mainView && !fpActive && frameLights.size() > kMaxPointLights) frameLights.resize(kMaxPointLights); // 8-bit picks
     if (withShadows) computeCascades(p, fc);
     fc.materials[0] = static_cast<u32>(materialOffset);
     fc.materials[1] = static_cast<u32>(materials.size());
@@ -1507,6 +1609,8 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     const LightingModel projectLighting = m->lighting;
     std::vector<PointLight> frameLights = m->frameLights;
     auto frameProbes = m->frameProbes;
+    const bool clustersOn = m->fpActive;
+    m->fpActive = false; // offscreen views keep the per-object picks
     m->debugView = DebugView::None;
     m->highlight = p.highlightMaterial == kNoHighlight ? 0 : p.highlightMaterial + 1;
     m->lighting = lighting;
@@ -1539,6 +1643,7 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     m->lighting = projectLighting;
     m->frameLights = std::move(frameLights);
     m->frameProbes = std::move(frameProbes);
+    m->fpActive = clustersOn;
 }
 
 void Renderer::drawInstances(MeshId meshId, const InstanceData* instances, u32 count) {
@@ -1601,7 +1706,7 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
             std::memcpy(&instancePicks[static_cast<size_t>(i) * kInstancePickBytes + kMaxLightsPerObject], &best, sizeof(best));
         }
     }
-    if (!frameLights.empty()) { // point lights: pick the most influential lights per instance (lights touching the bounding sphere, by brightness at the center)
+    if (!frameLights.empty() && !fpActive) { // point lights: pick the most influential lights per instance (Forward+ lists them per cluster instead) (lights touching the bounding sphere, by brightness at the center)
         struct Pick {
             f32 score;
             u32 light;
@@ -1963,6 +2068,7 @@ const char* gpuPassName(GpuPass pass) {
     case GpuPass::Post: return "post";
     case GpuPass::Vfx: return "vfx";
     case GpuPass::Ui: return "ui";
+    case GpuPass::LightCull: return "lightcull";
     default: return "?";
     }
 }

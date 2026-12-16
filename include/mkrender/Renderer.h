@@ -64,6 +64,7 @@ enum class DebugView : u8 {
     ShadowCascades,  // sun shadow cascade: 0 green, 1 yellow, beyond the shadow distance gray
     MipLevel,        // mip level the base color is sampled from: blue (0) to red (5 or more)
     TexelDensity,    // base color texels per meter: blue 16 or fewer, green 256, red 4096 or more
+    LightClusters,   // Forward+: point lights in the pixel's cluster, blue (1) to red (most kept), magenta where a cluster lost lights; gray without Forward+
     Count
 };
 
@@ -138,8 +139,20 @@ struct PointLight {
     Vec3 color{1, 1, 1}; // linear color × intensity
 };
 inline constexpr u32 kMaxPointLights = 255;      // per frame (8-bit index, beyond this from the front)
+inline constexpr u32 kMaxForwardPlusLights = 1024; // per frame while Forward+ is on (the cluster lists use 32-bit indices)
 inline constexpr u32 kMaxLightsPerObject = 8;    // 8 indices per instance (8 bytes)
 inline constexpr u32 kInstancePickBytes = 12;    // per instance on the GPU: 8 point light indices (0xFF = end), u32 reflection probe (cube + 1, 0 = sky)
+
+// Forward+ (Renderer::setForwardPlus). Cluster grid: tilePx × tilePx pixel tiles of the scene target × slices depth slices (slice 0 from the camera,
+// then exponential from zNear to zFar, the last one open ended). At most maxPerCluster lights are kept per cluster, in light table order
+struct ForwardPlusSettings {
+    bool enabled = false;
+    u32 maxPerCluster = 32; // 4..256. A cluster with more lights loses the later ones
+    u32 tilePx = 64;        // 16..256
+    u32 slices = 24;        // 1..64
+    f32 zNear = 0.1f;       // view depth of the first slice edge (meters)
+    f32 zFar = 200.0f;      // view depth where the slices stop shrinking in size (meters)
+};
 
 // Sun shadows (CSM, docs/ROADMAP.md stage 2 "Shadows"): splits up to distance in front of the camera into 1~2 cascades with a size² shadow map each.
 // Point lights have no shadows
@@ -270,7 +283,7 @@ using mkrhi::queryGpu;
 
 // GPU passes: sections that split frame GPU time for measurement (per-pass GPU budgets).
 // Passes not yet present (shadow/post/VFX) start being measured by the renderer when those features arrive (0 until then)
-enum class GpuPass : u8 { Opaque, Shadow, Post, Vfx, Ui, Count };
+enum class GpuPass : u8 { Opaque, Shadow, Post, Vfx, Ui, LightCull, Count };
 inline constexpr u32 kGpuPassCount = static_cast<u32>(GpuPass::Count);
 const char* gpuPassName(GpuPass pass); // "opaque", "shadow", ... (reports/logs, English)
 
@@ -372,6 +385,14 @@ public:
     // (kParticleSoftShift) fade out where they meet a surface. Takes effect from the next frame's scene pass. Not on WebGPU yet
     void setSoftParticles(bool enabled);
     bool softParticlesSupported() const; // false on a backend that can't read the scene depth (WebGPU): setSoftParticles then does nothing
+    // Opt-in (off by default; off costs a branch in the light loop): Forward+ (docs/DECISIONS.md 2026-12-17, notes/FORWARD_PLUS_DESIGN_2026-12-17.md).
+    // A compute pass before the scene pass lists the point lights that touch each cluster of the view (screen tiles × exponential depth slices) and
+    // the pixel shader lights from its cluster's list instead of the 8 per-object picks, so a frame can have up to kMaxForwardPlusLights lights.
+    // Main view only, perspective cameras only (others keep the picks). Takes effect from the next frame
+    void setForwardPlus(const ForwardPlusSettings& settings);
+    const ForwardPlusSettings& forwardPlus() const;
+    bool forwardPlusSupported() const; // false without compute (WebGPU in this version): setForwardPlus then does nothing
+    bool forwardPlusActive() const;    // the last frame was lit through the clusters (on, supported, a perspective view and at least one light)
     // Sun shadows (project setting). When size/cascade count change, a new shadow map is made (the old one remains)
     void setShadows(const ShadowSettings& shadows);
     const ShadowSettings& shadows() const;

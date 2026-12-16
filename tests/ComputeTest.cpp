@@ -7,6 +7,8 @@
 #include "g_ComputeFillCS.h"
 #include "g_ComputeReadCS.h"
 #include "g_ComputeSampleCS.h"
+#include "g_LightCullCS.h"
+#include "mkrender/LightCluster.h"
 
 #include <cmath>
 #include <cstdint>
@@ -128,6 +130,39 @@ void destroyWindow(NativeWindow& w) {
     XCloseDisplay(w.display);
 }
 #endif
+
+// Forward+ light culling (shaders/LightCull.hlsl against include/mkrender/LightCluster.h)
+struct CullPush {
+    u32 ring, frameOffset, lightOffset, lightCount, outBuffer, tilesX, tilesY, slices, tilePx, maxPerCluster, width, height;
+    f32 zNear, zFar;
+    u32 pad0, pad1;
+};
+static_assert(sizeof(CullPush) == 64, "push constants are at most 64 bytes");
+
+// 4×4 inverse by Gauss-Jordan (row-major)
+void invertMatrix(const mkrender::Mat4& in, f32 out[16]) {
+    double a[4][8];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            a[i][j] = in.m[i][j];
+            a[i][4 + j] = i == j ? 1.0 : 0.0;
+        }
+    for (int c = 0; c < 4; ++c) {
+        int pivot = c;
+        for (int r = c + 1; r < 4; ++r)
+            if (std::fabs(a[r][c]) > std::fabs(a[pivot][c])) pivot = r;
+        for (int k = 0; k < 8; ++k) std::swap(a[c][k], a[pivot][k]);
+        const double d = a[c][c];
+        for (int k = 0; k < 8; ++k) a[c][k] /= d;
+        for (int r = 0; r < 4; ++r) {
+            if (r == c) continue;
+            const double f = a[r][c];
+            for (int k = 0; k < 8; ++k) a[r][k] -= f * a[c][k];
+        }
+    }
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) out[i * 4 + j] = static_cast<f32>(a[i][4 + j]);
+}
 
 int failures = 0;
 void check(bool ok, const char* what) {
@@ -279,6 +314,108 @@ int main() {
         std::printf("  bad mips %u / 8, bad cube samples %u / 12 (lod 0: %08x, lod 7: %08x, cube +X mip 1: %08x)\n", badMips, badFaces,
                     out2[kCount], out2[kCount + 7], out2[kCount + 14]);
     if (badValues || badTexels) std::printf("  bad values %u / %u, bad texels %u / %u (first: %08x %08x)\n", badValues, kCount, badTexels, kTexels, out[0], out[kCount]);
+
+
+    // Forward+ light culling: the compute pass over a 1280×720 grid and 200 lights, read back and compared with the CPU reference. A light on the
+    // border of a cluster can go either way through rounding, so the GPU list must hold every light the reference finds with a 1 cm smaller radius
+    // and none that the reference misses with a 1 cm larger one
+    {
+        using namespace mkrender;
+        constexpr u32 kW = 1280, kH = 720, kLights = 200, kMaxPer = 256;
+        const ClusterGrid grid = makeClusterGrid(kW, kH, 64, 24, 0.1f, 200.0f);
+        const Vec3 eye{3.0f, 2.0f, -4.0f}, target{-1.0f, 1.0f, 12.0f};
+        const Mat4 view = lookAtLH(eye, target, {0.0f, 1.0f, 0.0f});
+        const Mat4 viewProj = view * perspectiveReversedZ(1.0f, static_cast<f32>(kW) / kH, 0.1f, 400.0f);
+        ClusterCamera cam;
+        invertMatrix(viewProj, cam.invViewProj);
+        cam.position = eye;
+        cam.forward = normalize(target - eye);
+
+        std::vector<f32> lights(static_cast<size_t>(kLights) * 8, 0.0f);
+        u32 seed = 12345;
+        auto rnd = [&seed]() {
+            seed = seed * 1664525u + 1013904223u;
+            return static_cast<f32>(seed >> 8) / 16777216.0f;
+        };
+        for (u32 i = 0; i < kLights; ++i) {
+            f32* e = &lights[static_cast<size_t>(i) * 8];
+            e[0] = rnd() * 60.0f - 30.0f;
+            e[1] = rnd() * 8.0f;
+            e[2] = rnd() * 90.0f - 20.0f;
+            e[3] = 1.0f + rnd() * 9.0f;
+            e[4] = e[5] = e[6] = 1.0f;
+        }
+        std::vector<f32> smaller = lights, larger = lights;
+        for (u32 i = 0; i < kLights; ++i) {
+            smaller[static_cast<size_t>(i) * 8 + 3] -= 0.01f;
+            larger[static_cast<size_t>(i) * 8 + 3] += 0.01f;
+        }
+        std::vector<u32> low, high;
+        cullLightsCpu(grid, cam, smaller.data(), kLights, kMaxPer, low);
+        cullLightsCpu(grid, cam, larger.data(), kLights, kMaxPer, high);
+
+        const u32 stride = clusterStride(kMaxPer);
+        const Buffer cullOut = device.createStorageBuffer(static_cast<u64>(grid.count()) * stride * 4);
+        const Pipeline cull = device.createComputePipeline({{g_LightCullCS, sizeof(g_LightCullCS)}});
+        check(cullOut && cull, "light cull: buffer and pipeline");
+        bool cullDrawn = false;
+        for (int attempt = 0; attempt < 30 && !cullDrawn; ++attempt) cullDrawn = device.beginFrame();
+        check(cullDrawn, "light cull: a frame begins");
+        if (cullDrawn && cullOut && cull) {
+            constexpr u32 kFrameBytes = 704; // FrameConstants: only cameraPos (64), invViewProj (224) and shadowForward (624) are read
+            u64 frameOffset = 0, lightOffset = 0;
+            u8* frameCpu = device.allocUpload(kFrameBytes, 256, &frameOffset);
+            u8* lightCpu = device.allocUpload(lights.size() * 4, 256, &lightOffset);
+            if (frameCpu && lightCpu) {
+                std::memset(frameCpu, 0, kFrameBytes);
+                const f32 pos[4] = {eye.x, eye.y, eye.z, 0.0f}, fwd[4] = {cam.forward.x, cam.forward.y, cam.forward.z, 0.0f};
+                std::memcpy(frameCpu + 64, pos, 16);
+                std::memcpy(frameCpu + 224, cam.invViewProj, 64);
+                std::memcpy(frameCpu + 624, fwd, 16);
+                std::memcpy(lightCpu, lights.data(), lights.size() * 4);
+                CullPush cp{device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(lightOffset), kLights,
+                            device.storageBufferIndex(cullOut), grid.tilesX, grid.tilesY, grid.slices, grid.tilePx, kMaxPer, kW, kH,
+                            grid.zNear, grid.zFar, 0, 0};
+                CommandList& cmd = device.cmd();
+                cmd.bufferBarrier(cullOut, BufferState::ShaderRead, BufferState::UnorderedAccess);
+                cmd.setPipeline(cull);
+                cmd.pushConstants(&cp, sizeof(cp));
+                cmd.dispatch((grid.tilesX + 7) / 8, (grid.tilesY + 7) / 8, grid.slices);
+                cmd.bufferBarrier(cullOut, BufferState::UnorderedAccess, BufferState::ShaderRead);
+            } else {
+                check(false, "light cull: upload ring space");
+            }
+            device.endFrame(false);
+        }
+        device.waitIdle();
+
+        std::vector<u32> gpu(static_cast<size_t>(grid.count()) * stride, 0xDEADBEEFu);
+        check(device.readBuffer(cullOut, 0, gpu.data(), gpu.size() * 4), "light cull: readBuffer");
+        u32 missing = 0, extra = 0, hits = 0, empty = 0;
+        for (u32 c = 0; c < grid.count(); ++c) {
+            const u32* g = &gpu[static_cast<size_t>(c) * stride];
+            const u32* lo = &low[static_cast<size_t>(c) * stride];
+            const u32* hi = &high[static_cast<size_t>(c) * stride];
+            if (g[0] > kMaxPer) { ++extra; continue; }
+            for (u32 k = 0; k < lo[0]; ++k) {
+                bool found = false;
+                for (u32 j = 0; j < g[0]; ++j) found = found || g[1 + j] == lo[1 + k];
+                missing += !found;
+            }
+            for (u32 j = 0; j < g[0]; ++j) {
+                bool found = false;
+                for (u32 k = 0; k < hi[0]; ++k) found = found || hi[1 + k] == g[1 + j];
+                extra += !found;
+            }
+            hits += g[0];
+            empty += g[0] == 0;
+        }
+        check(missing == 0, "light cull: every light the CPU reference finds is in the GPU list");
+        check(extra == 0, "light cull: no light the CPU reference rules out");
+        check(hits > grid.count() && empty > 0 && empty < grid.count(), "light cull: the scene has both lit and empty clusters (the test isn't trivial)");
+        if (missing || extra) std::printf("  light cull: %u missing, %u extra (%u clusters, %u list entries)\n", missing, extra, grid.count(), hits);
+        device.destroyBuffer(cullOut);
+    }
 
     // Hot reload of a compute pipeline keeps its handle
     check(device.recreatePipeline(fill, ComputePipelineDesc{{g_ComputeFillCS, sizeof(g_ComputeFillCS)}}), "recreatePipeline (compute)");

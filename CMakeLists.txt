@@ -301,7 +301,9 @@ if(MKRENDER_DXC)
     mkrender_shader(Post.hlsl PSUber ps_6_6 g_UberPS)
     mkrender_shader(Ui.hlsl VSMain vs_6_6 g_UiVS)
     mkrender_shader(Ui.hlsl PSMain ps_6_6 g_UiPS)
-    # Compute test shaders (tests/ComputeTest.cpp); the renderer has no compute passes yet
+    # Forward+ light culling (shaders/LightCull.hlsl, include/mkrender/LightCluster.h); tests/ComputeTest.cpp checks it against the CPU reference
+    mkrender_shader(LightCull.hlsl CSMain cs_6_6 g_LightCullCS)
+    # Compute test shaders (tests/ComputeTest.cpp)
     mkrender_shader(ComputeTest.hlsl CSFill cs_6_6 g_ComputeFillCS)
     mkrender_shader(ComputeTest.hlsl CSAdd cs_6_6 g_ComputeAddCS)
     mkrender_shader(ComputeTest.hlsl CSCopy cs_6_6 g_ComputeCopyCS)

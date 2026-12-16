@@ -516,6 +516,7 @@ constexpr ViewModeInfo kViewModes[] = {
     {"Shadow Cascades", "Sun shadow cascade: 0 green, 1 yellow, gray beyond the shadow distance"},
     {"Mip Level", "Mip level of the base color: blue is full size, red is 5 or smaller, dark gray has no texture"},
     {"Texel Density", "Base color texels per meter: blue 16 or fewer, green 256, red 4096 or more"},
+    {"Light Clusters", "Forward+: point lights in the pixel's cluster, blue few to red many, magenta where lights were dropped, gray without Forward+"},
 };
 static_assert(sizeof(kViewModes) / sizeof(kViewModes[0]) == static_cast<size_t>(DebugView::Count), "one name per DebugView");
 } // namespace

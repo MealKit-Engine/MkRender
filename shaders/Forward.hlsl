@@ -61,6 +61,9 @@ struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
     uint4 shadow;         // x = shadow map (bindless), y = cascade count (0 = none), z = size of one cascade
     float4 depthParams;   // depth buffer value → view depth (Particle.hlsl linearDepth)
     float4 heightFog;     // x = density at the base height (0 = off), y = base height, z = falloff (1/m), w = max opacity
+    uint4 cluster;        // Forward+: x = cluster list buffer (g_buffers index + 1, 0 = off: the per-object picks are used), y = tiles x, z = tiles y, w = slices
+    float4 clusterView;   // Forward+: x, y = scene viewport origin in target pixels, z = near depth, w = far depth of the slices
+    uint4 cluster2;       // Forward+: x = tile size in pixels, y = lights kept per cluster
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
@@ -130,6 +133,9 @@ FrameConstants loadFrame()
     f.shadow = b.Load4(o + 656);
     f.depthParams = loadFloat4(b, o + 672);
     f.heightFog = loadFloat4(b, o + 688);
+    f.cluster = b.Load4(o + 704);
+    f.clusterView = loadFloat4(b, o + 720);
+    f.cluster2 = b.Load4(o + 736);
     return f;
 }
 
@@ -342,40 +348,68 @@ float3 reflection(FrameConstants f, float3 r, float roughness, uint probe)
     return mkSampleCubeLevel(f.env.y, g_linearClamp, envDirection(f, r), roughness * mips).rgb * f.envParams.x;
 }
 
-// Point lights (no shadows): distance attenuation is inverse square times a window function (0 at range). Diffuse is Lambert, PBR also GGX specular
+// One point light's contribution: distance attenuation is inverse square times a window function (0 at range). Diffuse is Lambert, PBR also GGX specular
+float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worldPos, float3 n, float3 v, float3 diffuseColor, float3 f0, float roughness)
+{
+    float3 color = 0.0;
+    uint o = f.lights.x + index * 32;
+    float4 pr = loadFloat4(b, o);
+    float3 radiance = loadFloat3(b, o + 16);
+    float3 toLight = pr.xyz - worldPos;
+    float d2 = dot(toLight, toLight);
+    float window = saturate(1.0 - (d2 * d2) / (pr.w * pr.w * pr.w * pr.w));
+    float atten = window * window / (d2 + 1.0);
+    float3 l = toLight * rsqrt(max(d2, 1e-8));
+    float ndl = saturate(dot(n, l));
+#if LIGHTING_MODEL == 1
+    // Toon: diffuse via the ramp (same color steps as the sun), no highlight
+    float3 ramp = mkSampleLevel2D(f.style.x, g_linearClamp, float2(saturate(dot(n, l) * 0.5 + 0.5), 0.5), 0).rgb;
+    color += diffuseColor * ramp * ramp * radiance * atten;
+#else
+    float3 h = normalize(l + v);
+    float ndh = saturate(dot(n, h)), ndv = max(dot(n, v), 1e-4), vdh = saturate(dot(v, h));
+    float a = roughness * roughness, a2 = a * a;
+    float d = a2 / (3.14159265 * pow(ndh * ndh * (a2 - 1.0) + 1.0, 2.0));
+    float k = a * 0.5;
+    float vis = 1.0 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k) * 4.0);
+    float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+    color += (diffuseColor + d * vis * fresnel) * radiance * (atten * ndl);
+#endif
+    return color;
+}
+
+// Forward+: byte offset of the pixel's cluster list in the cluster buffer (same grid math as include/mkrender/LightCluster.h)
+uint clusterListBase(FrameConstants f, float2 fragXY, float3 worldPos)
+{
+    uint2 tile = min(uint2(max(fragXY - f.clusterView.xy, 0.0) / (float)f.cluster2.x), f.cluster.yz - 1u);
+    float depth = dot(worldPos - f.cameraPos.xyz, f.shadowForward.xyz);
+    uint slice = 0;
+    if (depth >= f.clusterView.z)
+        slice = min((uint)(log(depth / f.clusterView.z) * (float)f.cluster.w / log(f.clusterView.w / f.clusterView.z)), f.cluster.w - 1u);
+    return ((slice * f.cluster.z + tile.y) * f.cluster.y + tile.x) * (1u + f.cluster2.y) * 4u;
+}
+
+// Point lights (no shadows). Forward+ on (f.cluster.x != 0): the lights of the pixel's cluster (shaders/LightCull.hlsl, same grid math as
+// include/mkrender/LightCluster.h: tile from the pixel, slice from the view depth along the camera forward); off: the 8 per-object picks.
 // diffuseColor = albedo × (1 − metallic). Not called by the unlit model
-float3 pointLights(FrameConstants f, uint2 lights, float3 worldPos, float3 n, float3 v, float3 diffuseColor, float3 f0, float roughness)
+float3 pointLights(FrameConstants f, uint2 lights, float2 fragXY, float3 worldPos, float3 n, float3 v, float3 diffuseColor, float3 f0, float roughness)
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
     float3 color = 0.0;
+    if (f.cluster.x != 0u)
+    {
+        uint base = clusterListBase(f, fragXY, worldPos);
+        uint count = min(mkBufferLoad(f.cluster.x - 1u, base), f.cluster2.y);
+        [loop] for (uint i = 0; i < count; ++i)
+            color += shadeLight(f, b, mkBufferLoad(f.cluster.x - 1u, base + (1u + i) * 4u), worldPos, n, v, diffuseColor, f0, roughness);
+        return color;
+    }
     [loop] for (uint i = 0; i < 8; ++i)
     {
         uint index = ((i < 4 ? lights.x : lights.y) >> ((i & 3u) * 8)) & 0xFFu;
         if (index == 0xFFu || index >= f.lights.y)
             break;
-        uint o = f.lights.x + index * 32;
-        float4 pr = loadFloat4(b, o);
-        float3 radiance = loadFloat3(b, o + 16);
-        float3 toLight = pr.xyz - worldPos;
-        float d2 = dot(toLight, toLight);
-        float window = saturate(1.0 - (d2 * d2) / (pr.w * pr.w * pr.w * pr.w));
-        float atten = window * window / (d2 + 1.0);
-        float3 l = toLight * rsqrt(max(d2, 1e-8));
-        float ndl = saturate(dot(n, l));
-#if LIGHTING_MODEL == 1
-        // Toon: diffuse via the ramp (same color steps as the sun), no highlight
-        float3 ramp = mkSampleLevel2D(f.style.x, g_linearClamp, float2(saturate(dot(n, l) * 0.5 + 0.5), 0.5), 0).rgb;
-        color += diffuseColor * ramp * ramp * radiance * atten;
-#else
-        float3 h = normalize(l + v);
-        float ndh = saturate(dot(n, h)), ndv = max(dot(n, v), 1e-4), vdh = saturate(dot(v, h));
-        float a = roughness * roughness, a2 = a * a;
-        float d = a2 / (3.14159265 * pow(ndh * ndh * (a2 - 1.0) + 1.0, 2.0));
-        float k = a * 0.5;
-        float vis = 1.0 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k) * 4.0);
-        float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
-        color += (diffuseColor + d * vis * fresnel) * radiance * (atten * ndl);
-#endif
+        color += shadeLight(f, b, index, worldPos, n, v, diffuseColor, f0, roughness);
     }
     return color;
 }
@@ -694,6 +728,17 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         float3 tint = c == 0 ? float3(0.2, 0.8, 0.25) : (c == 1 ? float3(0.95, 0.8, 0.15) : float3(0.5, 0.5, 0.5));
         return float4(tint * (0.35 + 0.65 * halfLambert), 1.0);
     }
+    if (pc.debugView == 16) // Forward+ light clusters: lights in this pixel's cluster, blue (1) to red (all kept), magenta where lights were dropped, gray = off
+    {
+        float3 tint = float3(0.35, 0.35, 0.35);
+        if (frame.cluster.x != 0u)
+        {
+            uint total = mkBufferLoad(frame.cluster.x - 1u, clusterListBase(frame, input.position.xy, input.worldPos));
+            tint = total == 0u ? float3(0.12, 0.12, 0.12)
+                               : (total > frame.cluster2.y ? float3(1.0, 0.0, 1.0) : heatRamp((float)total / (float)max(frame.cluster2.y, 1u)));
+        }
+        return float4(tint * (0.35 + 0.65 * halfLambert), 1.0);
+    }
     if (pc.debugView == 14 || pc.debugView == 15) // mip level and texel density of the base color texture (dark gray: no texture)
     {
         float3 tint = float3(0.25, 0.25, 0.25);
@@ -747,7 +792,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         return float4(ambientSpecular, 1.0);
 #endif
     float3 color = diffuse * (frame.sunColor.rgb * (halfLambert * halfLambert * shadow) + ambient) + specular * frame.sunColor.rgb * shadow +
-                   ambientSpecular + emissive + pointLights(frame, input.lights, input.worldPos, n, v, diffuse, f0, roughness);
+                   ambientSpecular + emissive + pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, diffuse, f0, roughness);
 #elif LIGHTING_MODEL == 1
     // Toon: diffuse via ramp texture (half Lambert → color steps), highlight is a single hard-edged spot. Metals tint highlights/environment
     // Shade goes to the dark side of the ramp (half of half Lambert)
@@ -761,7 +806,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float3 envSpecular = hasReflection(frame, input.probe) ? reflection(frame, reflect(-v, n), roughness, input.probe) * envBrdf(f0, roughness, ndv)
                                           : f0 * ambient * (1.0 - roughness * 0.7);
     float3 color = diffuse * (frame.sunColor.rgb * ramp + ambient) + highlight * f0 * frame.sunColor.rgb * 4.0 + envSpecular + emissive +
-                   pointLights(frame, input.lights, input.worldPos, n, v, diffuse, f0, roughness);
+                   pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, diffuse, f0, roughness);
 #else
     // Unlit: color as is (still gets rim/fog/flash)
     float3 color = albedo + emissive;

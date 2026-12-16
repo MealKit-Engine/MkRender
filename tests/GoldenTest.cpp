@@ -361,6 +361,9 @@ struct Shot {
     bool bigParticles = false;    // 3D: large particles cutting into the floor (soft particle shots)
     bool soft = false;            // Renderer::setSoftParticles(true) with a fade distance on those particles
     bool doubleSided = false;     // 3D: quads seen from behind (kMaterialDoubleSided)
+    bool clusters = false;        // Renderer::setForwardPlus: lit through the cluster lists
+    u32 extraLights = 0;          // 3D: this many small lights spread over the scene besides the two main ones
+    bool coarse = false;          // clusters: 256 px tiles in one depth slice (each cluster holds nearly every light), the brute force reference
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -372,11 +375,17 @@ constexpr Shot kShots[] = {
     {"particles_soft", LightingModel::Pbr, false, DebugView{}, false, true, true},
     {"double_sided", LightingModel::Pbr, false, DebugView{}, false, false, false, true},
     {"double_sided_toon", LightingModel::Toon, false, DebugView{}, false, false, false, true},
+    {"lit_clusters", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true},       // = lit_pbr (two lights fit the per-object picks)
+    {"lit_clusters_toon", LightingModel::Toon, false, DebugView{}, false, false, false, false, true}, // = lit_toon
+    {"lit_clusters_many", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true, 300},
+    {"lit_clusters_200", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true, 200},                // = the next shot
+    {"lit_clusters_200_coarse", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true, 200, true},
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
     {"view_sun_only", LightingModel::Pbr, false, DebugView::SunOnly},
     {"view_shadow_cascades", LightingModel::Pbr, false, DebugView::ShadowCascades},
+    {"view_light_clusters", LightingModel::Pbr, false, DebugView::LightClusters, false, false, false, false, true, 300},
 #endif
 };
 
@@ -397,6 +406,13 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.cameraPos = eye;
         f.cameraForward = normalize(target - eye);
         lights = {{{0.2f, 1.4f, -1.6f}, 4.0f, {3.0f, 1.6f, 0.6f}}, {{-2.2f, 1.0f, 1.6f}, 3.5f, {0.4f, 0.8f, 2.4f}}};
+        u32 seed = 7;
+        auto rnd = [&seed]() {
+            seed = seed * 1664525u + 1013904223u;
+            return static_cast<f32>(seed >> 8) / 16777216.0f;
+        };
+        for (u32 i = 0; i < shot.extraLights; ++i) // small colored lights over a 24 m square
+            lights.push_back({{rnd() * 24.0f - 12.0f, 0.2f + rnd() * 2.3f, rnd() * 24.0f - 12.0f}, 0.8f + rnd() * 1.0f, {rnd() * 0.9f, rnd() * 0.9f, rnd() * 0.9f}});
         f.lights = lights.data();
         f.lightCount = static_cast<u32>(lights.size());
     }
@@ -584,6 +600,17 @@ int main(int argc, char** argv) {
     } captured;
     int failures = 0;
     Image hardParticles; // particles_hard's capture, compared with particles_soft
+    Image litPbr, litToon, litClusters, fine200; // lit_pbr / lit_toon / lit_clusters: the cluster shots must match the per-object picks
+    // Pixels where a channel differs by more than 8 (the golden tolerance)
+    auto differing = [](const Image& a, const Image& b) {
+        size_t count = 0;
+        for (size_t i = 0; i + 3 < a.rgba.size() && i + 3 < b.rgba.size(); i += 4) {
+            int worst = 0;
+            for (int c = 0; c < 3; ++c) worst = std::max(worst, std::abs(static_cast<int>(a.rgba[i + c]) - static_cast<int>(b.rgba[i + c])));
+            count += worst > 8 ? 1 : 0;
+        }
+        return count;
+    };
     DrawList list;
     std::vector<PointLight> lights;
     for (const Shot& shot : kShots) {
@@ -591,8 +618,20 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.clusters && !renderer.forwardPlusSupported()) {
+            std::printf("SKIP %s: this backend has no compute for Forward+\n", shot.name);
+            continue;
+        }
         renderer.setLightingModel(shot.lighting);
         renderer.setSoftParticles(shot.soft);
+        ForwardPlusSettings forwardPlus;
+        forwardPlus.enabled = shot.clusters;
+        if (shot.coarse) {
+            forwardPlus.tilePx = 256;
+            forwardPlus.slices = 1;
+            forwardPlus.maxPerCluster = 256;
+        }
+        renderer.setForwardPlus(forwardPlus);
         captured = {};
         for (int frame = 0; frame < kFrames; ++frame) {
             pumpMessages(window);
@@ -647,6 +686,35 @@ int main(int argc, char** argv) {
             const bool ok = inspected && worst <= 3;
             std::printf("%s %s: pixel inspector (final color within %d of the capture)\n", ok ? "OK  " : "FAIL", shot.name, worst);
             failures += ok ? 0 : 1;
+        }
+        if (shot.clusters) { // the last frame of the shot ran through the cluster pass
+            const bool active = renderer.forwardPlusActive();
+            std::printf("%s %s: lit through the clusters\n", active ? "OK  " : "FAIL", shot.name);
+            failures += active ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "lit_pbr") == 0) litPbr = captured.image;
+        if (std::strcmp(shot.name, "lit_toon") == 0) litToon = captured.image;
+        if (std::strcmp(shot.name, "lit_clusters") == 0) litClusters = captured.image;
+        if ((std::strcmp(shot.name, "lit_clusters") == 0 && !litPbr.rgba.empty()) || (std::strcmp(shot.name, "lit_clusters_toon") == 0 && !litToon.rgba.empty())) {
+            // The same two lights through the clusters and through the per-object picks: the images must agree
+            const size_t off = differing(std::strcmp(shot.name, "lit_clusters") == 0 ? litPbr : litToon, captured.image);
+            const bool same = off <= static_cast<size_t>(kWidth) * kHeight / 1000; // 0.1 %
+            std::printf("%s %s: %zu pixels differ from the per-object picks (limit 0.1%%)\n", same ? "OK  " : "FAIL", shot.name, off);
+            failures += same ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "lit_clusters_200") == 0) fine200 = captured.image;
+        if (std::strcmp(shot.name, "lit_clusters_200_coarse") == 0 && !fine200.rgba.empty()) {
+            // 64 px × 24 slices and one big cell per 256 px tile hold different lists but must light every pixel the same (lights outside a cell's reach add nothing)
+            const size_t off = differing(fine200, captured.image);
+            const bool same = off <= static_cast<size_t>(kWidth) * kHeight / 1000;
+            std::printf("%s lit_clusters_200_coarse: %zu pixels differ from the fine grid (limit 0.1%%)\n", same ? "OK  " : "FAIL", off);
+            failures += same ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "lit_clusters_many") == 0 && !litClusters.rgba.empty()) {
+            const size_t off = differing(litClusters, captured.image); // 300 more lights must show
+            const bool visible = off > static_cast<size_t>(kWidth) * kHeight / 20;
+            std::printf("%s lit_clusters_many: %zu pixels differ from lit_clusters (expected more than 5%%)\n", visible ? "OK  " : "FAIL", off);
+            failures += visible ? 0 : 1;
         }
         if (std::strcmp(shot.name, "particles_hard") == 0) hardParticles = captured.image;
         if (std::strcmp(shot.name, "particles_soft") == 0 && !hardParticles.rgba.empty()) {

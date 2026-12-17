@@ -1,4 +1,4 @@
-// Forward+ light clusters (notes/FORWARD_PLUS_DESIGN_2026-12-17.md): the camera frustum is cut into a grid of screen tiles × exponential depth
+// Forward+ light clusters (notes/archive/FORWARD_PLUS_DESIGN_2026-12-17.md): the camera frustum is cut into a grid of screen tiles × exponential depth
 // slices, and a compute pass lists the point lights that touch each cluster. This header is the CPU reference of the grid math and of the
 // culling; shaders/LightCull.hlsl (writer) and Forward.hlsl (reader) repeat the same formulas, and tests/ComputeTest.cpp compares the GPU
 // result with cullLightsCpu. Header only (no link needed), perspective cameras only (an orthographic view keeps the per-object lights).

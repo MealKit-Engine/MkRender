@@ -1,4 +1,4 @@
-// Forward+ light culling (notes/FORWARD_PLUS_DESIGN_2026-12-17.md): one thread per cluster of the camera frustum (screen tile × depth slice)
+// Forward+ light culling (notes/archive/FORWARD_PLUS_DESIGN_2026-12-17.md): one thread per cluster of the camera frustum (screen tile × depth slice)
 // writes the point lights that touch it. The grid math repeats include/mkrender/LightCluster.h (the CPU reference; tests/ComputeTest.cpp compares the two).
 // Output (g_rwBuffers[outBuffer]): per cluster 1 + maxPerCluster uints: the count of lights that touch it (not capped), then the first maxPerCluster indices.
 #include "Compute.hlsli"

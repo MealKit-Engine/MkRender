@@ -388,7 +388,7 @@ public:
     // (kParticleSoftShift) fade out where they meet a surface. Takes effect from the next frame's scene pass. Not on WebGPU yet
     void setSoftParticles(bool enabled);
     bool softParticlesSupported() const; // false on a backend that can't read the scene depth (WebGPU): setSoftParticles then does nothing
-    // Opt-in (off by default; off costs a branch in the light loop): Forward+ (docs/DECISIONS.md 2026-12-17, notes/FORWARD_PLUS_DESIGN_2026-12-17.md).
+    // Opt-in (off by default; off costs a branch in the light loop): Forward+ (docs/DECISIONS.md 2026-12-17, notes/archive/FORWARD_PLUS_DESIGN_2026-12-17.md).
     // A compute pass before the scene pass lists the point lights that touch each cluster of the view (screen tiles × exponential depth slices) and
     // the pixel shader lights from its cluster's list instead of the 8 per-object picks, so a frame can have up to kMaxForwardPlusLights lights.
     // Main view only, perspective cameras only (others keep the picks). Takes effect from the next frame

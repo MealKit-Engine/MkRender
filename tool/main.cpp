@@ -12,6 +12,7 @@
 
 #include <mkkit/AppFrame.h>
 #include <mkkit/Caption.h>
+#include "kAppIconPng.h" // the app icon PNG (CMakeLists.txt mkkit_embed_file)
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -221,6 +222,7 @@ int main(int argc, char** argv) {
         SDL_Log("Cannot create the window: %s", SDL_GetError());
         return 1;
     }
+    mkkit::setWindowIcon(window, kAppIconPng, sizeof(kAppIconPng));
     if (!goldenShots.empty()) { // window units may not be pixels (high pixel density): make the pixel size 1600 x 900
         int px = 0, py = 0;
         SDL_GetWindowSizeInPixels(window, &px, &py);

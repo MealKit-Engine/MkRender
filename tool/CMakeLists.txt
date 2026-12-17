@@ -93,6 +93,10 @@ if(MKRENDER_BUILD_TESTS)
 endif()
 install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)
 
+# App icon on the window outside Windows, and beside the exe for the Linux .desktop entry (engine docs/TOOL_DESIGN.md section 5)
+mkkit_embed_file(MkRender res/MkRender.png kAppIconPng)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/res/MkRender.png DESTINATION .)
+add_custom_command(TARGET MkRender POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/MkRender.png $<TARGET_FILE_DIR:MkRender>) # in the packaged bin folder
 if(WIN32)
     target_sources(MkRender PRIVATE res/MkRender.rc) # app icon (engine docs/TOOL_DESIGN.md section 5)
     # rc.exe reports no dependencies: without this a regenerated icon never reaches the exe

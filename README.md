@@ -105,6 +105,8 @@ MkRender [--project <folder>] [--file <.scene|.gltf|.glb>] [--select <id>] [--li
          [--debug-layer] [--frames N --capture out.png] [--bake-probes] [--grading-capture] [--editor-play] [--window <name>] [--version]
          [--coedit-host <port> | --coedit-lan <port> | --coedit-join <host:port> [--coedit-token <text>]]   # co-edit session, below
          (test and screen-check options: --view-mode, --pixel, --window-rect x,y,w,h, --no-present, --script <file>, --check-edits)
+         (--script runs one line a frame: select, drag, wait, log, quit ... (`tool/CoeditApp.cpp`); `view <distance>` sets the orbit distance and `radius-drag <frames> <radius>` grabs
+          the selected object's first `gizmo=radius` handle with the mouse, pulls it along +x to that radius and prints the field: a hand check of the handle without a person)
 MkRender --check-scene <file.scene>   # read + write in memory: same / upgraded / FAIL with the first differing line
 MkRender --check-terrain <file.png|file.scatter>   # decode + encode with mkterrain: same bytes, or the same samples from another encoder
 MkRender --project <folder> --render-golden <shots.txt> <out folder>   # the MealKit engine's graphics regression shots (engine/tests/golden), 1600 x 900, no UI

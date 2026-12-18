@@ -382,6 +382,56 @@ void App::coeditFrame() {
         if (!saveScene(rest, m_scene, error)) log("Script: cannot save " + rest + ": " + error);
         else std::printf("SCRIPT saved %s\n", rest.c_str());
         done();
+    } else if (word == "view") { // view <distance>: the orbit distance, so a big handle (a light's range) is on screen
+        m_distance = static_cast<f32>(std::atof(rest.c_str()));
+        done();
+    } else if (word == "radius-drag") { // radius-drag <frames> <radius>: the mouse takes the selected object's first gizmo=radius handle, pulls it to that radius along +x, lets go, and prints the field
+        std::istringstream args(rest);
+        int frames = 1;
+        float target = 0.0f;
+        args >> frames >> target;
+        const Entity* e = m_scene.find(m_selected);
+        const KindInfo* kind = e ? findKind(e->kind) : nullptr;
+        const KindField* field = nullptr;
+        if (kind)
+            for (const KindField& f : kind->fields)
+                if (!field && f.hint.find("gizmo=radius") != std::string::npos) field = &f;
+        if (!field) {
+            std::printf("SCRIPT radius-drag: the selection has no gizmo=radius field\n");
+            done();
+            std::fflush(stdout);
+            return;
+        }
+        f32 r0 = 0.0f;
+        if (!parseFloat(e->field(field->path), r0)) parseFloat(field->value, r0);
+        const Vec3 c = worldTransform(m_scene, *e).position;
+        ImGuiIO& io = ImGui::GetIO();
+        f32 hx = 0, hy = 0, tx = 0, ty = 0;
+        const bool seen = project(c + Vec3{r0, 0.0f, 0.0f}, hx, hy) && project(c + Vec3{target, 0.0f, 0.0f}, tx, ty);
+        const int step = m_scriptDrag++;
+        if (!seen) {
+            std::printf("SCRIPT radius-drag: the handle or the target is not on screen (use 'view <distance>')\n");
+            m_scriptDrag = 0;
+            done();
+        } else if (step == 0) {
+            io.AddMousePosEvent(hx, hy); // the handle turns hot on the next frame
+        } else if (step == 1) {
+            std::printf("SCRIPT radius-drag: handle at %.0f,%.0f, radius %g\n", static_cast<double>(hx), static_cast<double>(hy), static_cast<double>(r0));
+        } else if (step == 2) {
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        } else if (step < 3 + frames) {
+            const f32 k = static_cast<f32>(step - 2) / static_cast<f32>(std::max(frames, 1));
+            f32 px = 0, py = 0;
+            if (project(c + Vec3{r0 + (target - r0) * k, 0.0f, 0.0f}, px, py)) io.AddMousePosEvent(px, py);
+        } else if (step == 3 + frames) {
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        } else {
+            std::printf("SCRIPT radius-drag: %s = %s (asked for %g, dragging=%d)\n", field->path.c_str(), e->field(field->path).c_str(), static_cast<double>(target), m_radiusDrag.empty() ? 0 : 1);
+            m_scriptDrag = 0;
+            done();
+        }
+        std::fflush(stdout);
+        return;
     } else if (word == "log") {
         std::printf("SCRIPT %lld %s\n", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), rest.c_str());
         done();

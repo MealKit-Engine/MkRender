@@ -103,12 +103,16 @@ Rendering parts like the engine: the sky HDRI (baked once into the project's `bu
 ```
 MkRender [--project <folder>] [--file <.scene|.gltf|.glb>] [--select <id>] [--lighting pbr|toon|unlit]
          [--debug-layer] [--frames N --capture out.png] [--bake-probes] [--grading-capture] [--editor-play] [--window <name>] [--version]
+         [--coedit-host <port> | --coedit-lan <port> | --coedit-join <host:port> [--coedit-token <text>]]   # co-edit session, below
+         (test and screen-check options: --view-mode, --pixel, --window-rect x,y,w,h, --no-present, --script <file>, --check-edits)
 MkRender --check-scene <file.scene>   # read + write in memory: same / upgraded / FAIL with the first differing line
 MkRender --check-terrain <file.png|file.scatter>   # decode + encode with mkterrain: same bytes, or the same samples from another encoder
 MkRender --project <folder> --render-golden <shots.txt> <out folder>   # the MealKit engine's graphics regression shots (engine/tests/golden), 1600 x 900, no UI
 ```
 
 Playing goes through the project's running MealKit editor (MealKit-Contract "Scene service" on the live connection): MkRender finds it in `<project>/build/live/`, and the Editor menu (F5, Shift+F5) saves the scene and asks the editor to play it in its play view, from this view's camera with Shift (solo; a selected spawn point is used as is), stop, look through the selected virtual camera or preview a cutscene. The editor's [Scenes] window and asset menu open a scene here with "Open in MkRender".
+
+**Co-edit**: two or more MkRender windows can edit one scene at the same time (`tool/CoeditLink.*`, `tool/CoeditApp.cpp`; the ops, ordering server and wire format are MealKit-Contract "Co-edit ops" and "Co-edit session"). One window hosts (`--coedit-host <port>`, this computer only; `--coedit-lan <port>` for other computers, with a room token) and the others join (`--coedit-join <host:port> [--coedit-token <text>]`), or use the dialog in the window. Windows must be the same MkRender version with the same object kinds. A joiner whose connection breaks keeps editing and reconnects. The end-to-end scripts are `tests/coedit_e2e*.py`; `--script <file>` drives a window for them.
 
 A `.gltf`/`.glb` opens in a new unsaved scene as one decoration. The build writes `mealkit-tool.txt` next to the exe (`opens .scene .gltf .glb`), so the MealKit editor lists MkRender in its [Tools] menu when that folder is in `%LOCALAPPDATA%\MealKit\tools\render\` or given with `--tool-path`; the editor starts tools with `--project <folder> --file <file>`.
 
@@ -125,7 +129,7 @@ The WebGPU backend (`src/mkrhi/webgpu/`) uses Dawn's release build (`MKRHI_DAWN_
 
 In a browser (Emscripten 7, its `emdawnwebgpu` port; Tint still comes from the native Dawn package) the device draws into a canvas named by `mkrhi::WebCanvas` (CSS selector). Blocking waits (adapter and device requests, readbacks) use JSPI (`-sJSPI`, Chrome 137+), so the host keeps a plain frame loop; `endFrame` waits for the next animation frame instead of presenting (a 100 ms timer in hidden tabs). `mkrender_golden.html` and `mkrender_compute.html` (reference images embedded) run the same checks and print to the page; serve `build/web` over http (`python3 -m http.server`). There's no pipeline cache there (the browser keeps its own), and timestamps are quantized by the browser.
 
-The tests include render goldens without the engine (`tests/GoldenTest.cpp`, Windows): `mkrender_golden` opens a hidden window, draws four fixed scenes made in code (PBR, toon and unlit lighting with shadows, point lights, an outline, bloom, particles and a UI panel; a 2D front view with sprites for layer order, blending, flips, point and linear sampling and a sheet cell) and compares each with `tests/golden/<shot>.png` like the engine's graphics regression test (a channel more than 8 apart makes a pixel off, at most 0.5% off). DX12 and Vulkan compare against the same images. On a difference it writes the image and a `-diff.png` (red = off) to `<build>/golden/`; `mkrender_golden --update` replaces the references after a change made on purpose. Without a GPU (CI) it prints SKIP and passes.
+The other tests are `mkrender_tests`, `mkrender_strings_test`, `mkrender_compose_test` and `mkrender_sceneedit_test` (tool) and `mkrender_compute`. The tests include render goldens without the engine (`tests/GoldenTest.cpp`, Windows): `mkrender_golden` opens a hidden window, draws four fixed scenes made in code (PBR, toon and unlit lighting with shadows, point lights, an outline, bloom, particles and a UI panel; a 2D front view with sprites for layer order, blending, flips, point and linear sampling and a sheet cell) and compares each with `tests/golden/<shot>.png` like the engine's graphics regression test (a channel more than 8 apart makes a pixel off, at most 0.5% off). DX12 and Vulkan compare against the same images. On a difference it writes the image and a `-diff.png` (red = off) to `<build>/golden/`; `mkrender_golden --update` replaces the references after a change made on purpose. Without a GPU (CI) it prints SKIP and passes.
 
 Options for a host project that adds it with `add_subdirectory`:
 
@@ -140,9 +144,9 @@ Options for a host project that adds it with `add_subdirectory`:
 | `MKRENDER_USER_CONFIG`, `MKRENDER_USER_CONFIG_INCLUDE_DIRS` | your own types (above) and the folders that header needs |
 | `MKTERRAIN_STB_DIR` | stb_image and stb_image_write for `mkterrain` (default `third_party/stb`) |
 | `MKBAKE_BC`, `MKBAKE_BC7ENC_DIR` | BC7/BC5 compression in `mkbake` (default on) and the bc7enc folder (default `third_party/bc7enc`) |
-| `MKRENDER_BUILD_TOOL` | the scene editor (default: on when built standalone on Windows; it needs `mkrender`, so a DXC) |
+| `MKRENDER_BUILD_TOOL` | the scene editor (default: on when built standalone on Windows or Linux; it needs `mkrender`, so a DXC) |
 
-`third_party/` holds what the standalone build and the scene editor use: Vulkan-Headers, volk, VMA, SDL3, Dear ImGui (docking), ImGuizmo, cgltf, stb_image, stb_image_write, bc7enc, [MkKit](https://github.com/MealKit-Engine/MkKit) (the suite's theme, widgets and strings for the scene editor, copied with its `tools/vendor.ps1`) and mkcontract (MealKit-Contract's live client, copied with its `tools/vendor.ps1`) (`mkbake`), each with its license. A host that adds MkRender with `add_subdirectory` uses its own copies through the variables above.
+`third_party/` holds what the standalone build and the scene editor use: Vulkan-Headers, volk, VMA, D3D12MA, SDL3, Dear ImGui (docking), ImGuizmo, cgltf, stb_image, stb_image_write, bc7enc, Fluent UI System Icons, Pretendard, [MkKit](https://github.com/MealKit-Engine/MkKit) (the suite's theme, widgets and strings for the scene editor, copied with its `tools/vendor.ps1`) and mkcontract (MealKit-Contract's live client, copied with its `tools/vendor.ps1`) (`mkbake`), each with its license. A host that adds MkRender with `add_subdirectory` uses its own copies through the variables above.
 
 GPU capture tools (RenderDoc, PIX) are loaded by the host from `DeviceDesc::beforeDeviceCreate`, which runs right before the device is made.
 

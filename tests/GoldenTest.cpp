@@ -401,6 +401,7 @@ struct Shot {
     u32 quality = 2;              // 3D: Renderer::setQualityLevel (the quality shots switch most opt-in features on and cut them down with this)
     bool canopy = false;          // 3D: a slab 2 m over the back left of the floor (probe_gi_shade: the probes under it must not see the sun on the floor around)
     bool movers = false;          // 3D: a yellow box that moved 1 m since the last frame (setPreviousTransform): TAA and motion blur must see it move on its own
+    bool ssr = false;             // 3D: Renderer::setScreenSpaceReflections(true): the floor and the glossy boxes show what is on screen
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -436,6 +437,7 @@ constexpr Shot kShots[] = {
     {"probe_gi", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, true},
     {"probe_gi_shade", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, true, 2, true},
     {"mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, true},
+    {"ssr", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, true},
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 0},
     {"quality_medium", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 1},
@@ -779,6 +781,10 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend has no compute or can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.ssr && !renderer.screenSpaceReflectionsSupported()) {
+            std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.mblur && !renderer.motionBlurSupported()) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
@@ -813,6 +819,7 @@ int main(int argc, char** argv) {
         renderer.setTaa(shot.taa);
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
+        renderer.setScreenSpaceReflections(shot.ssr);
         renderer.setQualityLevel(shot.quality);
         renderer.setProbeGi(shot.gi, {0.0f, 1.5f, 0.0f}, {3.0f, 1.5f, 3.0f}, 16, 1.0f, 1.0f);
         renderer.setVolumetricFog(shot.volfog, 0.06f, 0.6f, 40.0f, 0.0f, 0.3f, 1.0f);
@@ -980,6 +987,20 @@ int main(int argc, char** argv) {
                 }
             const bool ok = differ >= 2000 && differ < captured.image.rgba.size() / 8 && sphereDiffer * 3 < sphereTotal && std::abs(sumA - sumB) < 0.03 * sumB;
             std::printf("%s dof: %zu pixels differ from lit_pbr, %zu of %zu in the sphere's middle, mean %.2f%% (expected 2000 up to an eighth, under a third at the focus, mean within 3%%)\n", ok ? "OK  " : "FAIL", differ, sphereDiffer, sphereTotal, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
+            failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "ssr") == 0 && !litPbr.rgba.empty()) {
+            // The lit_pbr scene with reflections: the floor and the shiny surfaces show their surroundings (a part of the image changes), and the average stays close
+            size_t differ = 0;
+            double sumA = 0.0, sumB = 0.0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < litPbr.rgba.size(); i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                differ += std::abs(a - b) > 9 ? 1 : 0;
+                sumA += a, sumB += b;
+            }
+            const bool ok = differ >= 300 && differ < captured.image.rgba.size() / 8 && std::abs(sumA - sumB) < 0.1 * sumB;
+            std::printf("%s ssr: %zu pixels differ from lit_pbr, mean %+.2f%% (expected 300 up to an eighth of the image, mean within 10%%)\n", ok ? "OK  " : "FAIL", differ, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
             failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "taa") == 0 && !litPbr.rgba.empty()) {

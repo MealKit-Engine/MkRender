@@ -1196,6 +1196,54 @@ float4 PSOutline(VSOutput input) : SV_Target
     return finishColor(frame, input, mat.outlineColor + mat.dissolveColor * edge);
 }
 
+// Screen space reflections (Ssr.hlsl): the opaque surface's normal, roughness and metalness, drawn again after the scene. Same vertex shader and matrix as VSMain, so the
+// depth is the scene's and the pixels that something nearer covers are discarded by comparing with it (pc.debugView: the scene depth texture)
+float2 encodeOctahedral(float3 n)
+{
+    float2 e = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    if (n.z < 0.0)
+        e = (1.0 - abs(e.yx)) * float2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);
+    return e;
+}
+
+float4 PSNormal(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
+{
+    float sceneZ = mkLoad2D(pc.debugView, int2(input.position.xy), 0).r;
+    if (input.position.z < sceneZ * 0.995)
+        discard;
+    FrameConstants frame = loadFrame();
+    Material mat = loadMaterial(frame, input.material);
+    if (!isFront && !(mat.features & kMaterialDoubleSided))
+        discard;
+    float3 n = normalize(input.normal);
+    float roughness, metallic;
+    if (mat.features & kMaterialTerrain)
+    {
+        TerrainSurface ts = terrainSurface(frame, mat, input);
+        n = ts.normal;
+        roughness = clamp(ts.roughness, 0.04, 1.0);
+        metallic = 0.0;
+    }
+    else
+    {
+        float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
+        if (mat.alphaCutoff > 0.0 && base.a < mat.alphaCutoff)
+            discard;
+        if (!isFront)
+            n = -n;
+        if (mat.textures.y != kNoTexture)
+        {
+            float2 xy = (sampleTexture(mat.textures.y, input.uv, float4(0.5, 0.5, 1, 1)).xy * 2.0 - 1.0) * mat.normalScale;
+            float3 mapNormal = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
+            n = perturbNormal(n, input.worldPos, input.uv, mapNormal);
+        }
+        float4 mr = sampleTexture(mat.textures.z, input.uv, float4(1, 1, 1, 1));
+        roughness = clamp(mat.roughness * mr.g, 0.04, 1.0);
+        metallic = saturate(mat.metallic * mr.b);
+    }
+    return float4(encodeOctahedral(n) * 0.5 + 0.5, roughness, 0.5 + metallic * 0.5);
+}
+
 // Shadow pass (depth only): alpha mask and dissolve punch holes the same as the main pass
 void PSShadow(VSOutput input)
 {

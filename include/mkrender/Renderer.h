@@ -496,6 +496,14 @@ public:
     // after TAA and depth of field. Skipped while dynamic resolution scales the scene or a view mode is on. About +0.3 ms at 720p while the camera moves. Takes effect from the next frame
     void setMotionBlur(bool enabled, f32 shutter = 0.5f, f32 maxBlurPx = 20.0f);
     bool motionBlurSupported() const; // same condition as softParticlesSupported()
+
+    // Screen space reflections (default off): the main view's opaque surfaces (not skinned or translucent meshes) reflect what is on screen. A normal / roughness / metalness
+    // prepass (the opaque meshes drawn again, 8 bit target), a depth buffer march (32 steps, 4 bisection steps) along the reflected view ray, and a composite that blends the color at
+    // the hit over the surface by a Fresnel weight (less for rough surfaces, fading near the screen edge). The environment reflection stays under it wherever the ray finds nothing.
+    // intensity 0..2, maxDistance (m) 2..100, maxRoughness: the roughest surface that reflects (0.05..1). Runs before TAA, so the later passes see the reflections. Skipped while dynamic
+    // resolution scales the scene or a view mode is on. Quality Medium and Low switch it off. Takes effect from the next frame
+    void setScreenSpaceReflections(bool enabled, f32 intensity = 1.0f, f32 maxDistance = 20.0f, f32 maxRoughness = 0.6f);
+    bool screenSpaceReflectionsSupported() const; // same condition as softParticlesSupported()
     // Opt-in (off by default, no cost when off): depth of field (shaders/Dof.hlsl). Two fullscreen draws at the end of the main view's scene (a circle of confusion from the
     // depth, then a 16 tap disc gather), before bloom, so highlights bloom after being blurred. focusDistance (meters) is sharp; blur grows behind it up to maxBlurPx pixels
     // (at infinity) and in front of it up to the same; sharpZone (0..0.9) widens the sharp zone as a fraction of maxBlurPx. Pixels with no blur around cost two reads.

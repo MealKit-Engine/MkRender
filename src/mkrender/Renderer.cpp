@@ -31,6 +31,10 @@
 #include "g_OutlineSkinVS.h"
 #include "g_ShadowPS.h"
 #include "g_VelocityObjPS.h"
+#include "g_NormalPS.h"
+#include "g_SsrVS.h"
+#include "g_SsrMarchPS.h"
+#include "g_SsrCompositePS.h"
 #include "g_VelocityVS.h"
 #include "g_ShadowSkinVS.h"
 #include "g_ShadowVS.h"
@@ -356,6 +360,20 @@ struct GiPush {
     u32 size = kGiFaceSize;
 };
 static_assert(sizeof(GiPush) == 20);
+// shaders/Ssr.hlsl SsrPush (push constants, 64 bytes)
+struct SsrPush {
+    u32 ring = 0;
+    u32 frameOffset = 0;
+    u32 depthTexture = 0;
+    u32 current = 0;
+    u32 normalTexture = 0;
+    u32 hitTexture = 0;
+    u32 pad[2] = {};
+    f32 viewport[4] = {};
+    f32 params[4] = {}; // intensity, maximum distance, steps, roughest reflecting surface
+};
+static_assert(sizeof(SsrPush) == 64);
+constexpr u32 kMaxNormalDraws = 1024; // opaque meshes per frame that the SSR normal pass draws again
 constexpr u32 kMaxVelocityDraws = 256; // meshes with moving instances per frame that the velocity pass draws
 constexpr u32 kGiMaxPerFrame = 16; // probes refreshed in one frame (one compute dispatch: a group each)
 // The six face cameras (+X -X +Y -Y +Z -Z): forward and up, the same basis as ProbeGi.hlsl kForward / kUp
@@ -478,7 +496,7 @@ struct Renderer::Impl {
     // stored and switches off what the level excludes, endFrame puts it back), so the setters keep their values and nothing else reads the level
     u32 quality = 2;
     struct QualitySaved {
-        bool taa, dof, motionBlur, volFog, ssao, gtao, contact, shafts, gi;
+        bool taa, dof, motionBlur, volFog, ssao, gtao, contact, shafts, gi, ssr;
         ShadowSettings shadows;
     } qualitySaved{};
     bool qualityApplied = false;
@@ -573,6 +591,18 @@ struct Renderer::Impl {
     std::vector<InstanceData> velocityScratch;
     mkrhi::Pipeline velObj;
     mkrhi::PipelineDesc velObjDesc;
+    // Screen space reflections (setScreenSpaceReflections, shaders/Ssr.hlsl): the opaque meshes drawn again into a normal / roughness / metalness target, a march target, a composite
+    struct NormalDraw {
+        MeshId mesh;
+        u32 offset, count, lightOffset; // the instances and picks of the main draw (the same ring offsets)
+    };
+    bool ssr = false;
+    f32 ssrIntensity = 1.0f, ssrDistance = 20.0f, ssrRoughMax = 0.6f;
+    std::vector<NormalDraw> normalDraws;
+    mkrhi::Pipeline ssrNormal, ssrMarch, ssrComposite;
+    mkrhi::PipelineDesc ssrNormalDesc, ssrMarchDesc, ssrCompositeDesc;
+    mkrhi::RenderTarget ssrNormalT, ssrHitT, ssrOut;
+    u32 ssrSize[2] = {};
     u32 shadowCascades = 0;                    // this frame (0 = not drawn)
     Mat4 shadowViewProj[kMaxShadowCascades];
     u64 shadowFrameOffsets[kMaxShadowCascades] = {}; // per cascade, frame constants with only viewProj changed
@@ -675,7 +705,7 @@ struct Renderer::Impl {
     bool contact = false; // setContactShadows: the scene pass keeps its depth for the contact shadow pass
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
-    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa || dof || motionBlur || volFog; }
+    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa || dof || motionBlur || volFog || ssr; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -800,6 +830,9 @@ struct Renderer::Impl {
             {"Dof.hlsl", &dofGather, &dofGatherDesc, "VSMain", "PSGather", ""},
             {"Taa.hlsl", &taaVelocity, &taaVelocityDesc, "VSMain", "PSVelocity", ""},
             {"Forward.hlsl", &velObj, &velObjDesc, "VSVelocity", "PSVelocityObj", ""},
+            {"Forward.hlsl", &ssrNormal, &ssrNormalDesc, "VSMain", "PSNormal", ""},
+            {"Ssr.hlsl", &ssrMarch, &ssrMarchDesc, "VSMain", "PSMarch", ""},
+            {"Ssr.hlsl", &ssrComposite, &ssrCompositeDesc, "VSMain", "PSComposite", ""},
             {"Taa.hlsl", &taaResolve, &taaResolveDesc, "VSMain", "PSResolve", ""},
             {"Ssao.hlsl", &ssaoBlur, &ssaoBlurDesc, "VSMain", "PSBlur", ""},
             {"Ssao.hlsl", &ssaoComposite, &ssaoCompositeDesc, "VSMain", "PSComposite", ""},
@@ -1086,6 +1119,22 @@ bool Renderer::init(const RendererDesc& desc) {
     m->velObjDesc.vertexStride = sizeof(GpuVertex);
     m->velObjDesc.cullBack = true;
     m->velObj = m->device.createPipeline(m->velObjDesc);
+    m->ssrNormalDesc = m->velObjDesc; // SSR: the scene's vertex shader into an 8 bit target (back faces are dropped by the pixel shader, double sided materials keep theirs)
+    m->ssrNormalDesc.vs = {g_ForwardVS, sizeof(g_ForwardVS)};
+    m->ssrNormalDesc.ps = {g_NormalPS, sizeof(g_NormalPS)};
+    m->ssrNormalDesc.target = mkrhi::Target::Overlay;
+    m->ssrNormalDesc.cullBack = false;
+    m->ssrNormal = m->device.createPipeline(m->ssrNormalDesc);
+    ao = m->ssaoAoDesc;
+    ao.vs = {g_SsrVS, sizeof(g_SsrVS)};
+    ao.ps = {g_SsrMarchPS, sizeof(g_SsrMarchPS)};
+    ao.target = mkrhi::Target::Overlay;
+    m->ssrMarchDesc = ao;
+    m->ssrMarch = m->device.createPipeline(m->ssrMarchDesc);
+    ao.ps = {g_SsrCompositePS, sizeof(g_SsrCompositePS)};
+    ao.target = mkrhi::Target::Hdr;
+    m->ssrCompositeDesc = ao;
+    m->ssrComposite = m->device.createPipeline(m->ssrCompositeDesc);
     m->taaResolve = m->device.createPipeline(m->taaResolveDesc);
     ao = m->ssaoAoDesc; // the half resolution march draws into an HDR target like the AO
     ao.vs = {g_ContactShadowsVS, sizeof(g_ContactShadowsVS)};
@@ -1381,6 +1430,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     else m->warnOverflow(materialBytes);
     m->shadowCascades = 0;
     m->velocityDraws.clear();
+    m->normalDraws.clear();
     m->mainShadowValid = false;
     m->localShadows.clear();
     m->writeFrameConstants(p, &m->frameOffset, true, true); // also decides shadow cascades (shadowCascades) and Forward+
@@ -1456,9 +1506,9 @@ void Renderer::Impl::dispatchLightCull() {
 // occlusion, contact shadows and light shafts off, no local light shadows, half size shadow maps
 void Renderer::Impl::applyQuality() {
     if (quality >= 2 || qualityApplied) return;
-    qualitySaved = {taa, dof, motionBlur, volFog, ssao, ssaoGtaoOn, contact, shafts, giOn, shadowSettings};
+    qualitySaved = {taa, dof, motionBlur, volFog, ssao, ssaoGtaoOn, contact, shafts, giOn, ssr, shadowSettings};
     qualityApplied = true;
-    dof = motionBlur = volFog = giOn = false;
+    dof = motionBlur = volFog = giOn = ssr = false;
     ssaoGtaoOn = false;
     shadowSettings.sunSoftness = 0.0f;
     if (quality == 0) {
@@ -1472,7 +1522,7 @@ void Renderer::Impl::restoreQuality() {
     if (!qualityApplied) return;
     qualityApplied = false;
     taa = qualitySaved.taa, dof = qualitySaved.dof, motionBlur = qualitySaved.motionBlur, volFog = qualitySaved.volFog;
-    ssao = qualitySaved.ssao, ssaoGtaoOn = qualitySaved.gtao, contact = qualitySaved.contact, shafts = qualitySaved.shafts, giOn = qualitySaved.gi;
+    ssao = qualitySaved.ssao, ssaoGtaoOn = qualitySaved.gtao, contact = qualitySaved.contact, shafts = qualitySaved.shafts, giOn = qualitySaved.gi, ssr = qualitySaved.ssr;
     shadowSettings = qualitySaved.shadows;
 }
 
@@ -2167,6 +2217,8 @@ void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
         for (mkrhi::RenderTarget& t : ssaoTarget) device.destroyRenderTarget(t), t = {};
         ssaoSize[0] = ssaoSize[1] = 0;
         device.destroyRenderTarget(mbOut), mbOut = {};
+        for (mkrhi::RenderTarget* t : {&ssrNormalT, &ssrHitT, &ssrOut}) device.destroyRenderTarget(*t), *t = {};
+        ssrSize[0] = ssrSize[1] = 0;
         device.destroyRenderTarget(dofCocTarget), dofCocTarget = {};
         device.destroyRenderTarget(dofOut), dofOut = {};
         dofSize[0] = dofSize[1] = 0;
@@ -2389,7 +2441,15 @@ void Renderer::Impl::resolveScene() {
     bool resolveDof = dof && depthOk && dofCoc && dofGather && sceneScale >= 0.999f && debugView == DebugView::None;
     bool resolveMb = motionBlur && depthOk && taaVelocity && mbPipe && sceneScale >= 0.999f && debugView == DebugView::None;
     const bool needVelocity = resolveTaa || resolveMb;
-    if (needVelocity && (!taaVel || taaSize[0] != w || taaSize[1] != h)) {
+    bool resolveSsr = ssr && depthOk && ssrNormal && ssrMarch && ssrComposite && sceneScale >= 0.999f && debugView == DebugView::None && !normalDraws.empty();
+    if (resolveSsr && (!ssrNormalT || ssrSize[0] != w || ssrSize[1] != h)) {
+        for (mkrhi::RenderTarget* t : {&ssrNormalT, &ssrHitT, &ssrOut}) device.destroyRenderTarget(*t);
+        ssrNormalT = device.createRenderTarget(w, h, mkrhi::TargetKind::Ldr);
+        ssrHitT = device.createRenderTarget(w, h, mkrhi::TargetKind::Ldr);
+        ssrOut = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+        ssrSize[0] = w, ssrSize[1] = h;
+    }
+    resolveSsr = resolveSsr && ssrNormalT && ssrHitT && ssrOut;    if (needVelocity && (!taaVel || taaSize[0] != w || taaSize[1] != h)) {
         device.destroyRenderTarget(taaVel);
         for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t), t = {};
         device.destroyRenderTarget(mbOut), mbOut = {};
@@ -2440,8 +2500,42 @@ void Renderer::Impl::resolveScene() {
         for (u32 i = 0; i < 4; ++i) dofPush.viewport[i] = depthViewport[i];
         dofPush.params[0] = dofFocus, dofPush.params[1] = dofBlur, dofPush.params[2] = dofSharp;
     }
-    if (taaReady || resolveDof) {
+    SsrPush ssrPush;
+    if (resolveSsr) {
+        ssrPush.ring = device.uploadBufferIndex();
+        ssrPush.frameOffset = static_cast<u32>(frameOffset);
+        ssrPush.depthTexture = device.depthTextureIndex(mainChain.scene);
+        ssrPush.normalTexture = device.textureIndex(device.renderTargetTexture(ssrNormalT));
+        ssrPush.hitTexture = device.textureIndex(device.renderTargetTexture(ssrHitT));
+        for (u32 i = 0; i < 4; ++i) ssrPush.viewport[i] = depthViewport[i];
+        ssrPush.params[0] = ssrIntensity, ssrPush.params[1] = ssrDistance, ssrPush.params[2] = 32.0f, ssrPush.params[3] = ssrRoughMax;
+    }
+    if (taaReady || resolveDof || resolveSsr) {
         cmd.beginDepthRead(mainChain.scene);
+        if (resolveSsr) {
+            cmd.beginTarget(ssrNormalT, nullptr, 0.0f); // the surfaces' normal, roughness and metalness (zero = no surface)
+            cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
+            cmd.setPipeline(ssrNormal);
+            for (const NormalDraw& d : normalDraws) {
+                const GpuMesh& mesh = meshes[d.mesh];
+                ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), d.offset, ssrPush.depthTexture, d.lightOffset};
+                mesh.setBox(push);
+                cmd.pushConstants(&push, sizeof(push));
+                cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
+                cmd.setIndexBuffer(mesh.indexBuffer);
+                cmd.drawIndexed(mesh.indexCount, d.count);
+                stats.drawCalls += 1;
+            }
+            cmd.endTarget(ssrNormalT);
+            cmd.beginTarget(ssrHitT, nullptr, 0.0f);
+            cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
+            cmd.setPipeline(ssrMarch);
+            cmd.useTextures({ssrPush.normalTexture});
+            cmd.pushConstants(&ssrPush, sizeof(ssrPush));
+            cmd.draw(3, 1);
+            cmd.endTarget(ssrHitT);
+            stats.drawCalls += 1;
+        }
         if (taaReady) {
             cmd.beginTarget(taaVel, nullptr, 0.0f);
             cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
@@ -2476,9 +2570,21 @@ void Renderer::Impl::resolveScene() {
         stats.drawCalls += (taaReady ? 1 : 0) + (resolveDof ? 1 : 0);
     }
     cmd.endTarget(mainChain.scene);
+    if (resolveSsr) { // the color at the hit over the pixel: the later passes (TAA, depth of field, motion blur) take this as the scene
+        ssrPush.current = device.textureIndex(device.renderTargetTexture(mainChain.scene));
+        cmd.beginTarget(ssrOut, nullptr, 0.0f);
+        cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
+        cmd.setPipeline(ssrComposite);
+        cmd.useTextures({ssrPush.current, ssrPush.normalTexture, ssrPush.hitTexture});
+        cmd.pushConstants(&ssrPush, sizeof(ssrPush));
+        cmd.draw(3, 1);
+        cmd.endTarget(ssrOut);
+        stats.drawCalls += 1;
+        mainChain.display = ssrOut;
+    }
     if (taaReady && resolveTaa) {
         const u32 write = taaWrite ^ 1u; // the history is what the last frame wrote (taaWrite)
-        taaPush.current = device.textureIndex(device.renderTargetTexture(mainChain.scene));
+        taaPush.current = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
         taaPush.textures[0] = device.textureIndex(device.renderTargetTexture(taaOut[taaWrite]));
         taaPush.textures[1] = device.textureIndex(device.renderTargetTexture(taaVel));
         cmd.beginTarget(taaOut[write], nullptr, 0.0f);
@@ -2716,6 +2822,8 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
             return;
         }
     }
+    if (ssr && !inOffscreen && !sceneResolved && !mesh.skinned && !mesh.blend && normalDraws.size() < kMaxNormalDraws)
+        normalDraws.push_back({meshId, static_cast<u32>(offset), count, static_cast<u32>(lightOffset)}); // SSR normal pass: the same instances again
     mkrhi::CommandList& cmd = device.cmd();
     ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(offset),
                      static_cast<u32>(debugView), static_cast<u32>(lightOffset)};
@@ -2824,6 +2932,16 @@ void Renderer::setMotionBlur(bool enabled, f32 shutter, f32 maxBlurPx) {
 }
 
 bool Renderer::motionBlurSupported() const { return softParticlesSupported(); }
+
+void Renderer::setScreenSpaceReflections(bool enabled, f32 intensity, f32 maxDistance, f32 maxRoughness) {
+    if (!m) return;
+    m->ssr = enabled;
+    m->ssrIntensity = std::clamp(intensity, 0.0f, 2.0f);
+    m->ssrDistance = std::clamp(maxDistance, 2.0f, 100.0f);
+    m->ssrRoughMax = std::clamp(maxRoughness, 0.05f, 1.0f);
+}
+
+bool Renderer::screenSpaceReflectionsSupported() const { return softParticlesSupported(); }
 
 void Renderer::setDepthOfField(bool enabled, f32 focusDistance, f32 maxBlurPx, f32 sharpZone) {
     if (!m) return;

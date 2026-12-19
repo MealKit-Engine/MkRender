@@ -402,6 +402,7 @@ struct Shot {
     bool canopy = false;          // 3D: a slab 2 m over the back left of the floor (probe_gi_shade: the probes under it must not see the sun on the floor around)
     bool movers = false;          // 3D: a yellow box that moved 1 m since the last frame (setPreviousTransform): TAA and motion blur must see it move on its own
     bool ssr = false;             // 3D: Renderer::setScreenSpaceReflections(true): the floor and the glossy boxes show what is on screen
+    bool shadowCache = false;     // 3D: Renderer::setShadowCache(true): the same picture as lit_pbr, with atlas draws skipped
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -438,6 +439,7 @@ constexpr Shot kShots[] = {
     {"probe_gi_shade", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, true, 2, true},
     {"mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, true},
     {"ssr", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, true},
+    {"shadow_cache", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, true},
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 0},
     {"quality_medium", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 1},
@@ -820,6 +822,7 @@ int main(int argc, char** argv) {
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
         renderer.setScreenSpaceReflections(shot.ssr);
+        renderer.setShadowCache(shot.shadowCache);
         renderer.setQualityLevel(shot.quality);
         renderer.setProbeGi(shot.gi, {0.0f, 1.5f, 0.0f}, {3.0f, 1.5f, 3.0f}, 16, 1.0f, 1.0f);
         renderer.setVolumetricFog(shot.volfog, 0.06f, 0.6f, 40.0f, 0.0f, 0.3f, 1.0f);
@@ -987,6 +990,16 @@ int main(int argc, char** argv) {
                 }
             const bool ok = differ >= 2000 && differ < captured.image.rgba.size() / 8 && sphereDiffer * 3 < sphereTotal && std::abs(sumA - sumB) < 0.03 * sumB;
             std::printf("%s dof: %zu pixels differ from lit_pbr, %zu of %zu in the sphere's middle, mean %.2f%% (expected 2000 up to an eighth, under a third at the focus, mean within 3%%)\n", ok ? "OK  " : "FAIL", differ, sphereDiffer, sphereTotal, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
+            failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "shadow_cache") == 0 && !litPbr.rgba.empty()) {
+            // The lit_pbr scene drawn for several frames with the cache on: the atlases are skipped after the first frame and the picture is the same as without it
+            size_t differ = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < litPbr.rgba.size(); i += 4)
+                differ += std::abs(captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2] - litPbr.rgba[i] - litPbr.rgba[i + 1] - litPbr.rgba[i + 2]) > 0 ? 1 : 0;
+            const u32 hits = renderer.shadowCacheHits();
+            const bool ok = differ < 20 && hits >= 2;
+            std::printf("%s shadow_cache: %zu pixels differ from lit_pbr, %u atlas draws skipped (expected under 20 and at least 2)\n", ok ? "OK  " : "FAIL", differ, hits);
             failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "ssr") == 0 && !litPbr.rgba.empty()) {

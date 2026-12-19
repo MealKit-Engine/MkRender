@@ -504,6 +504,14 @@ public:
     // resolution scales the scene or a view mode is on. Quality Medium and Low switch it off. Takes effect from the next frame
     void setScreenSpaceReflections(bool enabled, f32 intensity = 1.0f, f32 maxDistance = 20.0f, f32 maxRoughness = 0.6f);
     bool screenSpaceReflectionsSupported() const; // same condition as softParticlesSupported()
+
+    // Shadow cache (default off): the shadow passes skip an atlas (the sun cascades, the local light tiles) when a hash of everything they would draw is the same as the frame
+    // that filled it: every instance and bone palette of the draw list, the material table, the wind (only when a wind material exists) and the atlas's light space matrices.
+    // The result is the same picture as without it. It helps a still camera or still scene (the sun atlas) and local lights with a moving camera (the tiles don't follow the
+    // camera); a moving caster or camera anywhere redraws the atlas (the hash covers the whole list, not only what is inside the light's frustum). Costs one pass over the
+    // instance memory per frame (about 0.1 ms per 10000 instances). A mesh replaced in place under the same id isn't noticed until something else changes
+    void setShadowCache(bool enabled);
+    u32 shadowCacheHits() const; // atlas draws skipped since the renderer was made
     // Opt-in (off by default, no cost when off): depth of field (shaders/Dof.hlsl). Two fullscreen draws at the end of the main view's scene (a circle of confusion from the
     // depth, then a 16 tap disc gather), before bloom, so highlights bloom after being blurred. focusDistance (meters) is sharp; blur grows behind it up to maxBlurPx pixels
     // (at infinity) and in front of it up to the same; sharpZone (0..0.9) widens the sharp zone as a fraction of maxBlurPx. Pixels with no blur around cost two reads.

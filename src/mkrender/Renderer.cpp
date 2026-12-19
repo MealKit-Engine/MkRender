@@ -607,6 +607,12 @@ struct Renderer::Impl {
     Mat4 shadowViewProj[kMaxShadowCascades];
     u64 shadowFrameOffsets[kMaxShadowCascades] = {}; // per cascade, frame constants with only viewProj changed
     bool shadowPending = false;                // this frame's shadow map hasn't been drawn yet
+    // Shadow cache (setShadowCache): a hash of everything the shadow passes draw (casters, palettes, materials, light space matrices, wind) per atlas; the same hash as the
+    // last drawn frame keeps the atlas as it is (0 = nothing cached: first frame, atlas recreated)
+    bool shadowCache = false;
+    u64 sunShadowKey = 0, localShadowKey = 0;
+    f32 lastWind[4] = {};
+    u32 shadowFramesSkipped = 0;
     // Local (spot and point) light shadows: one depth atlas 4 tiles wide, a spot light takes one tile and a point light six (the cube faces, +x -x +y -y +z -z)
     struct LocalShadow {
         Mat4 viewProj;
@@ -1704,6 +1710,7 @@ void Renderer::Impl::computeCascades(const FrameParams& p, FrameConstants& fc) {
     const u32 cascades = s.cascades, size = s.size;
     if (!shadowTarget || shadowTargetSize != size || shadowTargetCascades != cascades) {
         shadowTarget = device.createDepthTarget(size * cascades, size);
+        sunShadowKey = 0;
         shadowTargetSize = size;
         shadowTargetCascades = cascades;
     }
@@ -1761,10 +1768,59 @@ void Renderer::Impl::computeCascades(const FrameParams& p, FrameConstants& fc) {
     shadowCascades = cascades;
 }
 
+namespace {
+u64 hashBytes(u64 h, const void* data, size_t bytes) {
+    const u8* p = static_cast<const u8*>(data);
+    for (; bytes >= 8; p += 8, bytes -= 8) {
+        u64 w;
+        std::memcpy(&w, p, 8);
+        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 29;
+    }
+    u64 w = 0;
+    if (bytes) std::memcpy(&w, p, bytes);
+    h = (h ^ w ^ bytes) * 0x9E3779B97F4A7C15ull;
+    return h ^ (h >> 32);
+}
+} // namespace
+
 void Renderer::drawShadows(const DrawList& list) {
     if (!m || !m->inFrame || !m->shadowPending || m->sceneBound) return;
     m->shadowPending = false;
     mkrhi::CommandList& cmd = m->device.cmd();
+    bool drawSun = m->shadowCascades != 0, drawLocal = !m->localShadows.empty() && m->localTarget;
+    if (m->shadowCache) {
+        // Hash of what the passes would draw: every instance and palette of the list (not only the visible ones: one pass over the memory instead of a cull per tile), the material
+        // table, the wind (only when a wind material exists) and, per atlas, the light space matrices. A moving camera changes the sun key (cascades follow it), not the local one
+        u64 base = 0x1234567ull;
+        for (const auto& bucket : list.buckets()) base = hashBytes(base, bucket.data(), bucket.size() * sizeof(InstanceData));
+        for (const DrawList::SkinnedItem& item : list.skinned()) {
+            base = hashBytes(base, &item.instance, sizeof(InstanceData));
+            base = hashBytes(base, list.bones(item), static_cast<size_t>(std::min(item.boneCount, 64u)) * sizeof(BoneMatrix));
+        }
+        base = hashBytes(base, m->materials.data(), m->materials.size() * sizeof(MaterialGpu));
+        for (const MaterialGpu& mat : m->materials)
+            if (mat.features & kMaterialWind) {
+                base = hashBytes(base, m->lastWind, sizeof(m->lastWind));
+                break;
+            }
+        const u64 meshCount = m->meshes.size();
+        base = hashBytes(base, &meshCount, sizeof(meshCount));
+        if (drawSun) {
+            u64 key = hashBytes(base, m->shadowViewProj, sizeof(Mat4) * m->shadowCascades);
+            key = hashBytes(key, &m->shadowTargetSize, sizeof(u32)) | 1ull;
+            if (key == m->sunShadowKey) drawSun = false, m->shadowFramesSkipped++;
+            else m->sunShadowKey = key;
+        }
+        if (drawLocal) {
+            u64 key = base;
+            for (const Impl::LocalShadow& ls : m->localShadows) key = hashBytes(key, &ls.viewProj, sizeof(Mat4));
+            key = hashBytes(key, &m->localTargetSize, sizeof(u32)) | 1ull;
+            if (key == m->localShadowKey) drawLocal = false, m->shadowFramesSkipped++;
+            else m->localShadowKey = key;
+        }
+        if (!drawSun && !drawLocal) return;
+    }
     m->beginPass(GpuPass::Shadow);
     const f32 none[4] = {};
     // What one shadow map tile draws: every instance inside the light space frustum, skinned meshes one by one with their palettes
@@ -1825,7 +1881,7 @@ void Renderer::drawShadows(const DrawList& list) {
         }
         if (skinBound) cmd.setPipeline(m->shadowPipeline);
     };
-    if (m->shadowCascades) {
+    if (drawSun) {
         cmd.beginTarget(m->shadowTarget, none, 0.0f);
         cmd.useTextures(nullptr, 0); // alpha tests read pooled material textures only
         cmd.setPipeline(m->shadowPipeline);
@@ -1836,7 +1892,7 @@ void Renderer::drawShadows(const DrawList& list) {
         }
         cmd.endTarget(m->shadowTarget);
     }
-    if (!m->localShadows.empty() && m->localTarget) { // spot and point light tiles in their own atlas
+    if (drawLocal) { // spot and point light tiles in their own atlas
         cmd.beginTarget(m->localTarget, none, 0.0f);
         cmd.useTextures(nullptr, 0);
         cmd.setPipeline(m->shadowPipeline);
@@ -1905,6 +1961,7 @@ void Renderer::Impl::planLocalShadows(const FrameParams& p, std::vector<u32>& sl
     if (!localTarget || localTargetSize != size || localTargetSlots != budget) {
         if (localTarget) device.destroyRenderTarget(localTarget);
         localTarget = device.createDepthTarget(size * 4, size * ((budget + 3) / 4));
+        localShadowKey = 0;
         localTargetSize = size;
         localTargetSlots = budget;
     }
@@ -1949,6 +2006,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     wind = windLength > 1e-6f ? wind * (1.0f / windLength) : Vec3{1.0f, 0.0f, 0.0f};
     const f32 windValues[4] = {wind.x, wind.z, std::max(p.windStrength, 0.0f), p.time};
     std::memcpy(fc.wind, windValues, sizeof(windValues));
+    std::memcpy(lastWind, windValues, sizeof(windValues));
     fc.style[0] = device.textureIndex(toonRamp);
     std::memcpy(&fc.style[1], &hatchSpacing, sizeof(f32));
     std::memcpy(&fc.style[2], &hatchStrength, sizeof(f32));
@@ -2942,6 +3000,14 @@ void Renderer::setScreenSpaceReflections(bool enabled, f32 intensity, f32 maxDis
 }
 
 bool Renderer::screenSpaceReflectionsSupported() const { return softParticlesSupported(); }
+
+void Renderer::setShadowCache(bool enabled) {
+    if (!m) return;
+    m->shadowCache = enabled;
+    if (!enabled) m->sunShadowKey = m->localShadowKey = 0; // the atlases may be drawn over while it is off
+}
+
+u32 Renderer::shadowCacheHits() const { return m ? m->shadowFramesSkipped : 0; }
 
 void Renderer::setDepthOfField(bool enabled, f32 focusDistance, f32 maxBlurPx, f32 sharpZone) {
     if (!m) return;

@@ -140,7 +140,7 @@ void invert(const f32 m[16], f32 out[16]) {
     for (int i = 0; i < 16; ++i) out[i] = inv[i] / det;
 }
 
-// shaders/Forward.hlsl Material (128 bytes)
+// shaders/Forward.hlsl Material (144 bytes)
 struct MaterialGpu {
     f32 baseColor[4];
     f32 emissive[3];
@@ -156,8 +156,10 @@ struct MaterialGpu {
     f32 dissolveEdge;
     f32 windStrength;
     f32 glowDepth, glowSpeed, glowFlicker; // kMaterialGlow
+    f32 subsurfaceTint[3];                 // kMaterialSubsurface
+    f32 subsurfaceWrap;
 };
-static_assert(sizeof(MaterialGpu) == 128);
+static_assert(sizeof(MaterialGpu) == 144);
 
 // Pixel shader variants (LightingModel order, mkrender_shader LIGHTING_MODEL=n in CMakeLists.txt)
 const mkrhi::ShaderCode kLightingPS[kLightingModelCount] = {
@@ -990,6 +992,8 @@ MaterialGpu toGpu(const MaterialData& d) {
     g.glowDepth = d.glowDepth;
     g.glowSpeed = d.glowSpeed;
     g.glowFlicker = d.glowFlicker;
+    std::memcpy(g.subsurfaceTint, d.subsurfaceTint, sizeof(g.subsurfaceTint));
+    g.subsurfaceWrap = d.subsurfaceWrap;
     if (d.features & kMaterialTerrain) { // the style fields are unused by terrain: they carry the four layers' values (Forward.hlsl terrainSurface)
         std::memcpy(g.outlineColor, d.terrainTiling, sizeof(g.outlineColor));
         g.outlineWidth = d.terrainTiling[3];
@@ -997,7 +1001,7 @@ MaterialGpu toGpu(const MaterialData& d) {
         g.rimStrength = d.terrainRoughness[3];
         std::memcpy(g.dissolveColor, d.terrainRules, sizeof(g.dissolveColor));
         g.dissolveEdge = d.terrainRules[3];
-        g.features &= ~(kMaterialOutline | kMaterialRim | kMaterialDissolve | kMaterialWind | kMaterialBlend | kMaterialGlow);
+        g.features &= ~(kMaterialOutline | kMaterialRim | kMaterialDissolve | kMaterialWind | kMaterialBlend | kMaterialGlow | kMaterialSubsurface);
     }
     return g;
 }

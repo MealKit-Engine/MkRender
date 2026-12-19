@@ -55,6 +55,8 @@ inline constexpr u32 kMaterialBlend = 16u;   // translucent magic: base color al
 inline constexpr u32 kMaterialTerrain = 64u;
 // Animated emissive: the emissive color (and emissive map) pulses over view time (glowDepth, glowSpeed, glowFlicker); no vertex or pixel cost beyond one multiply
 inline constexpr u32 kMaterialGlow = 256u;
+// Subsurface wrap: the sun light wraps past the terminator and the wrapped part takes subsurfaceTint (skin, wax, leaves); one extra term in the pixel shader
+inline constexpr u32 kMaterialSubsurface = 512u;
 
 // glTF PBR metallic-roughness range plus the style features. Colors are linear (shaders/Forward.hlsl Material, 64 bytes on the GPU)
 struct MaterialData {
@@ -79,6 +81,8 @@ struct MaterialData {
     f32 glowDepth = 0.5f;    // kMaterialGlow: how far the emissive dips (0 = steady, 1 = off at the lowest point)
     f32 glowSpeed = 1.0f;    // pulses per second of FrameParams::time
     f32 glowFlicker = 0.0f;  // 0 = smooth sine pulse, 1 = random flicker (value noise at 8 steps per pulse)
+    f32 subsurfaceWrap = 0.5f;                     // kMaterialSubsurface: how far past the terminator the light wraps (0..1)
+    f32 subsurfaceTint[3] = {1.0f, 0.35f, 0.25f};  // linear color of the wrapped light
     // kMaterialTerrain only (per layer 0..3; textures = baseColor, normal, metallicRoughness, emissive slots)
     f32 terrainTiling[4] = {4.0f, 4.0f, 4.0f, 4.0f};      // meters per texture repeat
     f32 terrainRoughness[4] = {0.9f, 0.9f, 0.35f, 0.85f};

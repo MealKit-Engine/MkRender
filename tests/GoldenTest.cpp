@@ -165,6 +165,7 @@ struct SceneIds {
     MeshId quadOne = kNoMesh, quadTwo = kNoMesh, quadMixed = kNoMesh; // back faces: single-sided, double-sided, one mesh with both
     MeshId box = kNoMesh, ball = kNoMesh, metalBall = kNoMesh, toonBox = kNoMesh, glowBox = kNoMesh;
     MeshId glowPulseBox = kNoMesh; // kMaterialGlow: pulse depth 1, one pulse per second
+    MeshId skinBall = kNoMesh, skinSssBall = kNoMesh; // the same skin colored ball without and with kMaterialSubsurface
     u32 spriteTexture = 0, smallTexture = 0;
 };
 u32 gCookieTexture = 0; // the scene's picture texture, the cookie of the spot_cookie shot
@@ -214,6 +215,12 @@ SceneIds makeScene(Renderer& r) {
     pulse.glowDepth = 1.0f;
     pulse.glowSpeed = 1.0f;
     const u16 pulseId = static_cast<u16>(r.createMaterial(pulse));
+    MaterialData skin = rough;
+    skin.baseColor[0] = 0.8f, skin.baseColor[1] = 0.5f, skin.baseColor[2] = 0.4f;
+    const u16 skinId = static_cast<u16>(r.createMaterial(skin));
+    skin.features = kMaterialSubsurface;
+    skin.subsurfaceWrap = 0.8f;
+    const u16 skinSssId = static_cast<u16>(r.createMaterial(skin));
     MaterialData twoSided = rough;
     twoSided.baseColor[0] = 0.9f, twoSided.baseColor[1] = 0.3f, twoSided.baseColor[2] = 0.3f;
     twoSided.features = kMaterialDoubleSided;
@@ -232,6 +239,8 @@ SceneIds makeScene(Renderer& r) {
     ids.toonBox = r.createMesh(boxMesh(toonId));
     ids.glowBox = r.createMesh(boxMesh(glowId));
     ids.glowPulseBox = r.createMesh(boxMesh(pulseId));
+    ids.skinBall = r.createMesh(sphereMesh(skinId));
+    ids.skinSssBall = r.createMesh(sphereMesh(skinSssId));
     for (u32 size : {8u, 4u}) {
         const std::vector<u8> px = spritePixels(size);
         mkrhi::TextureInit init;
@@ -381,6 +390,7 @@ struct Shot {
     u32 spot = 0;                 // 3D: 1 = a spot light (cone) over the scene instead of the two point lights, 2 = the same with a cookie picture
     bool outline = false;         // 3D: Renderer::setEdgeOutline(true)
     bool contact = false;         // 3D: Renderer::setContactShadows(true)
+    u32 sss = 0;                  // 3D: a skin colored ball where the glow box goes, 1 = plain, 2 = with kMaterialSubsurface
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -406,6 +416,8 @@ constexpr Shot kShots[] = {
     {"spot_cookie", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 2},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
+    {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
+    {"subsurface", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 2},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
@@ -469,6 +481,7 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);
     if (shot.shafts) list.add(ids.box, {{-1.5f, 1.8f, 8.0f}, rgba(255, 255, 255), {}, {0.25f, 2.1f, 0.25f}}); // a tall pillar the sun sits behind
+    if (shot.sss) list.add(shot.sss == 2 ? ids.skinSssBall : ids.skinBall, {{1.9f, 0.5f, -0.2f}, rgba(255, 255, 255), {}, {1.0f, 1.0f, 1.0f}});
     if (shot.glowTime >= 0.0f) list.add(ids.glowPulseBox, {{1.9f, 0.4f, -0.2f}, rgba(255, 255, 255), {}, {0.6f, 0.6f, 0.6f}});
     if (shot.distortion) {
         Distortion ring;
@@ -674,6 +687,7 @@ int main(int argc, char** argv) {
     } captured;
     int failures = 0;
     Image pulseHigh; // glow_pulse_high's capture, compared with glow_pulse_low
+    Image sssOff;    // subsurface_off's capture, compared with subsurface
     Image hardParticles; // particles_hard's capture, compared with particles_soft
     Image litPbr, litToon, litClusters, fine200; // lit_pbr / lit_toon / lit_clusters: the cluster shots must match the per-object picks
     // Pixels where a channel differs by more than 8 (the golden tolerance)
@@ -863,6 +877,22 @@ int main(int argc, char** argv) {
             const bool changed = count >= 1000 && count < static_cast<size_t>(kWidth) * kHeight / 3;
             std::printf("%s ssao: %zu pixels differ from lit_pbr (expected 1000 up to a third of the image)\n", changed ? "OK  " : "FAIL", count);
             failures += changed ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "subsurface_off") == 0) sssOff = captured.image;
+        if (std::strcmp(shot.name, "subsurface") == 0 && !sssOff.rgba.empty()) {
+            // The same ball without and with the feature: light is only added (a band around the terminator), red more than blue
+            size_t brighter = 0, darker = 0;
+            long redGain = 0, blueGain = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < sssOff.rgba.size(); i += 4) {
+                const int dr = captured.image.rgba[i] - sssOff.rgba[i], db = captured.image.rgba[i + 2] - sssOff.rgba[i + 2];
+                brighter += dr > 6 ? 1 : 0;
+                darker += dr < -6 ? 1 : 0;
+                redGain += dr;
+                blueGain += db;
+            }
+            const bool ok = brighter >= 200 && darker < 20 && redGain > blueGain * 2;
+            std::printf("%s subsurface: %zu pixels brighter, %zu darker than subsurface_off, red gain %ld, blue gain %ld (expected at least 200 brighter, red gain over twice the blue)\n", ok ? "OK  " : "FAIL", brighter, darker, redGain, blueGain);
+            failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "glow_pulse_high") == 0) pulseHigh = captured.image;
         if (std::strcmp(shot.name, "glow_pulse_low") == 0 && !pulseHigh.rgba.empty()) {

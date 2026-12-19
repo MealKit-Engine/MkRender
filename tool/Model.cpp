@@ -247,6 +247,8 @@ const FeatureKey kFeatureKeys[] = {
     {"glow", "Emissive pulse depth (0..1)", kMaterialGlow, false, offsetof(MaterialData, glowDepth)},
     {"glowSpeed", "Emissive pulse speed (Hz)", kMaterialGlow, false, offsetof(MaterialData, glowSpeed), false},
     {"glowFlicker", "Emissive flicker (0..1)", kMaterialGlow, false, offsetof(MaterialData, glowFlicker), false},
+    {"subsurface", "Subsurface wrap (0..1)", kMaterialSubsurface, false, offsetof(MaterialData, subsurfaceWrap)},
+    {"subsurfaceTint", "Subsurface tint color", kMaterialSubsurface, true, offsetof(MaterialData, subsurfaceTint)},
 };
 
 // Top-level keys and values of an extras JSON object. Only numbers/number arrays are read as values (numbers); other values (strings/objects/booleans) get empty numbers.

@@ -26,6 +26,7 @@ static const uint kMaterialBlend = 16u;
 static const uint kMaterialDoubleSided = 32u;
 static const uint kMaterialTerrain = 64u;
 static const uint kMaterialGlow = 256u;
+static const uint kMaterialSubsurface = 512u;
 
 struct Instance // 48 bytes (render::InstanceData)
 {
@@ -68,7 +69,7 @@ struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
-struct Material // 128 bytes (Renderer.cpp MaterialGpu)
+struct Material // 144 bytes (Renderer.cpp MaterialGpu)
 {
     float4 baseColor;
     float3 emissive;
@@ -86,6 +87,8 @@ struct Material // 128 bytes (Renderer.cpp MaterialGpu)
     float dissolveEdge;
     float windStrength;
     float3 glow;    // kMaterialGlow: depth, speed (pulses per second), flicker
+    float3 sssTint; // kMaterialSubsurface: color of the wrapped light
+    float sssWrap;  // how far past the terminator the light wraps (0..1)
 };
 
 struct PushConstants
@@ -144,7 +147,7 @@ FrameConstants loadFrame()
 Material loadMaterial(FrameConstants frame, uint index)
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
-    uint o = frame.materials.x + min(index, frame.materials.y - 1) * 128;
+    uint o = frame.materials.x + min(index, frame.materials.y - 1) * 144;
     Material m;
     m.baseColor = loadFloat4(b, o);
     float4 e = loadFloat4(b, o + 16);
@@ -165,6 +168,9 @@ Material loadMaterial(FrameConstants frame, uint index)
     m.dissolveEdge = dissolve.w;
     m.windStrength = asfloat(b.Load(o + 112));
     m.glow = float3(asfloat(b.Load(o + 116)), asfloat(b.Load(o + 120)), asfloat(b.Load(o + 124)));
+    float4 sss = loadFloat4(b, o + 128);
+    m.sssTint = sss.xyz;
+    m.sssWrap = sss.w;
     return m;
 }
 
@@ -672,6 +678,16 @@ float glowScale(float3 g, float t)
     return lerp(1.0, lerp(wave, noise, saturate(g.z)), saturate(g.x));
 }
 
+// Subsurface wrap (kMaterialSubsurface): the extra light a soft, scattering material shows past the terminator. The plain Lambert term is subtracted from the wrapped one,
+// so what is left is the band around ndl = 0 (zero facing the sun, and again beyond the wrap), colored by the tint (skin turns red there, wax orange)
+float3 subsurfaceLight(Material mat, float3 diffuse, float3 sun, float3 n, float3 l, float shadow)
+{
+    float w = saturate(mat.sssWrap);
+    float ndl = dot(n, l);
+    float band = saturate((ndl + w) / (1.0 + w)) - saturate(ndl);
+    return diffuse * sun * mat.sssTint * (band * shadow);
+}
+
 // Instance flash + fog + screen flash (shared by main and outline passes)
 float4 finishColor(FrameConstants frame, VSOutput input, float3 color)
 {
@@ -858,6 +874,10 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float3 color = albedo + emissive;
 #endif
 
+#if LIGHTING_MODEL != 2
+    if (mat.features & kMaterialSubsurface)
+        color += subsurfaceLight(mat, diffuse, frame.sunColor.rgb, n, l, shadow);
+#endif
     if (mat.features & kMaterialRim) // rim: edges nearly perpendicular to the view direction
         color += mat.rimColor * (mat.rimStrength * pow(1.0 - ndv, 3.0));
     color += mat.dissolveColor * edge;

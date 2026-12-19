@@ -78,7 +78,7 @@ struct FrameConstants {
     f32 shadowViewProj[kMaxShadowCascades][16]; // per cascade world → shadow clip (row-major)
     f32 shadowForward[4]; // camera forward direction xyz (cascade selection: forward distance), 0
     f32 shadowSplits[4];  // cascade 0 end distance, last cascade end distance, world size of cascade 0/1 texels (normal offset)
-    u32 shadow[4];        // shadow map texture (bindless), cascade count (0 = no shadows), size of one cascade, 0
+    u32 shadow[4];        // shadow map texture (bindless), cascade count (0 = no shadows), size of one cascade, tan of the sun's angular radius (float bits, 0 = plain filter)
     f32 depthParams[4];   // scene depth → view depth (soft particles, linearDepthParams): perspective: x = a, y = b, w = 1 (b / (z - a)); orthographic: z = 1 / scale, w = 0 (-z / scale)
     f32 heightFog[4];     // density at the base height (0 = off), base height (world y), falloff (1/m), max opacity
     u32 cluster[4];       // Forward+: cluster list buffer (g_buffers index + 1, 0 = off), tiles x, tiles y, slices
@@ -1313,6 +1313,8 @@ void Renderer::Impl::computeCascades(const FrameParams& p, FrameConstants& fc) {
     fc.shadow[0] = device.textureIndex(device.renderTargetTexture(shadowTarget));
     fc.shadow[1] = cascades;
     fc.shadow[2] = size;
+    const f32 tanSun = s.sunSoftness > 0.0f ? std::tan(std::min(s.sunSoftness, 10.0f) * 0.01745329f) : 0.0f;
+    std::memcpy(&fc.shadow[3], &tanSun, sizeof(f32));
     shadowCascades = cascades;
 }
 

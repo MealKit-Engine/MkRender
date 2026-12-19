@@ -208,6 +208,7 @@ struct ShadowSettings {
     f32 distance = 40.0f; // shadows up to this distance (meters) from the camera (fading over the last 10%)
     u32 localSlots = 0;   // tiles of the local light shadow atlas (0 = no spot/point shadows, no cost); a spot light needs 1, a point light 6. 0..kMaxLocalShadowSlots
     u32 localSize = 512;  // size of one tile (128..2048); the atlas is 4 tiles wide. Not available on WebGPU (no shadows from local lights there)
+    f32 sunSoftness = 0.0f; // soft sun shadow edges: the sun's angular radius in degrees (0 = the plain filter, about 1.5 looks soft). Penumbra grows with the distance to the blocker (PCSS), about +12 shadow reads per pixel in shadowed areas
 };
 inline constexpr u32 kMaxShadowCascades = 2;
 inline constexpr u32 kMaxLocalShadowSlots = 24;

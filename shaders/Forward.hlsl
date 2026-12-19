@@ -554,6 +554,48 @@ float sunShadow(FrameConstants f, float3 worldPos, float3 n)
     float2 dims = float2(size * float(f.shadow.y), size);
     float2 texel = (float2(uv.x + float(c), uv.y) * float2(size, size)) - 0.5; // atlas pixels (relative to texel center)
     float receiver = clip.z + 0.0002;
+    float tanSun = asfloat(f.shadow.w);
+    if (tanSun > 0.0)
+    {
+        // Soft edges (PCSS): blocker search, penumbra radius = blocker distance * tan(sun radius), then a rotated disk of bilinear taps. The ortho depth is linear:
+        // one unit of depth is (zFar - zNear) meters, the length of the matrix's z column inverted
+        float4x4 m = f.shadowViewProj[c];
+        float range = 1.0 / length(float3(m[0][2], m[1][2], m[2][2]));
+        float angle = frac(sin(dot(floor(texel), float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+        float searchR = clamp(tanSun * 8.0 / texelWorld, 1.5, 8.0); // blockers up to 8 m away matter
+        float sumD = 0.0, count = 0.0;
+        [unroll] for (uint k = 0; k < 4; ++k)
+        {
+            float a = angle + float(k) * 2.3999632, r = sqrt((float(k) + 0.5) / 4.0) * searchR;
+            float2 t = texel + 1.0 + float2(cos(a), sin(a)) * r;
+            float4 s = mkGatherRed2D(f.shadow.x, g_linearClamp, (floor(t) + 1.0) / dims);
+            [unroll] for (uint q = 0; q < 4; ++q)
+            {
+                if (s[q] > receiver)
+                {
+                    sumD += (s[q] - receiver) * range;
+                    count += 1.0;
+                }
+            }
+        }
+        if (count < 0.5)
+            return 1.0;
+        float radius = clamp(sumD / count * tanSun / texelWorld, 1.0, 8.0);
+        float2 margin = (radius + 1.5) / size;
+        if (any(uv < margin) || any(uv > 1.0 - margin))
+            return 1.0;
+        float lit = 0.0;
+        [unroll] for (uint k = 0; k < 8; ++k)
+        {
+            float a = angle + float(k) * 2.3999632, r = sqrt((float(k) + 0.5) / 8.0) * radius;
+            float2 t = texel + float2(cos(a), sin(a)) * r;
+            float2 base = floor(t), w = t - base;
+            float4 s = mkShadowGather(f.shadow.x, (base + 1.0) / dims, receiver);
+            lit += lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y);
+        }
+        float fadeSoft = saturate((f.shadowSplits.y - viewDepth) / (f.shadowSplits.y * 0.1));
+        return lerp(1.0, lit / 8.0, fadeSoft);
+    }
     float lit = 0.0;
     [unroll] for (uint i = 0; i < 4; ++i)
     {

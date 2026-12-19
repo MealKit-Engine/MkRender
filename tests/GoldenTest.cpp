@@ -379,6 +379,7 @@ struct Shot {
     bool distortion = false;      // 3D: a shockwave ring and a heat haze disc (DrawList::addDistortion)
     bool shafts = false;          // 3D: Renderer::setLightShafts(true) with the sun just above the top of the view
     u32 spot = 0;                 // 3D: 1 = a spot light (cone) over the scene instead of the two point lights, 2 = the same with a cookie picture
+    bool outline = false;         // 3D: Renderer::setEdgeOutline(true)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -402,6 +403,7 @@ constexpr Shot kShots[] = {
     {"light_shafts", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, true},
     {"spot_light", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 1},
     {"spot_cookie", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 2},
+    {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
@@ -697,6 +699,10 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.outline && !renderer.edgeOutlineSupported()) {
+            std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.ssao && !renderer.ambientOcclusionSupported()) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
@@ -710,6 +716,7 @@ int main(int argc, char** argv) {
         renderer.setDecals(shot.decals);
         renderer.setAmbientOcclusion(shot.ssao);
         renderer.setLightShafts(shot.shafts);
+        renderer.setEdgeOutline(shot.outline);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
         if (shot.coarse) {
@@ -807,6 +814,19 @@ int main(int argc, char** argv) {
             const bool changed = count >= 1000 && count < static_cast<size_t>(kWidth) * kHeight / 2;
             std::printf("%s distortion: %zu pixels differ from lit_pbr (expected 1000 up to half of the image)\n", changed ? "OK  " : "FAIL", count);
             failures += changed ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "edge_outline") == 0 && !litPbr.rgba.empty()) {
+            // The same scene as lit_pbr: ink darkens the edge pixels only (a few percent of the image), and nothing gets brighter
+            size_t darker = 0, brighter = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < litPbr.rgba.size(); i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                darker += a < b - 30 ? 1 : 0;
+                brighter += a > b + 30 ? 1 : 0;
+            }
+            const bool ok = darker >= 300 && darker < static_cast<size_t>(kWidth) * kHeight / 10 && brighter < 50;
+            std::printf("%s edge_outline: %zu pixels darker, %zu brighter than lit_pbr (expected 300 up to a tenth of the image darker, almost none brighter)\n", ok ? "OK  " : "FAIL", darker, brighter);
+            failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "light_shafts") == 0 && !litPbr.rgba.empty()) {
             // The same scene as lit_pbr under a different sun: not comparable pixel for pixel, so only that shafts add light somewhere

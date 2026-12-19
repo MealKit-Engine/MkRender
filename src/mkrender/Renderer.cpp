@@ -20,6 +20,8 @@
 #include "g_ForwardToonPS.h"
 #include "g_ForwardUnlitPS.h"
 #include "g_ForwardVS.h"
+#include "g_EdgeOutlinePS.h"
+#include "g_EdgeOutlineVS.h"
 #include "g_OutlinePS.h"
 #include "g_OutlineVS.h"
 #include "g_ForwardSkinVS.h"
@@ -260,6 +262,18 @@ struct ShaftPush {
 };
 static_assert(sizeof(ShaftPush) == 64);
 
+// shaders/Outline.hlsl OutlinePush (push constants, 64 bytes)
+struct OutlinePush {
+    u32 ring = 0;
+    u32 frameOffset = 0;
+    u32 depthTexture = 0;
+    u32 pad = 0;
+    f32 viewport[4] = {};
+    f32 color[4] = {};  // linear ink rgb, opacity
+    f32 params[4] = {}; // width in pixels, threshold
+};
+static_assert(sizeof(OutlinePush) == 64);
+
 // shaders/Post.hlsl PostConstants (upload ring, 96 bytes)
 struct PostConstants {
     f32 exposure[4]; // exposure scale, bloom strength, vignette strength, vignette softness
@@ -353,6 +367,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc ssaoAoDesc, ssaoBlurDesc, ssaoCompositeDesc;
     mkrhi::Pipeline shaftMarch, shaftComposite; // shaders/Shafts.hlsl (quarter resolution march, additive composite into the scene)
     mkrhi::PipelineDesc shaftMarchDesc, shaftCompositeDesc;
+    mkrhi::Pipeline edgePipe; // shaders/Outline.hlsl (one fullscreen draw into the scene)
+    mkrhi::PipelineDesc edgeDesc;
     mkrhi::Pipeline sky; // skybox (fullscreen triangle, before 3D without depth)
     mkrhi::PipelineDesc skyDesc;
     struct Environment {
@@ -454,7 +470,10 @@ struct Renderer::Impl {
     f32 shaftIntensity = 0.5f, shaftLength = 0.8f;
     mkrhi::RenderTarget shaftTarget; // quarter resolution of the main chain (created on first use, destroyed with the chain)
     u32 shaftSize[2] = {};
-    bool keepDepth() const { return softParticles || decals || ssao || shafts; }
+    bool edge = false; // setEdgeOutline: the scene pass keeps its depth for the edge pass
+    f32 edgeWidth = 1.0f, edgeThreshold = 0.5f, edgeOpacity = 1.0f;
+    Vec3 edgeColor{0.02f, 0.02f, 0.03f};
+    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -575,6 +594,7 @@ struct Renderer::Impl {
             {"Ssao.hlsl", &ssaoComposite, &ssaoCompositeDesc, "VSMain", "PSComposite", ""},
             {"Shafts.hlsl", &shaftMarch, &shaftMarchDesc, "VSMain", "PSMarch", ""},
             {"Shafts.hlsl", &shaftComposite, &shaftCompositeDesc, "VSMain", "PSComposite", ""},
+            {"Outline.hlsl", &edgePipe, &edgeDesc, "VSMain", "PSMain", ""},
             {"Ui.hlsl", &ui, &uiDesc, "VSMain", "PSMain", ""},
             {"Post.hlsl", &bloomDown, &bloomDownDesc, "VSMain", "PSBloomDown", ""},
             {"Post.hlsl", &bloomUp, &bloomUpDesc, "VSMain", "PSBloomUp", ""},
@@ -806,6 +826,11 @@ bool Renderer::init(const RendererDesc& desc) {
     m->shaftCompositeDesc = ao;
     m->shaftMarch = m->device.createPipeline(m->shaftMarchDesc);
     m->shaftComposite = m->device.createPipeline(m->shaftCompositeDesc);
+    // Edge outline: one draw into the scene (premultiplied ink)
+    ao.vs = {g_EdgeOutlineVS, sizeof(g_EdgeOutlineVS)};
+    ao.ps = {g_EdgeOutlinePS, sizeof(g_EdgeOutlinePS)};
+    m->edgeDesc = ao;
+    m->edgePipe = m->device.createPipeline(m->edgeDesc);
     // Post: fullscreen triangle (no vertex buffer/depth). The bloom chain is HDR, the uber pass targets the back buffer/Ldr targets
     mkrhi::PipelineDesc post;
     post.vs = {g_PostVS, sizeof(g_PostVS)};
@@ -2150,6 +2175,38 @@ void Renderer::drawLightShafts() {
     cmd.draw(3, 1);
     cmd.setPipeline(m->scenePipeline());
     m->stats.drawCalls += 2;
+}
+
+void Renderer::setEdgeOutline(bool enabled, f32 widthPx, f32 threshold, Vec3 color, f32 opacity) {
+    if (!m) return;
+    m->edge = enabled;
+    m->edgeWidth = std::clamp(widthPx, 1.0f, 4.0f);
+    m->edgeThreshold = std::clamp(threshold, 0.05f, 4.0f);
+    m->edgeColor = color;
+    m->edgeOpacity = std::clamp(opacity, 0.0f, 1.0f);
+}
+
+bool Renderer::edgeOutlineSupported() const { return softParticlesSupported(); }
+
+void Renderer::drawEdgeOutline() {
+    if (!m || !m->inFrame || !m->edge || m->edgeOpacity <= 0.0f || !m->depthTarget || m->depthTarget.id != m->mainChain.scene.id) return;
+    m->ensureScene();
+    mkrhi::CommandList& cmd = m->device.cmd();
+    OutlinePush push;
+    push.ring = m->device.uploadBufferIndex();
+    push.frameOffset = static_cast<u32>(m->frameOffset);
+    push.depthTexture = m->device.depthTextureIndex(m->depthTarget);
+    for (u32 i = 0; i < 4; ++i) push.viewport[i] = m->depthViewport[i];
+    push.color[0] = m->edgeColor.x, push.color[1] = m->edgeColor.y, push.color[2] = m->edgeColor.z, push.color[3] = m->edgeOpacity;
+    push.params[0] = m->edgeWidth, push.params[1] = m->edgeThreshold;
+    cmd.beginDepthRead(m->depthTarget);
+    cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+    cmd.setPipeline(m->edgePipe);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.draw(3, 1);
+    cmd.endDepthRead(m->depthTarget);
+    cmd.setPipeline(m->scenePipeline());
+    m->stats.drawCalls += 1;
 }
 
 bool Renderer::softParticlesSupported() const { return m && m->device.depthTextureIndex(m->mainChain.scene) != 0; }

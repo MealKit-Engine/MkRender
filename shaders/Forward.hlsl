@@ -1301,7 +1301,7 @@ float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
         float nz = 0.6 * valueNoise(float3(p.xz * 2.3 + float2(0.7, 0.4) * t * 0.15, t * 0.25)) + 0.4 * valueNoise(float3(p.xz * 6.1 - float2(0.3, 0.6) * t * 0.2, t * 0.4));
         foam = saturate((shore * lap - (1.0 - nz) * 0.55) * 3.0) * foamStrength;
     }
-    float3 foamColor = float3(0.92, 0.95, 0.95) * light;
+    float3 foamColor = float3(0.92, 0.95, 0.95) * (light * 0.8 + 0.12); // a faint floor so the shoreline still reads on a night map
 
     // Premultiplied: the body is weighted by its opacity, the reflection, glint and foam are added on top
     float3 color = body * alpha + refl + glint + foamColor * foam;

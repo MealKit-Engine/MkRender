@@ -399,6 +399,7 @@ struct Shot {
     bool volfog = false;          // 3D: Renderer::setVolumetricFog(true, 0.06 density)
     bool gi = false;              // 3D: Renderer::setProbeGi(true) over the scene, 16 probes per frame for 20 frames (all of them, then the bounces)
     u32 quality = 2;              // 3D: Renderer::setQualityLevel (the quality shots switch most opt-in features on and cut them down with this)
+    bool canopy = false;          // 3D: a slab 2 m over the back left of the floor (probe_gi_shade: the probes under it must not see the sun on the floor around)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -432,6 +433,7 @@ constexpr Shot kShots[] = {
     {"motion_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true},
     {"volumetric_fog", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, true},
     {"probe_gi", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, true},
+    {"probe_gi_shade", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, true, 2, true},
     {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 0},
     {"quality_medium", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 1},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
@@ -513,6 +515,7 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     else if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);
+    if (shot.canopy) list.add(ids.box, {{-2.2f, 2.0f, -2.2f}, rgba(200, 200, 205), {}, {3.4f, 0.2f, 3.4f}});
     if (shot.shafts) list.add(ids.box, {{-1.5f, 1.8f, 8.0f}, rgba(255, 255, 255), {}, {0.25f, 2.1f, 0.25f}}); // a tall pillar the sun sits behind
     if (shot.sss) list.add(shot.sss == 2 ? ids.skinSssBall : ids.skinBall, {{1.9f, 0.5f, -0.2f}, rgba(255, 255, 255), {}, {1.0f, 1.0f, 1.0f}});
     if (shot.glowTime >= 0.0f) list.add(ids.glowPulseBox, {{1.9f, 0.4f, -0.2f}, rgba(255, 255, 255), {}, {0.6f, 0.6f, 0.6f}});

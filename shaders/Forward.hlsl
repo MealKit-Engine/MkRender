@@ -69,6 +69,7 @@ struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
     float4 giOrigin;      // probe volume GI: xyz = min corner of the volume, w = intensity
     float4 giSpacing;     // xyz = distance between probes
     uint4 giGrid;         // x = probe buffer (g_buffers index + 1, 0 = off), yzw = probes along x, y, z
+    float4 shadowOrigin;  // xyz = the camera the cascades were planned for (the main view's, also in the probe faces)
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
@@ -147,6 +148,7 @@ FrameConstants loadFrame()
     f.giOrigin = loadFloat4(b, o + 752);
     f.giSpacing = loadFloat4(b, o + 768);
     f.giGrid = b.Load4(o + 784);
+    f.shadowOrigin = loadFloat4(b, o + 800);
     return f;
 }
 
@@ -594,7 +596,7 @@ float sunShadow(FrameConstants f, float3 worldPos, float3 n)
 {
     if (f.shadow.y == 0)
         return 1.0;
-    float viewDepth = dot(worldPos - f.cameraPos.xyz, f.shadowForward.xyz);
+    float viewDepth = dot(worldPos - f.shadowOrigin.xyz, f.shadowForward.xyz);
     if (viewDepth >= f.shadowSplits.y)
         return 1.0;
     uint c = (viewDepth < f.shadowSplits.x || f.shadow.y == 1) ? 0 : 1;
@@ -680,7 +682,7 @@ uint shadowCascadeAt(FrameConstants f, float3 worldPos)
 {
     if (f.shadow.y == 0)
         return 2;
-    float viewDepth = dot(worldPos - f.cameraPos.xyz, f.shadowForward.xyz);
+    float viewDepth = dot(worldPos - f.shadowOrigin.xyz, f.shadowForward.xyz);
     if (viewDepth >= f.shadowSplits.y)
         return 2;
     return (viewDepth < f.shadowSplits.x || f.shadow.y == 1) ? 0 : 1;

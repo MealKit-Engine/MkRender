@@ -101,8 +101,9 @@ struct FrameConstants {
     f32 giOrigin[4];      // probe volume GI: min corner xyz, intensity
     f32 giSpacing[4];     // distance between probes xyz, 0
     u32 giGrid[4];        // probe buffer (g_buffers index + 1, 0 = off), probes along x, y, z
+    f32 shadowOrigin[4];  // the camera the sun shadow cascades were planned for (cascade selection: forward distance from here), 0. The probe faces use the main view's
 };
-static_assert(sizeof(FrameConstants) == 800);
+static_assert(sizeof(FrameConstants) == 816);
 
 // Push constants of shaders/LightCull.hlsl (CullPush)
 struct CullPush {
@@ -490,6 +491,8 @@ struct Renderer::Impl {
     mkrhi::RenderTarget giFaces[kGiMaxPerFrame * 6]; // six faces for each probe slot of a frame (created when a slot is first used)
     u64 giHash = 0;      // what the probe renders see (instances, lights, sky), to stop refreshing a still scene
     u32 giStable = 0;    // frames the hash has stayed the same
+    FrameConstants mainShadowFc{}; // the main view's sun shadow fields of this frame, which the probe faces read (the map is still valid in beginOverlay)
+    bool mainShadowValid = false;
     mkrhi::Pipeline giCs;
     const DrawList* giList = nullptr; // the main view's list of this frame (DrawList::submit)
     bool inOffscreen = false, probeFace = false, overlayBegun = false; // probeFace: drawToTarget leaves the post pass out (the probe faces are read as HDR)
@@ -1357,6 +1360,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     if (u8* mat = m->device.allocUpload(materialBytes, kRingAlignment, &m->materialOffset)) std::memcpy(mat, m->materials.data(), materialBytes);
     else m->warnOverflow(materialBytes);
     m->shadowCascades = 0;
+    m->mainShadowValid = false;
     m->localShadows.clear();
     m->writeFrameConstants(p, &m->frameOffset, true, true); // also decides shadow cascades (shadowCascades) and Forward+
     m->sceneTextures = m->lastFrameTextures;
@@ -2025,9 +2029,22 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         }
     }
     if (withShadows) computeCascades(p, fc);
+    std::memcpy(fc.shadowOrigin, &p.cameraPos, sizeof(f32) * 3);
+    if (mainView && shadowCascades) {
+        mainShadowFc = fc;
+        mainShadowValid = true;
+    }
+    const bool probeShadow = probeFace && mainShadowValid; // probe faces: the sun is shadowed by the main view's cascades (outside them the sun is unshadowed)
+    if (probeShadow) {
+        std::memcpy(fc.shadowViewProj, mainShadowFc.shadowViewProj, sizeof(fc.shadowViewProj));
+        std::memcpy(fc.shadowForward, mainShadowFc.shadowForward, sizeof(fc.shadowForward));
+        std::memcpy(fc.shadowSplits, mainShadowFc.shadowSplits, sizeof(fc.shadowSplits));
+        std::memcpy(fc.shadow, mainShadowFc.shadow, sizeof(fc.shadow));
+        std::memcpy(fc.shadowOrigin, mainShadowFc.shadowOrigin, sizeof(fc.shadowOrigin));
+    }
     fc.materials[0] = static_cast<u32>(materialOffset);
     fc.materials[1] = static_cast<u32>(materials.size());
-    lastFrameTextures = {withShadows && shadowCascades ? fc.shadow[0] : kNoTexture, fc.env[3] ? fc.env[0] : kNoTexture,
+    lastFrameTextures = {(withShadows && shadowCascades) || probeShadow ? fc.shadow[0] : kNoTexture, fc.env[3] ? fc.env[0] : kNoTexture,
                          fc.env[3] ? fc.env[1] : kNoTexture, fc.style[0]};
     if (u8* cpu = device.allocUpload(sizeof(fc), kRingAlignment, offset)) std::memcpy(cpu, &fc, sizeof(fc));
     else warnOverflow(sizeof(fc));

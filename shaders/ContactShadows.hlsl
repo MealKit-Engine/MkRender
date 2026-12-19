@@ -2,7 +2,7 @@
 // light shafts, edge outline, decals, sprites and particles, reading the depth the scene pass keeps (like decals): for every pixel that faces the sun it walks a short
 // ray toward the sun (a few steps over world length meters), projects each step to the screen and checks it against the depth buffer: a step that sits just behind the
 // visible surface (within thickness) means something small blocks the sun there. The cascaded shadow maps are too coarse for that (a few cm near the camera).
-// The result darkens the scene by 1 - a (premultiplied (0, 0, 0, a), like ambient occlusion: it can't tell sun light from ambient, so strength stays modest).
+// The result darkens the scene by 1 - a (premultiplied (0, 0, 0, a), like ambient occlusion; PSHalf computes it at half resolution and blurs it first: it can't tell sun light from ambient, so strength stays modest).
 // Pixels facing away from the sun (normal from the depth) are skipped: they are already unlit, and their own surface would shadow them.
 
 #include "Bindless.hlsli"
@@ -56,14 +56,14 @@ float viewDepthOf(float4 dp, float z) // Forward.hlsl depthParams
     return dp.w > 0.5 ? dp.y / (z - dp.x) : -z * dp.z;
 }
 
-float4 PSMain(VSOutput input) : SV_Target
+// The shadow amount (0..1) at a scene pixel; noisePos feeds the per pixel jitter of the ray start
+float contactAlpha(int2 pix, float2 noisePos)
 {
-    const float4 none = float4(0.0, 0.0, 0.0, 0.0);
+    const float none = 0.0;
     ByteAddressBuffer b = mkBuffer(pc.ring);
     uint f = pc.frameOffset;
     int2 lo = int2(pc.viewport.xy);
     int2 hi = int2(pc.viewport.xy + pc.viewport.zw) - 1;
-    int2 pix = int2(input.position.xy);
     if (any(pix < lo + 1) || any(pix > hi - 1)) return none;
     float z = mkLoad2D(pc.depthTexture, pix, 0).r;
     if (z <= 0.0) return none;
@@ -96,7 +96,7 @@ float4 PSMain(VSOutput input) : SV_Target
             return none;
         steps = clamp(int(pixels * 0.5) + 1, 2, steps);
     }
-    float jitter = interleavedGradientNoise(input.position.xy);
+    float jitter = interleavedGradientNoise(noisePos);
     float shadow = 0.0;
     float thickness = pc.params.z;
     [loop]
@@ -121,6 +121,18 @@ float4 PSMain(VSOutput input) : SV_Target
         if (behind > bias && behind < thickness)
             shadow = max(shadow, 1.0 - t * 0.6);
     }
-    float a = saturate(shadow * pc.params.y * facing);
-    return float4(0.0, 0.0, 0.0, a);
+    return saturate(shadow * pc.params.y * facing);
+}
+
+// Full resolution version: one draw straight into the scene (premultiplied (0, 0, 0, a)). Used only when the half resolution targets can't be made
+float4 PSMain(VSOutput input) : SV_Target
+{
+    return float4(0.0, 0.0, 0.0, contactAlpha(int2(input.position.xy), input.position.xy));
+}
+
+// Half resolution version (the default): the ray of the pixel in the middle of each 2x2 block, into an occlusion target (red = amount). Ssao.hlsl's depth-aware blur
+// then smooths the per pixel jitter and its composite multiplies the result into the scene, the same two passes ambient occlusion uses
+float4 PSHalf(VSOutput input) : SV_Target
+{
+    return float4(contactAlpha(int2(input.position.xy) * 2 + 1, input.position.xy), 0.0, 0.0, 1.0);
 }

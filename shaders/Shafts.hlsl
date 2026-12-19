@@ -63,11 +63,42 @@ float4 PSMarch(VSOutput input) : SV_Target
 }
 
 // Additive: black + sun color in rgb, alpha 0 leaves the scene as is under the premultiplied blend
+static const float kSkyDepth = 60000.0;
+
+// View depth of a scene depth value (Forward.hlsl depthParams); sky (reversed-Z: 0) is far away
+float depthOf(float4 dp, float z)
+{
+    return z <= 0.0 ? kSkyDepth : (dp.w > 0.5 ? dp.y / (z - dp.x) : -z * dp.z);
+}
+
 float4 PSComposite(VSOutput input) : SV_Target
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
     float3 sunColor = loadFloat4(b, pc.frameOffset + 96).rgb;
-    float2 uv = (input.position.xy - pc.viewport.xy) / pc.viewport.zw;
-    float shaft = mkSample2D(pc.source, g_linearClamp, uv).r;
+    // Depth-aware upsampling: the 2x2 quarter resolution texels around this pixel, weighted by how close the view depth at their centers is to this pixel's
+    // (sky counts as very far), so the glow doesn't smear from the sky over the edge of an object or the other way round
+    int2 lo = int2(pc.viewport.xy);
+    int2 hi = int2(pc.viewport.xy + pc.viewport.zw) - 1;
+    int2 pix = int2(input.position.xy);
+    float4 dp = loadFloat4(b, pc.frameOffset + 672);
+    float2 q = (float2(pix - lo) + 0.5) * (pc.targetSize / pc.viewport.zw) - 0.5;
+    int2 base = int2(floor(q));
+    float2 fr = q - floor(q);
+    float centerDepth = depthOf(dp, mkLoad2D(pc.depthTexture, clamp(pix, lo, hi), 0).r);
+    float sum = 0.0, weights = 0.0, plain = 0.0;
+    [unroll]
+    for (int k = 0; k < 4; ++k)
+    {
+        int2 o = int2(k & 1, k >> 1);
+        int2 t = clamp(base + o, int2(0, 0), int2(pc.targetSize) - 1);
+        float bilinear = (o.x ? fr.x : 1.0 - fr.x) * (o.y ? fr.y : 1.0 - fr.y);
+        float depthHere = depthOf(dp, mkLoad2D(pc.depthTexture, clamp(lo + t * 4 + 2, lo, hi), 0).r);
+        float w = bilinear * exp(-abs(depthHere - centerDepth) / (0.05 * centerDepth + 0.05));
+        float value = mkLoad2D(pc.source, t, 0).r;
+        sum += value * w;
+        weights += w;
+        plain += value * bilinear;
+    }
+    float shaft = weights > 1.0e-4 ? sum / weights : plain;
     return float4(sunColor * (shaft * pc.params.z), 0.0);
 }

@@ -21,6 +21,7 @@
 #include "g_ForwardUnlitPS.h"
 #include "g_ForwardVS.h"
 #include "g_ContactShadowsPS.h"
+#include "g_ContactShadowsHalfPS.h"
 #include "g_ContactShadowsVS.h"
 #include "g_EdgeOutlinePS.h"
 #include "g_EdgeOutlineVS.h"
@@ -387,6 +388,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc shaftMarchDesc, shaftCompositeDesc;
     mkrhi::Pipeline edgePipe; // shaders/Outline.hlsl (one fullscreen draw into the scene)
     mkrhi::PipelineDesc edgeDesc;
+    mkrhi::Pipeline contactHalf;
+    mkrhi::PipelineDesc contactHalfDesc;
     mkrhi::Pipeline contactPipe; // shaders/ContactShadows.hlsl (one fullscreen draw into the scene)
     mkrhi::PipelineDesc contactDesc;
     mkrhi::Pipeline sky; // skybox (fullscreen triangle, before 3D without depth)
@@ -634,6 +637,7 @@ struct Renderer::Impl {
             {"Shafts.hlsl", &shaftComposite, &shaftCompositeDesc, "VSMain", "PSComposite", ""},
             {"Outline.hlsl", &edgePipe, &edgeDesc, "VSMain", "PSMain", ""},
             {"ContactShadows.hlsl", &contactPipe, &contactDesc, "VSMain", "PSMain", ""},
+            {"ContactShadows.hlsl", &contactHalf, &contactHalfDesc, "VSMain", "PSHalf", ""},
             {"Ui.hlsl", &ui, &uiDesc, "VSMain", "PSMain", ""},
             {"Post.hlsl", &bloomDown, &bloomDownDesc, "VSMain", "PSBloomDown", ""},
             {"Post.hlsl", &bloomUp, &bloomUpDesc, "VSMain", "PSBloomUp", ""},
@@ -878,6 +882,11 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.ps = {g_ContactShadowsPS, sizeof(g_ContactShadowsPS)};
     m->contactDesc = ao;
     m->contactPipe = m->device.createPipeline(m->contactDesc);
+    ao = m->ssaoAoDesc; // the half resolution march draws into an HDR target like the AO
+    ao.vs = {g_ContactShadowsVS, sizeof(g_ContactShadowsVS)};
+    ao.ps = {g_ContactShadowsHalfPS, sizeof(g_ContactShadowsHalfPS)};
+    m->contactHalfDesc = ao;
+    m->contactHalf = m->device.createPipeline(m->contactHalfDesc);
     // Post: fullscreen triangle (no vertex buffer/depth). The bloom chain is HDR, the uber pass targets the back buffer/Ldr targets
     mkrhi::PipelineDesc post;
     post.vs = {g_PostVS, sizeof(g_PostVS)};
@@ -2339,13 +2348,16 @@ void Renderer::drawLightShafts() {
     cmd.pushConstants(&push, sizeof(push));
     cmd.draw(3, 1);
     cmd.endTarget(m->shaftTarget);
+    // The composite reads the depth too (depth-aware upsampling): endDepthRead rebinds the scene, a second beginDepthRead makes the depth readable again
     cmd.endDepthRead(m->depthTarget);
+    cmd.beginDepthRead(m->depthTarget);
     cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
     cmd.setPipeline(m->shaftComposite);
     push.source = m->device.textureIndex(m->device.renderTargetTexture(m->shaftTarget));
     cmd.useTextures({push.source});
     cmd.pushConstants(&push, sizeof(push));
     cmd.draw(3, 1);
+    cmd.endDepthRead(m->depthTarget);
     cmd.setPipeline(m->scenePipeline());
     m->stats.drawCalls += 2;
 }
@@ -2390,6 +2402,58 @@ void Renderer::drawContactShadows() {
     push.steps = m->contactSteps;
     for (u32 i = 0; i < 4; ++i) push.viewport[i] = m->depthViewport[i];
     push.params[0] = m->contactLength, push.params[1] = m->contactStrength, push.params[2] = m->contactThickness;
+    // Half resolution: march into the AO's targets (the AO has already been composited by now, so they are free), blur depth-aware, multiply into the scene
+    Impl::PostChain& chain = m->mainChain;
+    const u32 w = std::max(1u, chain.width >> 1), h = std::max(1u, chain.height >> 1);
+    if (m->contactHalf && m->ssaoBlur && m->ssaoComposite) {
+        if (!m->ssaoTarget[0] || m->ssaoSize[0] != w || m->ssaoSize[1] != h) {
+            for (mkrhi::RenderTarget& t : m->ssaoTarget) {
+                if (t) m->device.destroyRenderTarget(t);
+                t = m->device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+            }
+            m->ssaoSize[0] = w, m->ssaoSize[1] = h;
+        }
+        if (m->ssaoTarget[0] && m->ssaoTarget[1]) {
+            SsaoPush blur;
+            blur.ring = push.ring;
+            blur.frameOffset = push.frameOffset;
+            blur.depthTexture = push.depthTexture;
+            for (u32 i = 0; i < 4; ++i) blur.viewport[i] = push.viewport[i];
+            blur.aoSize[0] = static_cast<f32>(w), blur.aoSize[1] = static_cast<f32>(h);
+            const u32 texture[2] = {m->device.textureIndex(m->device.renderTargetTexture(m->ssaoTarget[0])),
+                                    m->device.textureIndex(m->device.renderTargetTexture(m->ssaoTarget[1]))};
+            cmd.beginDepthRead(m->depthTarget);
+            cmd.beginTarget(m->ssaoTarget[0], nullptr, 0.0f);
+            cmd.setViewport(0.0f, 0.0f, blur.aoSize[0], blur.aoSize[1]);
+            cmd.setPipeline(m->contactHalf);
+            cmd.pushConstants(&push, sizeof(push));
+            cmd.draw(3, 1);
+            cmd.endTarget(m->ssaoTarget[0]);
+            const auto pass = [&](u32 target, u32 source, f32 dirX, f32 dirY) {
+                cmd.beginTarget(m->ssaoTarget[target], nullptr, 0.0f);
+                cmd.setViewport(0.0f, 0.0f, blur.aoSize[0], blur.aoSize[1]);
+                cmd.setPipeline(m->ssaoBlur);
+                blur.source = source;
+                blur.blurDir[0] = dirX, blur.blurDir[1] = dirY;
+                cmd.useTextures({source});
+                cmd.pushConstants(&blur, sizeof(blur));
+                cmd.draw(3, 1);
+                cmd.endTarget(m->ssaoTarget[target]);
+            };
+            pass(1, texture[0], 1.0f, 0.0f);
+            pass(0, texture[1], 0.0f, 1.0f);
+            cmd.endDepthRead(m->depthTarget);
+            cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+            cmd.setPipeline(m->ssaoComposite);
+            blur.source = texture[0];
+            cmd.useTextures({texture[0]});
+            cmd.pushConstants(&blur, sizeof(blur));
+            cmd.draw(3, 1);
+            cmd.setPipeline(m->scenePipeline());
+            m->stats.drawCalls += 4;
+            return;
+        }
+    }
     cmd.beginDepthRead(m->depthTarget);
     cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
     cmd.setPipeline(m->contactPipe);

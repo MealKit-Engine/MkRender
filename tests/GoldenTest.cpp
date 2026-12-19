@@ -364,6 +364,7 @@ struct Shot {
     bool clusters = false;        // Renderer::setForwardPlus: lit through the cluster lists
     u32 extraLights = 0;          // 3D: this many small lights spread over the scene besides the two main ones
     bool coarse = false;          // clusters: 256 px tiles in one depth slice (each cluster holds nearly every light), the brute force reference
+    bool decals = false;          // 3D: Renderer::setDecals(true) and decals on the floor and on the red box
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -380,6 +381,7 @@ constexpr Shot kShots[] = {
     {"lit_clusters_many", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true, 300},
     {"lit_clusters_200", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true, 200},                // = the next shot
     {"lit_clusters_200_coarse", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true, 200, true},
+    {"decals", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, true},
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -426,6 +428,22 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     else if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);
+    if (shot.decals) {
+        // a floor decal (its box reaches 0.5 m up and down through the floor top at y = 0), a tinted one turned on the red box's top and its side wall
+        // (the wall must stay clean: the surface faces away from the decal's y axis), and one over the ball's edge and the floor
+        Decal floorMark;
+        floorMark.position = {0.9f, 0.05f, 1.0f};
+        floorMark.texture = ids.spriteTexture;
+        floorMark.halfExtents = {1.3f, 0.5f, 1.3f};
+        list.addDecal(floorMark);
+        Decal boxMark;
+        boxMark.position = {-1.6f, 1.0f, 0.4f};
+        boxMark.texture = ids.spriteTexture;
+        boxMark.rotation = axisAngle({0, 1, 0}, 0.9f);
+        boxMark.halfExtents = {0.8f, 0.5f, 0.8f};
+        boxMark.color = rgba(120, 255, 160, 220);
+        list.addDecal(boxMark);
+    }
     if (shot.bigParticles) {
         // three large discs that cut through the floor: with soft particles the cut line fades, without it stays a hard line
         std::vector<Particle> big;
@@ -618,12 +636,17 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.decals && !renderer.decalsSupported()) {
+            std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.clusters && !renderer.forwardPlusSupported()) {
             std::printf("SKIP %s: this backend has no compute for Forward+\n", shot.name);
             continue;
         }
         renderer.setLightingModel(shot.lighting);
         renderer.setSoftParticles(shot.soft);
+        renderer.setDecals(shot.decals);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
         if (shot.coarse) {

@@ -117,6 +117,21 @@ inline constexpr u32 kSpritePoint = 4u; // nearest texel (pixel art) instead of 
 inline constexpr u32 kSpriteLit = 8u;   // multiplied by ambient plus the frame's point lights (FrameParams::lights, no shadows); unlit sprites never read them
 inline constexpr u32 kMaxSpritesPerFrame = 8192; // beyond this, the last in draw order are dropped (640 KB of the upload ring)
 
+// One decal (64 bytes like HLSL Decal, shaders/Decal.hlsl): a picture projected onto the opaque 3D inside an oriented box, along the box's y axis
+// (the picture lies on its x/z plane, u along x, v along z). Opt-in (Renderer::setDecals; the scene pass then keeps its depth). Drawn after opaque 3D, before
+// sprites and particles, in the order given (later over earlier), premultiplied alpha, unlit. A surface that faces away from the box's y axis fades out
+// (so a floor decal doesn't smear up a wall) and so do the box's two y ends. The texture holds premultiplied alpha (render/Sprites.h)
+struct Decal {
+    Vec3 position;            // box center
+    u32 texture = 0;          // bindless index from SpriteTextures (render/Sprites.h)
+    Quat rotation;            // box orientation
+    Vec3 halfExtents{0.5f, 0.5f, 0.5f}; // meters: x, z = picture size / 2, y = how far through surfaces it reaches / 2
+    u32 color = 0xFFFFFFFF;   // tint, sRGB RGBA8 (rgba()), straight alpha (alpha = opacity)
+    f32 u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f; // image rect
+};
+static_assert(sizeof(Decal) == 64, "Decal must match the HLSL layout");
+inline constexpr u32 kMaxDecalsPerFrame = 2048; // beyond this, the last in draw order are dropped (128 KB of the upload ring)
+
 // Screen area (pixels) to draw 3D in. Whole window if width is 0.
 struct Viewport {
     f32 x = 0.0f, y = 0.0f, width = 0.0f, height = 0.0f;
@@ -388,6 +403,10 @@ public:
     // (kParticleSoftShift) fade out where they meet a surface. Takes effect from the next frame's scene pass. Not on WebGPU yet
     void setSoftParticles(bool enabled);
     bool softParticlesSupported() const; // false on a backend that can't read the scene depth (WebGPU): setSoftParticles then does nothing
+    // Opt-in (off by default, no cost when off): decals (render::Decal). Keeps the scene pass's depth like soft particles do, plus one draw call and one
+    // box per decal. Takes effect from the next frame's scene pass; drawDecals does nothing while it is off
+    void setDecals(bool enabled);
+    bool decalsSupported() const; // same condition as softParticlesSupported()
     // Opt-in (off by default; off costs a branch in the light loop): Forward+ (docs/DECISIONS.md 2026-12-17, notes/archive/FORWARD_PLUS_DESIGN_2026-12-17.md).
     // A compute pass before the scene pass lists the point lights that touch each cluster of the view (screen tiles × exponential depth slices) and
     // the pixel shader lights from its cluster's list instead of the 8 per-object picks, so a frame can have up to kMaxForwardPlusLights lights.
@@ -419,6 +438,8 @@ public:
     void drawParticles(const Particle* particles, u32 count);
     // Sprites in draw order (DrawList::submit sorts them and calls this after opaque 3D, before particles): one draw call, GPU pass Vfx
     void drawSprites(const Sprite* sprites, u32 count);
+    // Decals in draw order (DrawList::submit calls it after opaque 3D, before sprites): one draw call, GPU pass Vfx. Needs setDecals(true) from an earlier frame
+    void drawDecals(const Decal* decals, u32 count);
     // Color grading LUT (render::loadCubeLut): rgb sRGB values of kLutSize³ cells (red changes fastest). The index is PostParams::lut.
     // Not deleted: the user (ModelCache) reuses the index for the same file
     u32 createLut(const f32* rgb);

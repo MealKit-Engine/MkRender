@@ -31,6 +31,8 @@
 #include "g_SkyVS.h"
 #include "g_ParticlePS.h"
 #include "g_ParticleVS.h"
+#include "g_DecalPS.h"
+#include "g_DecalVS.h"
 #include "g_SpritePS.h"
 #include "g_SpriteVS.h"
 #include "g_BloomDownPS.h"
@@ -312,6 +314,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc particleDesc;
     mkrhi::Pipeline sprites; // shaders/Sprite.hlsl (after opaque 3D, before particles, no depth writes)
     mkrhi::PipelineDesc spriteDesc;
+    mkrhi::Pipeline decalPipe; // shaders/Decal.hlsl (after opaque 3D, before sprites; far box faces, no depth test, reads the scene depth)
+    mkrhi::PipelineDesc decalDesc;
     mkrhi::Pipeline sky; // skybox (fullscreen triangle, before 3D without depth)
     mkrhi::PipelineDesc skyDesc;
     struct Environment {
@@ -402,6 +406,8 @@ struct Renderer::Impl {
     bool sceneBound = false;
     // Soft particles (opt-in, Renderer::setSoftParticles): the scene pass keeps its depth so the particle pass can read it
     bool softParticles = false;
+    bool decals = false; // setDecals: the scene pass keeps its depth for the decal pass (like softParticles)
+    bool keepDepth() const { return softParticles || decals; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -516,6 +522,7 @@ struct Renderer::Impl {
             {"Forward.hlsl", &sky, &skyDesc, "VSSky", "PSSky", ""},
             {"Particle.hlsl", &particles, &particleDesc, "VSMain", "PSMain", ""},
             {"Sprite.hlsl", &sprites, &spriteDesc, "VSMain", "PSMain", ""},
+            {"Decal.hlsl", &decalPipe, &decalDesc, "VSMain", "PSMain", ""},
             {"Ui.hlsl", &ui, &uiDesc, "VSMain", "PSMain", ""},
             {"Post.hlsl", &bloomDown, &bloomDownDesc, "VSMain", "PSBloomDown", ""},
             {"Post.hlsl", &bloomUp, &bloomUpDesc, "VSMain", "PSBloomUp", ""},
@@ -709,6 +716,13 @@ bool Renderer::init(const RendererDesc& desc) {
     sprites.ps = {g_SpritePS, sizeof(g_SpritePS)};
     m->spriteDesc = sprites;
     m->sprites = m->device.createPipeline(sprites);
+    mkrhi::PipelineDesc decals = particles; // scene target, premultiplied blend, no depth writes; it draws only the far faces and reads the depth itself
+    decals.vs = {g_DecalVS, sizeof(g_DecalVS)};
+    decals.ps = {g_DecalPS, sizeof(g_DecalPS)};
+    decals.cullBack = true;
+    decals.depthTest = false;
+    m->decalDesc = decals;
+    m->decalPipe = m->device.createPipeline(decals);
     // Post: fullscreen triangle (no vertex buffer/depth). The bloom chain is HDR, the uber pass targets the back buffer/Ldr targets
     mkrhi::PipelineDesc post;
     post.vs = {g_PostVS, sizeof(g_PostVS)};
@@ -1058,8 +1072,8 @@ void Renderer::Impl::ensureScene() {
     mkrhi::CommandList& cmd = device.cmd();
     if (fpActive) dispatchLightCull(); // a compute pass can't run inside the scene pass
     beginPass(GpuPass::Opaque);
-    cmd.beginTarget(mainChain.scene, sceneClear, 0.0f, softParticles); // HDR scene target, reversed-Z: far is 0
-    depthTarget = softParticles && device.depthTextureIndex(mainChain.scene) ? mainChain.scene : mkrhi::RenderTarget{};
+    cmd.beginTarget(mainChain.scene, sceneClear, 0.0f, keepDepth()); // HDR scene target, reversed-Z: far is 0
+    depthTarget = keepDepth() && device.depthTextureIndex(mainChain.scene) ? mainChain.scene : mkrhi::RenderTarget{};
     depthViewport[0] = sceneViewport[0] * sceneScale;
     depthViewport[1] = sceneViewport[1] * sceneScale;
     depthViewport[2] = std::max(1.0f, sceneViewport[2] * sceneScale);
@@ -1645,8 +1659,8 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
 
     const Vec3 sky = p.fogColor;
     const f32 clear[4] = {sky.x, sky.y, sky.z, 1.0f};
-    cmd.beginTarget(chain.scene, clear, 0.0f, m->softParticles);
-    m->depthTarget = m->softParticles && m->device.depthTextureIndex(chain.scene) ? chain.scene : mkrhi::RenderTarget{};
+    cmd.beginTarget(chain.scene, clear, 0.0f, m->keepDepth());
+    m->depthTarget = m->keepDepth() && m->device.depthTextureIndex(chain.scene) ? chain.scene : mkrhi::RenderTarget{};
     m->depthViewport[0] = m->depthViewport[1] = 0.0f;
     m->depthViewport[2] = static_cast<f32>(chain.width);
     m->depthViewport[3] = static_cast<f32>(chain.height);
@@ -1836,6 +1850,39 @@ void Renderer::drawParticles(const Particle* particles, u32 count) {
 
 void Renderer::setSoftParticles(bool enabled) {
     if (m) m->softParticles = enabled;
+}
+
+void Renderer::setDecals(bool enabled) {
+    if (m) m->decals = enabled;
+}
+
+bool Renderer::decalsSupported() const { return softParticlesSupported(); }
+
+void Renderer::drawDecals(const Decal* decals, u32 count) {
+    if (!m || !m->inFrame || !m->decals || !m->depthTarget || !decals || count == 0) return;
+    m->ensureScene();
+    count = std::min(count, kMaxDecalsPerFrame);
+    const u64 bytes = static_cast<u64>(count) * sizeof(Decal);
+    u64 offset = 0;
+    u8* cpu = m->device.allocUpload(bytes, kRingAlignment, &offset);
+    if (!cpu) {
+        m->warnOverflow(bytes);
+        return;
+    }
+    std::memcpy(cpu, decals, bytes);
+    mkrhi::CommandList& cmd = m->device.cmd();
+    if (m->openPass == static_cast<i32>(GpuPass::Opaque)) m->beginPass(GpuPass::Vfx);
+    cmd.beginDepthRead(m->depthTarget);
+    cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+    cmd.setPipeline(m->decalPipe);
+    ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->frameOffset), static_cast<u32>(offset), 0, 0};
+    push.debugView = m->device.depthTextureIndex(m->depthTarget); // Decal.hlsl: depth texture
+    for (u32 i = 0; i < 4; ++i) push.boxCenter[i] = m->depthViewport[i];  // Decal.hlsl: viewport rect
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.draw(36, count);
+    cmd.endDepthRead(m->depthTarget);
+    cmd.setPipeline(m->scenePipeline());
+    m->stats.drawCalls += 1;
 }
 
 bool Renderer::softParticlesSupported() const { return m && m->device.depthTextureIndex(m->mainChain.scene) != 0; }

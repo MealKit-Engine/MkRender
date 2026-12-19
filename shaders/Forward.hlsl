@@ -27,6 +27,7 @@ static const uint kMaterialDoubleSided = 32u;
 static const uint kMaterialTerrain = 64u;
 static const uint kMaterialGlow = 256u;
 static const uint kMaterialSubsurface = 512u;
+static const uint kMaterialWater = 1024u;
 
 struct Instance // 64 bytes (render::InstanceData)
 {
@@ -249,6 +250,28 @@ float3 unpackAlbedo(uint c)
     return srgb * srgb; // sRGB -> linear approximation (gamma 2.0)
 }
 
+// Water waves (kMaterialWater): four directional sines in world xz, so the vertex shader and the pixel shader agree and neighbouring water meshes line up.
+// Returns (height, dh/dx, dh/dz). Wavelengths and amplitudes fall off per wave, speed follows deep water (omega = sqrt(g k)) times the material's speed
+static const float2 kWaterDir[4] = {float2(0.8, 0.6), float2(-0.6, 0.8), float2(0.28, -0.96), float2(-0.96, -0.28)};
+static const float4 kWaterLen = float4(1.0, 0.62, 0.39, 0.23);
+static const float4 kWaterAmp = float4(1.0, 0.6, 0.35, 0.2);
+float3 waterWave(float2 xz, float t, float amp, float wavelength, float speed)
+{
+    float3 r = 0.0;
+    [unroll]
+    for (uint i = 0; i < 4; ++i)
+    {
+        float k = 6.2831853 / (wavelength * kWaterLen[i]);
+        float a = amp * kWaterAmp[i];
+        float phase = k * dot(kWaterDir[i], xz) - speed * sqrt(9.81 * k) * t + float(i) * 1.7;
+        float s, c;
+        sincos(phase, s, c);
+        r.x += a * s;
+        r.yz += (a * k * c) * kWaterDir[i];
+    }
+    return r;
+}
+
 VSOutput transformVertex(VSInput input, bool outline)
 {
     Instance inst = loadInstance(input.instanceId);
@@ -278,6 +301,12 @@ VSOutput transformVertex(VSInput input, bool outline)
         float t = frame.wind.w;
         float sway = sin(t * 1.7 + phase) * 0.7 + sin(t * 3.3 + phase * 1.9) * 0.3;
         world.xz += frame.wind.xy * (sway * input.color.a * mat.windStrength * frame.wind.z);
+    }
+    if ((mat.features & kMaterialWater) && mat.rimColor.x > 0.0 && mat.rimColor.y > 0.01) // water: rimColor = (wave height, wavelength, speed); a horizontal sheet
+    {
+        float3 w = waterWave(world.xz, frame.wind.w, mat.rimColor.x, mat.rimColor.y, mat.rimColor.z);
+        world.y += w.x;
+        normal = float3(-w.y, 1.0, -w.z);
     }
     if (outline)
         world += normalize(normal) * mat.outlineWidth;
@@ -1181,10 +1210,112 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
 // Translucent magic (kMaterialBlend meshes, drawn after everything opaque, back to front, no depth writes, premultiplied blend).
 // Not lit by the sun: the material's emissive color is the glow. Energy bands climb the surface, sparkles drift, the edges seen at a
 // grazing angle glow and turn opaque. The base color alpha is how see-through the middle is (1 stays solid, like a frame)
+// Water (kMaterialWater). Material fields: baseColor = shallow color + opacity, outlineColor/outlineWidth = deep color / depth scale, rimColor/rimStrength = (wave height, wavelength,
+// speed) / foam width, dissolveColor/dissolveEdge = (detail tiling, detail scroll, reflection strength) / foam strength (Renderer.cpp toGpu). pc.debugView = scene depth texture (0 = none)
+float waterLinearDepth(float4 params, float z) { return params.y / (z - params.x); } // Particle.hlsl linearDepth, perspective
+
+// Slope of a procedural detail height (value noise) when the material has no normal map
+float2 waterNoiseSlope(float2 q)
+{
+    const float e = 0.07;
+    float h = valueNoise(float3(q, 0.0));
+    return float2(valueNoise(float3(q + float2(e, 0.0), 0.0)) - h, valueNoise(float3(q + float2(0.0, e), 0.0)) - h) * (1.0 / e) * 0.6;
+}
+
+float2 waterDetail(Material mat, float2 uv)
+{
+    if (mat.textures.y != kNoTexture)
+        return mkSample2D(mat.textures.y, g_linearWrap, uv).xy * 2.0 - 1.0;
+    return waterNoiseSlope(uv * 5.0);
+}
+
+float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
+{
+    const float3 p = input.worldPos;
+    const float3 toCamera = frame.cameraPos.xyz - p;
+    const float dist = length(toCamera);
+    const float3 v = toCamera / max(dist, 1e-4);
+    const float t = frame.wind.w;
+    const float tiling = max(mat.dissolveColor.x, 0.01), flow = mat.dissolveColor.y, reflStrength = mat.dissolveColor.z;
+    const float foamWidth = mat.rimStrength, foamStrength = mat.dissolveEdge;
+    const float depthScale = max(mat.outlineWidth, 0.01);
+
+    // Normal: the wave slope from the vertex shader plus two detail layers scrolling in different directions and scales (fading out with distance: no shimmer far away)
+    float2 uv = p.xz / tiling;
+    float2 detail = waterDetail(mat, uv + float2(0.8, 0.6) * (t * flow)) + waterDetail(mat, uv * 1.73 + float2(-0.6, 0.8) * (t * flow * 1.3) + 0.37);
+    float3 nb = normalize(input.normal);
+    float3 n = normalize(float3(nb.x + detail.x * 0.5 * mat.normalScale * saturate(1.2 - dist / 120.0), nb.y, nb.z + detail.y * 0.5 * mat.normalScale * saturate(1.2 - dist / 120.0)));
+    if (dot(n, v) < 0.0) // seen from under the surface or at a grazing wave back: keep the reflection above the horizon
+        n = normalize(n + v * (0.05 - dot(n, v)));
+
+    // Water depth under this pixel: the scene depth behind it, along the view ray, down to the bed (vertical distance). Without depth: a fixed mid depth, no foam
+    float waterDepth = depthScale * 0.7;
+    bool hasDepth = false;
+    if (pc.debugView != 0 && frame.depthParams.w > 0.5)
+    {
+        float sceneZ = mkLoad2D(pc.debugView, int2(input.position.xy), 0).r;
+        float3 dir = -v;
+        float viewDepth = waterLinearDepth(frame.depthParams, sceneZ);
+        float rayLength = viewDepth / max(dot(dir, frame.shadowForward.xyz), 1e-3);
+        float bedY = frame.cameraPos.y + dir.y * rayLength;
+        waterDepth = (viewDepth > 0.0 && rayLength < 1e5) ? clamp(p.y - bedY, 0.0, 1000.0) : 1000.0; // sky behind (z = 0, infinite far plane): deep
+        hasDepth = true;
+    }
+    float absorb = 1.0 - exp(-waterDepth / depthScale);
+
+    // Light: sky ambient plus the sun (with its shadow) on the wave normal
+    float3 l = frame.sunDir.xyz;
+    float shadow = sunShadow(frame, p, float3(0.0, 1.0, 0.0));
+    float ndl = saturate(dot(n, l));
+    float3 light = ambientAt(frame, p, n) + frame.sunColor.rgb * (ndl * shadow * 0.5);
+
+    // Body: shallow color to deep color with depth; opacity grows the same way. A hairline of transparency where the water meets the bed hides the intersection
+    float3 body = lerp(mat.baseColor.rgb, mat.outlineColor, absorb) * input.albedo * light;
+    float alpha = lerp(mat.baseColor.a, 0.97, absorb);
+    if (hasDepth)
+        alpha *= saturate(waterDepth / 0.12);
+
+    // Fresnel (Schlick, water f0 0.02) between the body and the reflection of the sky (or the probe); the reflection stays above the horizon
+    float ndv = saturate(dot(n, v));
+    float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    float roughness = max(mat.roughness, 0.05);
+    float3 r = reflect(-v, n);
+    r.y = abs(r.y);
+    float3 sky = hasReflection(frame, input.probe) ? reflection(frame, r, roughness, input.probe) : lerp(frame.groundColor.rgb, frame.skyColor.rgb, saturate(r.y * 0.5 + 0.5));
+    float3 refl = sky * (fres * reflStrength);
+
+    // Sun glint: GGX (the roughness is floored so the highlight does not turn into a fire fly), times the sun's shadow
+    float3 h = normalize(l + v);
+    float a2 = pow(max(roughness, 0.12), 4.0);
+    float ndh = saturate(dot(n, h));
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    float spec = a2 / (3.14159265 * d * d) * (0.02 + 0.98 * pow(1.0 - saturate(dot(h, v)), 5.0)) / (4.0 * max(ndv, 0.05)) * step(0.0, dot(n, l));
+    float3 glint = frame.sunColor.rgb * (min(spec, 20.0) * shadow);
+
+    // Shoreline foam: a band where the water is shallower than foamWidth, broken up by two moving noise layers and lapping in and out
+    float foam = 0.0;
+    if (hasDepth && foamWidth > 0.0 && foamStrength > 0.0)
+    {
+        float shore = 1.0 - saturate(waterDepth / foamWidth);
+        float lap = 0.8 + 0.2 * sin(t * 1.3 + waterDepth * 6.0);
+        float nz = 0.6 * valueNoise(float3(p.xz * 2.3 + float2(0.7, 0.4) * t * 0.15, t * 0.25)) + 0.4 * valueNoise(float3(p.xz * 6.1 - float2(0.3, 0.6) * t * 0.2, t * 0.4));
+        foam = saturate((shore * lap - (1.0 - nz) * 0.55) * 3.0) * foamStrength;
+    }
+    float3 foamColor = float3(0.92, 0.95, 0.95) * light;
+
+    // Premultiplied: the body is weighted by its opacity, the reflection, glint and foam are added on top
+    float3 color = body * alpha + refl + glint + foamColor * foam;
+    float outAlpha = saturate(max(alpha + fres * reflStrength * (1.0 - alpha) + (spec > 0.5 ? 0.3 : 0.0), foam));
+    float fogAmount = fogTransmittance(frame, p);
+    return float4(color * fogAmount, outAlpha * fogAmount);
+}
+
 float4 PSMagic(VSOutput input) : SV_Target
 {
     FrameConstants frame = loadFrame();
     Material mat = loadMaterial(frame, input.material);
+    if (mat.features & kMaterialWater)
+        return waterShade(frame, mat, input);
     float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
     float3 n = normalize(input.normal);
     float3 v = normalize(frame.cameraPos.xyz - input.worldPos);

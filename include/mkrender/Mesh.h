@@ -57,6 +57,10 @@ inline constexpr u32 kMaterialTerrain = 64u;
 inline constexpr u32 kMaterialGlow = 256u;
 // Subsurface wrap: the sun light wraps past the terminator and the wrapped part takes subsurfaceTint (skin, wax, leaves); one extra term in the pixel shader
 inline constexpr u32 kMaterialSubsurface = 512u;
+// Water surface (Forward.hlsl waterShade, a horizontal sheet): vertex waves, two scrolling detail normals, Fresnel sky/probe reflection, sun glint, depth-based color and
+// shoreline foam. Implies kMaterialBlend (drawn with the translucent meshes, no shadow). Depth color and foam read the scene depth, so a scene with a water material keeps its
+// depth (no depth read on WebGPU: the color stays at a fixed mid depth and there is no foam). The style slots carry the water fields (Renderer.cpp toGpu)
+inline constexpr u32 kMaterialWater = 1024u;
 
 // glTF PBR metallic-roughness range plus the style features. Colors are linear (shaders/Forward.hlsl Material, 64 bytes on the GPU)
 struct MaterialData {
@@ -83,6 +87,11 @@ struct MaterialData {
     f32 glowFlicker = 0.0f;  // 0 = smooth sine pulse, 1 = random flicker (value noise at 8 steps per pulse)
     f32 subsurfaceWrap = 0.5f;                     // kMaterialSubsurface: how far past the terminator the light wraps (0..1)
     f32 subsurfaceTint[3] = {1.0f, 0.35f, 0.25f};  // linear color of the wrapped light
+    // kMaterialWater only (baseColor = shallow color and opacity, roughness, normalScale = detail normal strength, normalTexture = detail normals (a procedural noise without one))
+    f32 waterDeepColor[3] = {0.01f, 0.05f, 0.07f}; // linear color the water takes with depth
+    f32 waterDepth = 2.0f;                         // meters of water for the deep color to reach about 63% (1 - 1/e)
+    f32 waterWave[4] = {0.12f, 9.0f, 1.0f, 0.6f};  // wave height (m), longest wavelength (m), wave speed (1 = deep water physics), shoreline foam width (m, 0 = none)
+    f32 waterSurface[4] = {6.0f, 0.02f, 1.0f, 0.8f}; // detail normal tiling (m per repeat), detail scroll (repeats per second), reflection strength, foam strength (0..1)
     // kMaterialTerrain only (per layer 0..3; textures = baseColor, normal, metallicRoughness, emissive slots)
     f32 terrainTiling[4] = {4.0f, 4.0f, 4.0f, 4.0f};      // meters per texture repeat
     f32 terrainRoughness[4] = {0.9f, 0.9f, 0.35f, 0.85f};

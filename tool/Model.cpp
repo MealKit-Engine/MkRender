@@ -249,6 +249,16 @@ const FeatureKey kFeatureKeys[] = {
     {"glowFlicker", "Emissive flicker (0..1)", kMaterialGlow, false, offsetof(MaterialData, glowFlicker), false},
     {"subsurface", "Subsurface wrap (0..1)", kMaterialSubsurface, false, offsetof(MaterialData, subsurfaceWrap)},
     {"subsurfaceTint", "Subsurface tint color", kMaterialSubsurface, true, offsetof(MaterialData, subsurfaceTint)},
+    {"water", "Water wave height (m)", kMaterialWater, false, offsetof(MaterialData, waterWave[0])},
+    {"waterWaveLength", "Water wavelength (m)", kMaterialWater, false, offsetof(MaterialData, waterWave[1]), false},
+    {"waterWaveSpeed", "Water wave speed (1 = deep water)", kMaterialWater, false, offsetof(MaterialData, waterWave[2]), false},
+    {"waterFoamWidth", "Water shoreline foam width (m)", kMaterialWater, false, offsetof(MaterialData, waterWave[3]), false},
+    {"waterDeepColor", "Water deep color", kMaterialWater, true, offsetof(MaterialData, waterDeepColor)},
+    {"waterDepth", "Water depth for the deep color (m)", kMaterialWater, false, offsetof(MaterialData, waterDepth), false},
+    {"waterNormalTiling", "Water detail normal tiling (m)", kMaterialWater, false, offsetof(MaterialData, waterSurface[0]), false},
+    {"waterFlow", "Water detail scroll (repeats per second)", kMaterialWater, false, offsetof(MaterialData, waterSurface[1]), false},
+    {"waterReflection", "Water reflection strength", kMaterialWater, false, offsetof(MaterialData, waterSurface[2]), false},
+    {"waterFoam", "Water foam strength (0..1)", kMaterialWater, false, offsetof(MaterialData, waterSurface[3]), false},
 };
 
 // Top-level keys and values of an extras JSON object. Only numbers/number arrays are read as values (numbers); other values (strings/objects/booleans) get empty numbers.

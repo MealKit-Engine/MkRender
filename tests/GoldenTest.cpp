@@ -166,6 +166,7 @@ struct SceneIds {
     MeshId skinBox = kNoMesh; // a box skinned to one joint (skin_mover)
     MeshId box = kNoMesh, ball = kNoMesh, metalBall = kNoMesh, toonBox = kNoMesh, glowBox = kNoMesh;
     MeshId glowPulseBox = kNoMesh; // kMaterialGlow: pulse depth 1, one pulse per second
+    MeshId water = kNoMesh; // a 64 x 64 grid sheet with kMaterialWater (the waves need vertices)
     MeshId skinBall = kNoMesh, skinSssBall = kNoMesh; // the same skin colored ball without and with kMaterialSubsurface
     u32 spriteTexture = 0, smallTexture = 0;
 };
@@ -245,6 +246,33 @@ SceneIds makeScene(Renderer& r) {
     ids.toonBox = r.createMesh(boxMesh(toonId));
     ids.glowBox = r.createMesh(boxMesh(glowId));
     ids.glowPulseBox = r.createMesh(boxMesh(pulseId));
+    {
+        MaterialData water;
+        water.baseColor[0] = 0.10f, water.baseColor[1] = 0.32f, water.baseColor[2] = 0.30f, water.baseColor[3] = 0.35f;
+        water.roughness = 0.08f;
+        water.features = kMaterialWater;
+        water.waterDepth = 0.6f;
+        water.waterWave[0] = 0.04f, water.waterWave[1] = 4.0f, water.waterWave[3] = 0.45f;
+        const u16 waterId = static_cast<u16>(r.createMaterial(water));
+        MeshData grid;
+        const u32 n = 64;
+        for (u32 z = 0; z <= n; ++z)
+            for (u32 x = 0; x <= n; ++x) {
+                Vertex v;
+                v.position = {static_cast<f32>(x) / n - 0.5f, 0.0f, static_cast<f32>(z) / n - 0.5f};
+                v.normal = {0, 1, 0};
+                v.uv = packUv(static_cast<f32>(x) / n, static_cast<f32>(z) / n);
+                v.material = waterId;
+                grid.vertices.push_back(v);
+            }
+        for (u32 z = 0; z < n; ++z)
+            for (u32 x = 0; x < n; ++x) {
+                const u32 i = z * (n + 1) + x;
+                grid.indices.insert(grid.indices.end(), {i, i + n + 1, i + 1, i + 1, i + n + 1, i + n + 2});
+            }
+        fixWinding(grid);
+        ids.water = r.createMesh(grid);
+    }
     ids.skinBall = r.createMesh(sphereMesh(skinId));
     ids.skinSssBall = r.createMesh(sphereMesh(skinSssId));
     for (u32 size : {8u, 4u}) {
@@ -409,6 +437,7 @@ struct Shot {
     u32 movers = 0;          // 3D: a yellow box that moved 1 m since the last frame (1: setPreviousTransform, 2: a skinned box with last frame's palette): TAA and motion blur must see it move on its own
     bool ssr = false;             // 3D: Renderer::setScreenSpaceReflections(true): the floor and the glossy boxes show what is on screen
     bool shadowCache = false;     // 3D: Renderer::setShadowCache(true): the same picture as lit_pbr, with atlas draws skipped
+    bool water = false;           // 3D: a kMaterialWater sheet (vertex waves, detail normals, depth color, foam where the boxes and balls pierce it) over the floor
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -446,6 +475,7 @@ constexpr Shot kShots[] = {
     {"mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, true},
     {"ssr", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, true},
     {"shadow_cache", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, true},
+    {"water", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true},
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"skin_mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, 2},
     {"skin_mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, 2},
@@ -521,7 +551,7 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.lightCount = 1;
     }
     f.debugView = shot.view;
-    f.time = shot.glowTime >= 0.0f ? shot.glowTime : 0.0f; // wind and anything time based stay still, except the pulse shots
+    f.time = shot.glowTime >= 0.0f ? shot.glowTime : shot.water ? 3.0f : 0.0f; // wind and anything time based stay still, except the pulse shots
     return f;
 }
 
@@ -545,6 +575,7 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     }
     if (shot.canopy) list.add(ids.box, {{-2.2f, 2.0f, -2.2f}, rgba(200, 200, 205), {}, {3.4f, 0.2f, 3.4f}});
     if (shot.shafts) list.add(ids.box, {{-1.5f, 1.8f, 8.0f}, rgba(255, 255, 255), {}, {0.25f, 2.1f, 0.25f}}); // a tall pillar the sun sits behind
+    if (shot.water) list.add(ids.water, {{0.0f, 0.6f, 0.0f}, rgba(255, 255, 255), {}, {12.0f, 1.0f, 12.0f}}); // the floor is the bed, the boxes and balls pierce the surface
     if (shot.sss) list.add(shot.sss == 2 ? ids.skinSssBall : ids.skinBall, {{1.9f, 0.5f, -0.2f}, rgba(255, 255, 255), {}, {1.0f, 1.0f, 1.0f}});
     if (shot.glowTime >= 0.0f) list.add(ids.glowPulseBox, {{1.9f, 0.4f, -0.2f}, rgba(255, 255, 255), {}, {0.6f, 0.6f, 0.6f}});
     if (shot.distortion) {

@@ -446,6 +446,7 @@ struct GpuMesh {
     BoundingSphere bounds;
     bool outline = false; // at least one outline material: drawn once more with the outline pass
     bool skinned = false; // 32-byte vertices (GpuVertex + SkinWeights), drawn with the skin pipeline
+    bool water = false;   // a kMaterialWater material: drawn with the scene depth readable (Forward.hlsl waterShade)
     bool blend = false;   // a kMaterialBlend material (static meshes only): PSMagic pipeline, drawn last back to front, no shadow
     bool doubleSided = false; // a kMaterialDoubleSided material: drawn with the no-cull pipeline (the pixel shader drops back faces of the other materials)
     bool alphaClip = false; // an alpha mask or dissolve material (discard turns off early depth: DrawList draws it last)
@@ -714,7 +715,8 @@ struct Renderer::Impl {
     bool contact = false; // setContactShadows: the scene pass keeps its depth for the contact shadow pass
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
-    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa || dof || motionBlur || volFog || ssr; }
+    bool waterMaterials = false; // a kMaterialWater material exists: the scene pass keeps its depth for the water's depth color and foam
+    bool keepDepth() const { return waterMaterials || softParticles || decals || ssao || shafts || edge || contact || taa || dof || motionBlur || volFog || ssr; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -1290,6 +1292,17 @@ MaterialGpu toGpu(const MaterialData& d) {
     g.glowFlicker = d.glowFlicker;
     std::memcpy(g.subsurfaceTint, d.subsurfaceTint, sizeof(g.subsurfaceTint));
     g.subsurfaceWrap = d.subsurfaceWrap;
+    if (d.features & kMaterialWater) { // water reuses the style slots (Forward.hlsl waterShade); the features that read them are off
+        std::memcpy(g.outlineColor, d.waterDeepColor, sizeof(g.outlineColor));
+        g.outlineWidth = d.waterDepth;
+        std::memcpy(g.rimColor, d.waterWave, sizeof(g.rimColor));
+        g.rimStrength = d.waterWave[3];
+        std::memcpy(g.dissolveColor, d.waterSurface, sizeof(g.dissolveColor));
+        g.dissolveEdge = d.waterSurface[3];
+        g.alphaCutoff = 0.0f;
+        g.features &= ~(kMaterialOutline | kMaterialRim | kMaterialDissolve | kMaterialWind | kMaterialGlow | kMaterialSubsurface | kMaterialTerrain);
+        g.features |= kMaterialBlend;
+    }
     if (d.features & kMaterialTerrain) { // the style fields are unused by terrain: they carry the four layers' values (Forward.hlsl terrainSurface)
         std::memcpy(g.outlineColor, d.terrainTiling, sizeof(g.outlineColor));
         g.outlineWidth = d.terrainTiling[3];
@@ -1310,20 +1323,23 @@ u32 Renderer::createMaterial(const MaterialData& d) {
         return 0;
     }
     m->materials.push_back(g);
+    m->waterMaterials |= (g.features & kMaterialWater) != 0;
     return static_cast<u32>(m->materials.size() - 1);
 }
 
 void Renderer::updateMaterial(u32 index, const MaterialData& d) {
     if (!m || index >= m->materials.size()) return;
     m->materials[index] = toGpu(d);
+    m->waterMaterials |= (m->materials[index].features & kMaterialWater) != 0;
     for (GpuMesh& mesh : m->meshes) {
         if (std::find(mesh.materials.begin(), mesh.materials.end(), index) == mesh.materials.end()) continue;
-        mesh.outline = mesh.alphaClip = mesh.blend = mesh.doubleSided = false;
+        mesh.outline = mesh.alphaClip = mesh.blend = mesh.doubleSided = mesh.water = false;
         for (u16 i : mesh.materials) {
             const MaterialGpu& mat = m->materials[i];
             mesh.outline |= (mat.features & kMaterialOutline) != 0;
             mesh.alphaClip |= mat.alphaCutoff > 0.0f || (mat.features & kMaterialDissolve) != 0;
             mesh.blend |= !mesh.skinned && (mat.features & kMaterialBlend) != 0;
+            mesh.water |= !mesh.skinned && (mat.features & kMaterialWater) != 0;
             mesh.doubleSided |= (mat.features & kMaterialDoubleSided) != 0;
         }
     }
@@ -1394,6 +1410,7 @@ MeshId Renderer::createMesh(const MeshData& data) {
         mesh.outline |= (mat.features & kMaterialOutline) != 0;
         mesh.alphaClip |= mat.alphaCutoff > 0.0f || (mat.features & kMaterialDissolve) != 0;
         mesh.blend |= !mesh.skinned && (mat.features & kMaterialBlend) != 0;
+            mesh.water |= !mesh.skinned && (mat.features & kMaterialWater) != 0;
         mesh.doubleSided |= (mat.features & kMaterialDoubleSided) != 0;
     }
     m->meshes.push_back(mesh);
@@ -2914,6 +2931,13 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
     mesh.setBox(push);
     const bool magicDrawn = mesh.blend && debugView == DebugView::None;
     const bool twoSided = mesh.doubleSided && !magicDrawn && debugView == DebugView::None;
+    // Water: the scene depth is bound read-only for this draw (like the soft particles) so the shader can color by water depth and draw shoreline foam
+    const bool waterDepth = magicDrawn && mesh.water && depthTarget && device.depthTextureIndex(depthTarget) != 0;
+    if (waterDepth) {
+        cmd.beginDepthRead(depthTarget);
+        cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
+        push.debugView = device.depthTextureIndex(depthTarget); // Forward.hlsl waterShade: depth texture (debugView is None for this draw)
+    }
     if (magicDrawn) cmd.setPipeline(magic);
     else if (mesh.skinned || twoSided) cmd.setPipeline(scenePipeline(mesh.skinned, twoSided));
     cmd.pushConstants(&push, sizeof(push));
@@ -2922,6 +2946,7 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
     cmd.drawIndexed(mesh.indexCount, count);
     stats.drawCalls += 1;
     stats.instances += count;
+    if (waterDepth) cmd.endDepthRead(depthTarget);
     if (mesh.outline && debugView == DebugView::None) { // outline: the same instances once more with the hull pass
         cmd.setPipeline(mesh.skinned ? outlineSkin : outline);
         cmd.pushConstants(&push, sizeof(push));

@@ -166,6 +166,13 @@ struct PointLight {
     Vec3 position;
     f32 range = 6.0f;   // becomes 0 at this distance (meters)
     Vec3 color{1, 1, 1}; // linear color × intensity
+    // Spot light (optional): the light only reaches the inside of a cone around direction, fading between innerAngle and outerAngle (half angles, radians,
+    // under pi / 2). outerAngle 0 = a point light. Like point lights it casts no shadows. cookie is a bindless texture index (render/Sprites.h SpriteTextures,
+    // premultiplied alpha is not used) whose rgb colors the light across the cone, the image's top row toward direction's up (0 = none)
+    Vec3 direction{0, -1, 0}; // unit vector the cone points along
+    f32 outerAngle = 0.0f;
+    f32 innerAngle = 0.0f;
+    u32 cookie = 0;
 };
 inline constexpr u32 kMaxPointLights = 255;      // per frame (8-bit index, beyond this from the front)
 inline constexpr u32 kMaxForwardPlusLights = 16384; // per frame while Forward+ is on, ForwardPlusSettings::maxLights picks the real limit (the cluster lists use 32-bit indices)

@@ -55,7 +55,7 @@ struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
     float4 envParams;   // x = intensity, y = cos(rotation), z = sin(rotation)
     float4 sh[9];       // ambient SH (rgb)
     uint4 probes;       // y = reflection probe count (the CPU picks one per instance: the per-instance picks)
-    uint4 lights;       // x = point light table ring offset, y = count (32-byte entries: position xyz, range, color rgb (× intensity), 0)
+    uint4 lights;       // x = point light table ring offset, y = count (48-byte entries: position xyz, range, color rgb (× intensity), cookie texture, direction xyz, cone = cos(outer) | cos(inner) << 16 as 16-bit unorm, 0 = point light)
     float4x4 shadowViewProj[2]; // per cascade world → shadow clip
     float4 shadowForward; // camera forward direction (cascade selection)
     float4 shadowSplits;  // x = cascade 0 end distance, y = last cascade end distance, z/w = world size of a cascade 0/1 texel
@@ -355,7 +355,7 @@ float3 reflection(FrameConstants f, float3 r, float roughness, uint probe)
 float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worldPos, float3 n, float3 v, float3 diffuseColor, float3 f0, float roughness)
 {
     float3 color = 0.0;
-    uint o = f.lights.x + index * 32;
+    uint o = f.lights.x + index * 48;
     float4 pr = loadFloat4(b, o);
     float3 radiance = loadFloat3(b, o + 16);
     float3 toLight = pr.xyz - worldPos;
@@ -364,6 +364,26 @@ float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worl
     float atten = window * window / (d2 + 1.0);
     float3 l = toLight * rsqrt(max(d2, 1e-8));
     float ndl = saturate(dot(n, l));
+    uint cone = b.Load(o + 44);
+    if (cone != 0u) // spot light: fade between the inner and outer angle, and an optional cookie picture across the cone
+    {
+        float3 dir = loadFloat3(b, o + 32);
+        float cosOuter = float(cone & 0xFFFFu) / 65535.0, cosInner = float(cone >> 16) / 65535.0;
+        float s = saturate((dot(-l, dir) - cosOuter) / max(cosInner - cosOuter, 1e-3));
+        atten *= s * s;
+        uint cookie = b.Load(o + 28);
+        if (cookie != 0u && atten > 0.0)
+        {
+            float3 up = abs(dir.y) < 0.99 ? float3(0, 1, 0) : float3(1, 0, 0);
+            float3 right = normalize(cross(up, dir));
+            up = cross(dir, right);
+            float3 local = -toLight;
+            float z = max(dot(local, dir), 1e-3);
+            float tanOuter = sqrt(max(1.0 - cosOuter * cosOuter, 0.0)) / max(cosOuter, 1e-3);
+            float2 uv = float2(dot(local, right), -dot(local, up)) / (z * tanOuter) * 0.5 + 0.5;
+            radiance *= mkSampleLevel2D(cookie, g_linearClamp, uv, 0).rgb;
+        }
+    }
 #if LIGHTING_MODEL == 1
     // Toon: diffuse via the ramp (same color steps as the sun), no highlight
     float3 ramp = mkSampleLevel2D(f.style.x, g_linearClamp, float2(saturate(dot(n, l) * 0.5 + 0.5), 0.5), 0).rgb;

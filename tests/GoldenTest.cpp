@@ -167,6 +167,7 @@ struct SceneIds {
     MeshId glowPulseBox = kNoMesh; // kMaterialGlow: pulse depth 1, one pulse per second
     u32 spriteTexture = 0, smallTexture = 0;
 };
+u32 gCookieTexture = 0; // the scene's picture texture, the cookie of the spot_cookie shot
 
 // 8 x 8 sprite: a ring with a transparent middle and corners, a darker top row (shows flips and point sampling); premultiplied alpha
 std::vector<u8> spritePixels(u32 size) {
@@ -238,6 +239,7 @@ SceneIds makeScene(Renderer& r) {
         init.format = mkrhi::Format::Rgba8Srgb;
         init.data = px.data();
         (size == 8 ? ids.spriteTexture : ids.smallTexture) = r.createTexture(init);
+        if (size == 8) gCookieTexture = ids.spriteTexture;
     }
     return ids;
 }
@@ -376,6 +378,7 @@ struct Shot {
     bool ssao = false;            // 3D: Renderer::setAmbientOcclusion(true)
     bool distortion = false;      // 3D: a shockwave ring and a heat haze disc (DrawList::addDistortion)
     bool shafts = false;          // 3D: Renderer::setLightShafts(true) with the sun just above the top of the view
+    u32 spot = 0;                 // 3D: 1 = a spot light (cone) over the scene instead of the two point lights, 2 = the same with a cookie picture
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -397,6 +400,8 @@ constexpr Shot kShots[] = {
     {"glow_pulse_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, 0.75f},  // and at its bottom
     {"distortion", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, true}, // the default scene bent
     {"light_shafts", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, true},
+    {"spot_light", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 1},
+    {"spot_cookie", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 2},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
@@ -435,6 +440,20 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.lightCount = static_cast<u32>(lights.size());
     }
     if (shot.shafts) f.sunDirection = normalize(Vec3{-1.5f, 3.9f, 8.0f} - Vec3{3.8f, 3.2f, -5.2f}); // right behind the top of the pillar fill() adds
+    if (shot.spot) {
+        // one wide spot from above the left of the view onto the boxes (the cookie index is filled in by the caller: it needs the scene's texture)
+        PointLight spot;
+        spot.position = {-1.2f, 3.2f, -1.8f};
+        spot.range = 9.0f;
+        spot.color = {80.0f, 70.0f, 50.0f};
+        spot.direction = normalize(Vec3{0.6f, 0.2f, 1.0f} - spot.position);
+        spot.outerAngle = 0.42f;
+        spot.innerAngle = 0.25f;
+        if (shot.spot == 2) spot.cookie = gCookieTexture;
+        lights = {spot};
+        f.lights = lights.data();
+        f.lightCount = 1;
+    }
     f.debugView = shot.view;
     f.time = shot.glowTime >= 0.0f ? shot.glowTime : 0.0f; // wind and anything time based stay still, except the pulse shots
     return f;

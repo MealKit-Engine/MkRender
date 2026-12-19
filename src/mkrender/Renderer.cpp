@@ -70,7 +70,7 @@ struct FrameConstants {
     f32 envParams[4];    // intensity, cos(rotation), sin(rotation), 0
     f32 sh[9][4];        // ambient SH (rgb, 0)
     u32 probes[4];       // 0, reflection probe count, 0, 0 (the CPU picks a probe per instance: drawInstances)
-    u32 lights[4];       // point light table ring offset, count, 0, 0 (table: per light position xyz, range, color rgb, 0)
+    u32 lights[4];       // point light table ring offset, count, 0, 0 (table: 48 bytes per light: position xyz, range, color rgb, cookie texture, direction xyz, cone)
     f32 shadowViewProj[kMaxShadowCascades][16]; // per cascade world → shadow clip (row-major)
     f32 shadowForward[4]; // camera forward direction xyz (cascade selection: forward distance), 0
     f32 shadowSplits[4];  // cascade 0 end distance, last cascade end distance, world size of cascade 0/1 texels (normal offset)
@@ -1376,12 +1376,26 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
             f32 position[3];
             f32 range;
             f32 color[3];
-            f32 pad;
+            u32 cookie;
+            f32 direction[3];
+            u32 cone; // cos(outer), cos(inner) as two 16-bit unorm values (0 = point light)
         };
+        static_assert(sizeof(LightGpu) == 48);
         std::vector<LightGpu> table;
         table.reserve(frameLights.size());
         for (const PointLight& l : frameLights)
-            table.push_back({{l.position.x, l.position.y, l.position.z}, std::max(l.range, 1e-3f), {l.color.x, l.color.y, l.color.z}, 0.0f});
+        {
+            LightGpu g{{l.position.x, l.position.y, l.position.z}, std::max(l.range, 1e-3f), {l.color.x, l.color.y, l.color.z}, 0, {0.0f, -1.0f, 0.0f}, 0};
+            if (l.outerAngle > 0.0f) {
+                const f32 outer = std::min(l.outerAngle, 1.55f), inner = std::clamp(l.innerAngle, 0.0f, outer);
+                const auto unorm = [](f32 v) { return static_cast<u32>(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)); };
+                const Vec3 d = normalize(l.direction);
+                g.direction[0] = d.x, g.direction[1] = d.y, g.direction[2] = d.z;
+                g.cone = std::max(unorm(std::cos(outer)), 1u) | unorm(std::cos(inner)) << 16;
+                g.cookie = l.cookie;
+            }
+            table.push_back(g);
+        }
         u64 tableOffset = 0;
         const u64 bytes = table.size() * sizeof(LightGpu);
         if (u8* cpu = device.allocUpload(bytes, kRingAlignment, &tableOffset)) {

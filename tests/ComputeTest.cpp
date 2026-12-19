@@ -331,14 +331,14 @@ int main() {
         cam.position = eye;
         cam.forward = normalize(target - eye);
 
-        std::vector<f32> lights(static_cast<size_t>(kLights) * 8, 0.0f);
+        std::vector<f32> lights(static_cast<size_t>(kLights) * 12, 0.0f);
         u32 seed = 12345;
         auto rnd = [&seed]() {
             seed = seed * 1664525u + 1013904223u;
             return static_cast<f32>(seed >> 8) / 16777216.0f;
         };
         for (u32 i = 0; i < kLights; ++i) {
-            f32* e = &lights[static_cast<size_t>(i) * 8];
+            f32* e = &lights[static_cast<size_t>(i) * 12];
             e[0] = rnd() * 60.0f - 30.0f;
             e[1] = rnd() * 8.0f;
             e[2] = rnd() * 90.0f - 20.0f;
@@ -347,8 +347,8 @@ int main() {
         }
         std::vector<f32> smaller = lights, larger = lights;
         for (u32 i = 0; i < kLights; ++i) {
-            smaller[static_cast<size_t>(i) * 8 + 3] -= 0.01f;
-            larger[static_cast<size_t>(i) * 8 + 3] += 0.01f;
+            smaller[static_cast<size_t>(i) * 12 + 3] -= 0.01f;
+            larger[static_cast<size_t>(i) * 12 + 3] += 0.01f;
         }
         std::vector<u32> low, high;
         cullLightsCpu(grid, cam, smaller.data(), kLights, kMaxPer, low);

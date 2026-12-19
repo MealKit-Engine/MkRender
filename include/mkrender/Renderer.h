@@ -418,6 +418,11 @@ public:
     LightingModel lightingModel() const;
     // Toon ramp: colors from the left (dark side) → right (lit side) of a horizontal image multiplied into diffuse lighting (only the first row is used). nullptr = default 3 steps
     void setToonRamp(const Image* ramp);
+    // Hatching (Toon lighting only, no extra pass: a few instructions in the Toon pixel shader, off costs one branch): screen space diagonal lines over the dark steps of the toon ramp,
+    // so shadows look drawn. The lines follow the ramp value of the diffuse lighting (sun and ambient): below threshold one direction of lines, below half of it a cross hatch.
+    // spacingPx is the distance between lines in pixels (2..32), strength 0..1 how dark a line is (0 = off), threshold the ramp value (0..1) under which lines appear.
+    // Takes effect from the next frame
+    void setHatching(bool enabled, f32 spacingPx = 4.0f, f32 strength = 0.7f, f32 threshold = 0.6f);
     // Point lights used per object (project setting pointLightsPerObject, 1..kMaxLightsPerObject, default 4)
     void setLightsPerObject(u32 count);
     // Opt-in (off by default, no cost when off): the scene pass stores its depth and particles with a fade distance

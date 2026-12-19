@@ -391,6 +391,7 @@ struct Shot {
     bool outline = false;         // 3D: Renderer::setEdgeOutline(true)
     bool contact = false;         // 3D: Renderer::setContactShadows(true)
     u32 sss = 0;                  // 3D: a skin colored ball where the glow box goes, 1 = plain, 2 = with kMaterialSubsurface
+    bool hatch = false;           // 3D: Renderer::setHatching(true) (with Toon lighting)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -417,6 +418,7 @@ constexpr Shot kShots[] = {
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
+    {"toon_hatch", LightingModel::Toon, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, true},
     {"subsurface", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 2},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
 #if MKRENDER_DEBUG_VIEWS
@@ -738,6 +740,7 @@ int main(int argc, char** argv) {
         renderer.setLightShafts(shot.shafts);
         renderer.setEdgeOutline(shot.outline);
         renderer.setContactShadows(shot.contact, 0.8f, 1.0f);
+        renderer.setHatching(shot.hatch);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
         if (shot.coarse) {
@@ -877,6 +880,19 @@ int main(int argc, char** argv) {
             const bool changed = count >= 1000 && count < static_cast<size_t>(kWidth) * kHeight / 3;
             std::printf("%s ssao: %zu pixels differ from lit_pbr (expected 1000 up to a third of the image)\n", changed ? "OK  " : "FAIL", count);
             failures += changed ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "toon_hatch") == 0 && !litToon.rgba.empty()) {
+            // The same scene as lit_toon: lines only darken, on the shadow steps (a part of the image)
+            size_t darker = 0, brighter = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < litToon.rgba.size(); i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litToon.rgba[i] + litToon.rgba[i + 1] + litToon.rgba[i + 2];
+                darker += a < b - 10 ? 1 : 0;
+                brighter += a > b + 20 ? 1 : 0;
+            }
+            const bool ok = darker >= 300 && darker < static_cast<size_t>(kWidth) * kHeight / 3 && brighter < 80;
+            std::printf("%s toon_hatch: %zu pixels darker, %zu brighter than lit_toon (expected 300 up to a third of the image darker, almost none brighter)\n", ok ? "OK  " : "FAIL", darker, brighter);
+            failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "subsurface_off") == 0) sssOff = captured.image;
         if (std::strcmp(shot.name, "subsurface") == 0 && !sssOff.rgba.empty()) {

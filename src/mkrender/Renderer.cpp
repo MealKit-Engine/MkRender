@@ -68,7 +68,7 @@ struct FrameConstants {
     f32 screenTint[4];
     u32 materials[4]; // material table ring offset, count, 0, 0
     f32 wind[4];      // horizontal direction x, z, strength, view time
-    u32 style[4];     // toon ramp texture (bindless), 0, 0, 0
+    u32 style[4];     // toon ramp texture (bindless), hatch spacing (float bits), hatch strength, hatch threshold (0 strength = off)
     f32 invViewProj[16]; // skybox: screen → world direction
     u32 env[4];          // sky cube, reflection cube (g_cubes index), reflection mip count, present (1)
     f32 envParams[4];    // intensity, cos(rotation), sin(rotation), 0
@@ -524,6 +524,7 @@ struct Renderer::Impl {
     std::vector<MaterialGpu> materials; // 0 = default white. Written to the upload ring every frame
     std::vector<mkrhi::Texture> textures;
     mkrhi::Texture toonRamp; // kToonRampWidth × 1, contents changed by setToonRamp
+    f32 hatchSpacing = 4.0f, hatchStrength = 0.0f, hatchThreshold = 0.6f; // setHatching (strength 0 = off)
 
     // 2D UI (shaders/Ui.hlsl): glyph SDF atlas + image atlas
     mkrhi::Texture uiAtlas[2];
@@ -1394,6 +1395,9 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     const f32 windValues[4] = {wind.x, wind.z, std::max(p.windStrength, 0.0f), p.time};
     std::memcpy(fc.wind, windValues, sizeof(windValues));
     fc.style[0] = device.textureIndex(toonRamp);
+    std::memcpy(&fc.style[1], &hatchSpacing, sizeof(f32));
+    std::memcpy(&fc.style[2], &hatchStrength, sizeof(f32));
+    std::memcpy(&fc.style[3], &hatchThreshold, sizeof(f32));
     invert(&p.viewProj.m[0][0], fc.invViewProj);
     linearDepthParams(p.viewProj.m, fc.depthParams);
     const f32 heightFog[4] = {std::max(p.heightFogDensity, 0.0f), p.heightFogBase, std::max(p.heightFogFalloff, 1e-3f),
@@ -2215,6 +2219,13 @@ void Renderer::setEdgeOutline(bool enabled, f32 widthPx, f32 threshold, Vec3 col
 }
 
 bool Renderer::edgeOutlineSupported() const { return softParticlesSupported(); }
+
+void Renderer::setHatching(bool enabled, f32 spacingPx, f32 strength, f32 threshold) {
+    if (!m) return;
+    m->hatchSpacing = std::clamp(spacingPx, 2.0f, 32.0f);
+    m->hatchStrength = enabled ? std::clamp(strength, 0.0f, 1.0f) : 0.0f;
+    m->hatchThreshold = std::clamp(threshold, 0.02f, 1.0f);
+}
 
 void Renderer::setContactShadows(bool enabled, f32 length, f32 strength, u32 steps, f32 thickness) {
     if (!m) return;

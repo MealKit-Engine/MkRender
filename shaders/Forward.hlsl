@@ -50,7 +50,7 @@ struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
     float4 screenTint;  // screen flash (rgb linear color, a = strength): flash from the feedback table
     uint4 materials;    // x = material table ring offset, y = count
     float4 wind;        // xy = horizontal direction (world xz), z = strength, w = view time (seconds)
-    uint4 style;        // x = toon ramp texture (bindless)
+    uint4 style;        // x = toon ramp texture (bindless), y = hatch spacing in pixels (float bits), z = hatch strength (0 = off), w = hatch threshold
     float4x4 invViewProj; // skybox: screen → world
     uint4 env;          // x = sky cube, y = reflection cube (g_cubes), z = reflection mip count, w = present
     float4 envParams;   // x = intensity, y = cos(rotation), z = sin(rotation)
@@ -678,6 +678,19 @@ float glowScale(float3 g, float t)
     return lerp(1.0, lerp(wave, noise, saturate(g.z)), saturate(g.x));
 }
 
+// Hatching (Toon, Renderer::setHatching): the diffuse lighting is multiplied by 1 - strength where a diagonal line falls on a dark step of the toon ramp. r is the ramp
+// value (luma of the linear ramp color): below the threshold lines run one way, below half of it a second layer crosses them. Screen space, so the lines stay a fixed size
+float hatchFactor(float2 pixel, float r, float3 hatch) // hatch: spacing, strength, threshold
+{
+    float spacing = max(hatch.x, 1.0);
+    float a1 = 1.0 - smoothstep(hatch.z * 0.9, hatch.z, r);
+    float a2 = 1.0 - smoothstep(hatch.z * 0.45, hatch.z * 0.5, r);
+    float aa = 0.8 / spacing;
+    float l1 = 1.0 - smoothstep(0.18 - aa, 0.18 + aa, abs(frac((pixel.x + pixel.y) / spacing) - 0.5));
+    float l2 = 1.0 - smoothstep(0.18 - aa, 0.18 + aa, abs(frac((pixel.x - pixel.y) / spacing) - 0.5));
+    return 1.0 - hatch.y * max(a1 * l1, a2 * l2);
+}
+
 // Subsurface wrap (kMaterialSubsurface): the extra light a soft, scattering material shows past the terminator. The plain Lambert term is subtracted from the wrapped one,
 // so what is left is the band around ndl = 0 (zero facing the sun, and again beyond the wrap), colored by the tint (skin turns red there, wax orange)
 float3 subsurfaceLight(Material mat, float3 diffuse, float3 sun, float3 n, float3 l, float shadow)
@@ -860,6 +873,9 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     // Shade goes to the dark side of the ramp (half of half Lambert)
     float3 ramp = mkSampleLevel2D(frame.style.x, g_linearClamp, float2(saturate(halfLambert * lerp(0.5, 1.0, shadow)), 0.5), 0).rgb;
     ramp *= ramp; // sRGB image → linear approximation
+    float hatch = 1.0;
+    if (asfloat(frame.style.z) > 0.0)
+        hatch = hatchFactor(input.position.xy, dot(ramp, float3(0.3333, 0.3333, 0.3333)), float3(asfloat(frame.style.y), asfloat(frame.style.z), asfloat(frame.style.w)));
     float3 h = normalize(l + v);
     float shininess = 2.0 / max(roughness * roughness * roughness * roughness, 1e-3) - 2.0;
     float highlight = smoothstep(0.45, 0.55, pow(saturate(dot(n, h)), shininess)) * step(0.0, dot(n, l)) * (1.0 - roughness * 0.8) * step(0.5, shadow);
@@ -867,7 +883,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float3 diffuse = albedo * (1.0 - metallic);
     float3 envSpecular = hasReflection(frame, input.probe) ? reflection(frame, reflect(-v, n), roughness, input.probe) * envBrdf(f0, roughness, ndv)
                                           : f0 * ambient * (1.0 - roughness * 0.7);
-    float3 color = diffuse * (frame.sunColor.rgb * ramp + ambient) + highlight * f0 * frame.sunColor.rgb * 4.0 + envSpecular + emissive +
+    float3 color = diffuse * (frame.sunColor.rgb * ramp + ambient) * hatch + highlight * f0 * frame.sunColor.rgb * 4.0 + envSpecular + emissive +
                    pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, diffuse, f0, roughness);
 #else
     // Unlit: color as is (still gets rim/fog/flash)

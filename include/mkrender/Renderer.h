@@ -449,6 +449,17 @@ public:
     // local light shadows, half size shadow maps. Cheap features of the art style (decals, outline, hatching, bloom, soft particles) stay at every level
     void setQualityLevel(u32 level);
     u32 qualityLevel() const;
+    // Opt-in (off by default, no cost when off): probe volume global illumination (prototype, shaders/ProbeGi.hlsl). A fixed 8 x 4 x 8 grid of ambient cubes fills the box around
+    // center (half sizes halfExtent). Every frame probesPerFrame probes are refreshed: the scene is drawn from the probe into six 32 x 32 faces (like a reflection probe, after the
+    // main view, through drawToTarget and the main view's DrawList), and a compute pass projects them onto the six axes (cosine weighted). Surfaces inside the box take their
+    // ambient light from the eight probes around them instead of the sky ambient (fading out one probe spacing outside the box and where probes are still empty), so colored
+    // walls tint their surroundings and a covered corner is darker; the faces see the volume's earlier values, so light bounces over the frames. Moving objects change it
+    // slowly (blend per update, 0.02..1). Limits: no shadows in the faces (sun light leaks through walls), static box, no occlusion between a probe and a surface. Cost
+    // scales with probesPerFrame (about 6 small scene draws each). Needs compute and the scene depth. Off at the Medium and Low quality levels. Call outside a frame
+    void setProbeGi(bool enabled, Vec3 center = {}, Vec3 halfExtent = {4.0f, 2.0f, 4.0f}, u32 probesPerFrame = 2, f32 intensity = 1.0f, f32 blend = 0.2f);
+    bool probeGiSupported() const;
+    void noteMainList(const DrawList& list); // DrawList::submit: remembers the main view's list for the probe renders
+    void updateProbeGi();                    // beginOverlay: the probe renders (internal)
     // Opt-in (off by default, no cost when off): volumetric fog (shaders/Fog.hlsl), a froxel volume of 160 x 90 columns and 32 exponential depth slices across the main
     // view (a fixed size, packed into one 2D atlas: the RHI has no 3D textures). A compute pass before the scene pass marches every column (density, the sun through its
     // shadow cascades with a Henyey-Greenstein phase, a sky ambient term, point and spot lights without their shadows); a fullscreen draw after the opaque 3D blends it over

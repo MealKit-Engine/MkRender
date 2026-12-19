@@ -106,6 +106,7 @@ public:
     }
 
     void submit(Renderer& renderer) const {
+        renderer.noteMainList(*this); // probe volume GI draws this list again from the probes
         renderer.drawShadows(*this); // shadow maps first (before binding the main view)
         const Frustum& frustum = renderer.frustum();
         cullInstances(renderer, m_buckets, m_buckets.size(), frustum, [&](size_t mesh) { return renderer.meshBounds(static_cast<MeshId>(mesh)); }, m_cull);

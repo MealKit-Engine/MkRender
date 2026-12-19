@@ -47,6 +47,7 @@
 #include "g_SsaoBlurPS.h"
 #include "g_DofCocPS.h"
 #include "g_FogApplyPS.h"
+#include "g_ProbeGiCS.h"
 #include "g_FogCS.h"
 #include "g_FogVS.h"
 #include "g_MotionBlurPS.h"
@@ -97,8 +98,11 @@ struct FrameConstants {
     u32 cluster[4];       // Forward+: cluster list buffer (g_buffers index + 1, 0 = off), tiles x, tiles y, slices
     f32 clusterView[4];   // Forward+: scene viewport origin x, y (target pixels), near depth, far depth
     u32 cluster2[4];      // Forward+: tile size in pixels, lights kept per cluster, 0, 0
+    f32 giOrigin[4];      // probe volume GI: min corner xyz, intensity
+    f32 giSpacing[4];     // distance between probes xyz, 0
+    u32 giGrid[4];        // probe buffer (g_buffers index + 1, 0 = off), probes along x, y, z
 };
-static_assert(sizeof(FrameConstants) == 752);
+static_assert(sizeof(FrameConstants) == 800);
 
 // Push constants of shaders/LightCull.hlsl (CullPush)
 struct CullPush {
@@ -339,6 +343,21 @@ struct FogPush {
 static_assert(sizeof(FogPush) == 64);
 constexpr u32 kFogAtlasWidth = 160 * 8, kFogAtlasHeight = 90 * 4;
 
+// shaders/ProbeGi.hlsl GiPush (push constants, 40 bytes). The probe volume is a fixed 8 x 4 x 8 grid of ambient cubes (6 float4 each), refreshed from 32 x 32 face renders
+constexpr u32 kGiDimX = 8, kGiDimY = 4, kGiDimZ = 8, kGiFaceSize = 32;
+struct GiPush {
+    u32 facesA[4] = {};
+    u32 facesB[2] = {};
+    u32 outBuffer = 0;
+    u32 probe = 0;
+    f32 blend = 1.0f;
+    u32 size = kGiFaceSize;
+};
+static_assert(sizeof(GiPush) == 40);
+// The six face cameras (+X -X +Y -Y +Z -Z): forward and up, the same basis as ProbeGi.hlsl kForward / kUp
+static const Vec3 kGiForward[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+static const Vec3 kGiUp[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
+
 // shaders/MotionBlur.hlsl MbPush (push constants, 64 bytes)
 struct MbPush {
     u32 ring = 0;
@@ -455,13 +474,25 @@ struct Renderer::Impl {
     // stored and switches off what the level excludes, endFrame puts it back), so the setters keep their values and nothing else reads the level
     u32 quality = 2;
     struct QualitySaved {
-        bool taa, dof, motionBlur, volFog, ssao, gtao, contact, shafts;
+        bool taa, dof, motionBlur, volFog, ssao, gtao, contact, shafts, gi;
         ShadowSettings shadows;
     } qualitySaved{};
     bool qualityApplied = false;
     void applyQuality();
     void restoreQuality();
     // Volumetric fog (setVolumetricFog): the compute march (before the scene pass) writes the atlas, the apply draw blends it over the scene
+    // Probe volume GI (setProbeGi): a fixed grid of ambient cubes refreshed a few per frame from six small renders of the scene (after the main view, in beginOverlay)
+    bool giOn = false;
+    Vec3 giCenter{}, giExtent{4.0f, 2.0f, 4.0f};
+    u32 giPerFrame = 2, giNext = 0;
+    f32 giStrength = 1.0f, giBlend = 0.2f;
+    mkrhi::Buffer giBuffer;
+    mkrhi::RenderTarget giFaces[6];
+    mkrhi::Pipeline giCs;
+    const DrawList* giList = nullptr; // the main view's list of this frame (DrawList::submit)
+    bool inOffscreen = false, skipPost = false, overlayBegun = false; // skipPost: drawToTarget leaves the post pass out (the probe faces are read as HDR)
+    // overlayBegun: the probe renders ran in beginOverlay (else endFrame runs them)
+    void ensureGi();
     bool volFog = false, volFogDispatched = false;
     f32 volFogParams[8] = {0.02f, 0.5f, 60.0f, 0.0f, 0.15f, 0.0f, 1.0f, 0.0f};
     mkrhi::Texture volFogAtlas; // created on first use (the RHI frees no storage textures: one fixed size)
@@ -999,6 +1030,7 @@ bool Renderer::init(const RendererDesc& desc) {
     m->fogApplyDesc = ao;
     m->fogApply = m->device.createPipeline(m->fogApplyDesc);
     m->fogCs = m->device.createComputePipeline({{g_FogCS, sizeof(g_FogCS)}});
+    m->giCs = m->device.createComputePipeline({{g_ProbeGiCS, sizeof(g_ProbeGiCS)}});
     // Edge outline: one draw into the scene (premultiplied ink)
     ao.vs = {g_EdgeOutlineVS, sizeof(g_EdgeOutlineVS)};
     ao.ps = {g_EdgeOutlinePS, sizeof(g_EdgeOutlinePS)};
@@ -1289,7 +1321,10 @@ bool Renderer::beginFrame(const FrameParams& p) {
         for (const mkrhi::Buffer b : m->retiredClusterBuffers) m->device.destroyBuffer(b);
         m->retiredClusterBuffers.clear();
     }
+    if (m && m->giOn) m->ensureGi(); // outside a frame: the buffer and the face targets wait for the GPU
     if (!m || !m->mainChain.scene || !m->device.beginFrame()) return false;
+    m->giList = nullptr;
+    m->overlayBegun = false;
     m->applyQuality(); // restored by endFrame
     mkrhi::CommandList& cmd = m->device.cmd();
 
@@ -1394,9 +1429,9 @@ void Renderer::Impl::dispatchLightCull() {
 // occlusion, contact shadows and light shafts off, no local light shadows, half size shadow maps
 void Renderer::Impl::applyQuality() {
     if (quality >= 2 || qualityApplied) return;
-    qualitySaved = {taa, dof, motionBlur, volFog, ssao, ssaoGtaoOn, contact, shafts, shadowSettings};
+    qualitySaved = {taa, dof, motionBlur, volFog, ssao, ssaoGtaoOn, contact, shafts, giOn, shadowSettings};
     qualityApplied = true;
-    dof = motionBlur = volFog = false;
+    dof = motionBlur = volFog = giOn = false;
     ssaoGtaoOn = false;
     shadowSettings.sunSoftness = 0.0f;
     if (quality == 0) {
@@ -1410,8 +1445,82 @@ void Renderer::Impl::restoreQuality() {
     if (!qualityApplied) return;
     qualityApplied = false;
     taa = qualitySaved.taa, dof = qualitySaved.dof, motionBlur = qualitySaved.motionBlur, volFog = qualitySaved.volFog;
-    ssao = qualitySaved.ssao, ssaoGtaoOn = qualitySaved.gtao, contact = qualitySaved.contact, shafts = qualitySaved.shafts;
+    ssao = qualitySaved.ssao, ssaoGtaoOn = qualitySaved.gtao, contact = qualitySaved.contact, shafts = qualitySaved.shafts, giOn = qualitySaved.gi;
     shadowSettings = qualitySaved.shadows;
+}
+
+void Renderer::Impl::ensureGi() {
+    if (!giCs) return;
+    if (!giBuffer) giBuffer = device.createStorageBuffer(static_cast<u64>(kGiDimX) * kGiDimY * kGiDimZ * 96);
+}
+
+void Renderer::setProbeGi(bool enabled, Vec3 center, Vec3 halfExtent, u32 probesPerFrame, f32 intensity, f32 blend) {
+    if (!m) return;
+    m->giOn = enabled && m->giCs;
+    m->giCenter = center;
+    m->giExtent = {std::max(halfExtent.x, 0.5f), std::max(halfExtent.y, 0.5f), std::max(halfExtent.z, 0.5f)};
+    m->giPerFrame = std::clamp<u32>(probesPerFrame, 1, kGiDimX * kGiDimY * kGiDimZ);
+    m->giStrength = std::clamp(intensity, 0.0f, 4.0f);
+    m->giBlend = std::clamp(blend, 0.02f, 1.0f);
+    if (m->giOn && !m->inFrame) m->ensureGi();
+}
+
+bool Renderer::probeGiSupported() const { return softParticlesSupported() && m && m->giCs; }
+
+void Renderer::noteMainList(const DrawList& list) {
+    if (m && m->giOn && !m->inOffscreen && !m->giList) m->giList = &list;
+}
+
+// Probe volume GI: after the main view, renders the scene into six 32 x 32 faces from each probe due this frame (the probes' turn comes round over the frames) and
+// turns the faces into an ambient cube on the GPU. The faces are lit like the main view without shadows, and see the volume's earlier values, so light bounces over the frames
+void Renderer::updateProbeGi() {
+    if (!m || !m->inFrame || !m->giOn || !m->giBuffer || !m->giList || !m->giCs || m->inOffscreen) return;
+    const bool wasOn = m->giOn;
+    for (mkrhi::RenderTarget& t : m->giFaces)
+        if (!t) t = createRenderTarget(kGiFaceSize, kGiFaceSize); // the first frame (waits for the GPU once)
+    mkrhi::CommandList& cmd = m->device.cmd();
+    const u32 count = kGiDimX * kGiDimY * kGiDimZ;
+    for (u32 n = 0; n < m->giPerFrame; ++n) {
+        const u32 probe = m->giNext;
+        m->giNext = (m->giNext + 1) % count;
+        const u32 ix = probe % kGiDimX, iy = (probe / kGiDimX) % kGiDimY, iz = probe / (kGiDimX * kGiDimY);
+        const Vec3 spacing{m->giExtent.x * 2.0f / kGiDimX, m->giExtent.y * 2.0f / kGiDimY, m->giExtent.z * 2.0f / kGiDimZ};
+        const Vec3 position{m->giCenter.x - m->giExtent.x + (static_cast<f32>(ix) + 0.5f) * spacing.x,
+                            m->giCenter.y - m->giExtent.y + (static_cast<f32>(iy) + 0.5f) * spacing.y,
+                            m->giCenter.z - m->giExtent.z + (static_cast<f32>(iz) + 0.5f) * spacing.z};
+        GiPush push;
+        for (u32 f = 0; f < 6; ++f) {
+            FrameParams p = m->sceneParams;
+            p.viewProj = lookAtLH(position, position + kGiForward[f], kGiUp[f]) * perspectiveReversedZ(1.57079633f, 1.0f, 0.05f, 200.0f);
+            p.cameraPos = position;
+            p.cameraForward = kGiForward[f];
+            p.lights = m->frameLights.data();
+            p.lightCount = static_cast<u32>(m->frameLights.size());
+            p.probes = nullptr;
+            p.probeCount = 0;
+            p.tintAmount = 0.0f;
+            p.debugView = DebugView::None;
+            p.highlightMaterial = kNoHighlight;
+            p.post = PostParams{};
+            p.post.toneMapping = false;
+            p.post.bloomIntensity = 0.0f;
+            m->skipPost = true; // the compute pass reads the HDR scene of the face, the tone mapped copy would be wasted work
+            drawToTarget(m->giFaces[f], p, *m->giList, m->lighting);
+            m->skipPost = false;
+            const u32 index = m->device.textureIndex(m->device.renderTargetTexture(m->offscreen[m->giFaces[f].id].chain.scene));
+            if (f < 4) push.facesA[f] = index;
+            else push.facesB[f - 4] = index;
+        }
+        push.outBuffer = m->device.storageBufferIndex(m->giBuffer);
+        push.probe = probe;
+        push.blend = m->giBlend;
+        cmd.bufferBarrier(m->giBuffer, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+        cmd.setPipeline(m->giCs);
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.dispatch(1, 1, 1);
+        cmd.bufferBarrier(m->giBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+    }
+    m->giOn = wasOn;
 }
 
 void Renderer::setQualityLevel(u32 level) {
@@ -1858,6 +1967,11 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
             fpLightCount = static_cast<u32>(frameLights.size());
             fpLightOffset = fc.lights[0];
         }
+    }
+    if (giOn && giBuffer) { // probe volume GI: every view reads it (the probe faces too, so the light bounces more than once over the frames)
+        fc.giOrigin[0] = giCenter.x - giExtent.x, fc.giOrigin[1] = giCenter.y - giExtent.y, fc.giOrigin[2] = giCenter.z - giExtent.z, fc.giOrigin[3] = giStrength;
+        fc.giSpacing[0] = giExtent.x * 2.0f / kGiDimX, fc.giSpacing[1] = giExtent.y * 2.0f / kGiDimY, fc.giSpacing[2] = giExtent.z * 2.0f / kGiDimZ;
+        fc.giGrid[0] = device.bufferIndex(giBuffer) + 1, fc.giGrid[1] = kGiDimX, fc.giGrid[2] = kGiDimY, fc.giGrid[3] = kGiDimZ;
     }
     if (mainView && !fpActive && frameLights.size() > kMaxPointLights) frameLights.resize(kMaxPointLights); // 8-bit picks
     if (mainView) {
@@ -2378,10 +2492,12 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     cmd.setViewport(rect[0], rect[1], rect[2], rect[3]);
     m->drawSky(p);
     cmd.setPipeline(m->scenePipeline());
+    m->inOffscreen = true;
     list.submit(*this);
+    m->inOffscreen = false;
     m->depthTarget = {};
     cmd.endTarget(chain.scene);
-    m->runPost(chain, p.post, rect, target, false, p.time);
+    if (!m->skipPost) m->runPost(chain, p.post, rect, target, false, p.time);
 
     m->frameOffset = frameOffset;
     m->frustum = frustum;
@@ -2961,6 +3077,8 @@ void Renderer::beginOverlay() {
     if (!m || !m->inFrame) return;
     m->ensureScene();
     m->resolveScene();
+    updateProbeGi(); // after the main view is resolved: small offscreen renders and a compute pass
+    m->overlayBegun = true;
     m->device.cmd().beginOverlay();
     m->beginPass(GpuPass::Ui); // UI + debug UI
 }
@@ -3027,6 +3145,7 @@ void Renderer::endFrame() {
     if (!m || !m->inFrame) return;
     m->ensureScene(); // clears even frames where nothing was drawn
     m->resolveScene();
+    if (!m->overlayBegun) updateProbeGi(); // a frame without an overlay (no UI drawn)
     m->endPass();
     if (m->captureOut) {
         mkrhi::Capture capture;

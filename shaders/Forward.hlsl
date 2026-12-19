@@ -66,6 +66,9 @@ struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
     uint4 cluster;        // Forward+: x = cluster list buffer (g_buffers index + 1, 0 = off: the per-object picks are used), y = tiles x, z = tiles y, w = slices
     float4 clusterView;   // Forward+: x, y = scene viewport origin in target pixels, z = near depth, w = far depth of the slices
     uint4 cluster2;       // Forward+: x = tile size in pixels, y = lights kept per cluster
+    float4 giOrigin;      // probe volume GI: xyz = min corner of the volume, w = intensity
+    float4 giSpacing;     // xyz = distance between probes
+    uint4 giGrid;         // x = probe buffer (g_buffers index + 1, 0 = off), yzw = probes along x, y, z
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
@@ -141,6 +144,9 @@ FrameConstants loadFrame()
     f.cluster = b.Load4(o + 704);
     f.clusterView = loadFloat4(b, o + 720);
     f.cluster2 = b.Load4(o + 736);
+    f.giOrigin = loadFloat4(b, o + 752);
+    f.giSpacing = loadFloat4(b, o + 768);
+    f.giGrid = b.Load4(o + 784);
     return f;
 }
 
@@ -340,6 +346,54 @@ float3 ambientLight(FrameConstants f, float3 n)
     if (f.env.w != 0)
         return evalSh(f, envDirection(f, n)) * f.envParams.x;
     return lerp(f.groundColor.rgb, f.skyColor.rgb, n.y * 0.5 + 0.5);
+}
+
+// Probe volume GI (Renderer::setProbeGi): the ambient cube of the 8 probes around worldPos, blended trilinearly (probes not written yet count for nothing), weighted by the
+// normal squared per axis. weight = how much of the result to trust: 1 inside the volume, fading to 0 one probe spacing outside it and where probes are still empty
+float3 giAmbient(FrameConstants f, float3 worldPos, float3 n, out float weight)
+{
+    weight = 0.0;
+    if (f.giGrid.x == 0u)
+        return 0.0;
+    float3 dims = float3(f.giGrid.yzw);
+    float3 g = (worldPos - f.giOrigin.xyz) / f.giSpacing.xyz - 0.5; // probe centers sit at integer coordinates
+    float3 outside = max(max(-g, g - (dims - 1.0)), 0.0);
+    float fade = saturate(1.0 - max(outside.x, max(outside.y, outside.z)));
+    if (fade <= 0.0)
+        return 0.0;
+    g = clamp(g, 0.0, dims - 1.0);
+    float3 base = min(floor(g), dims - 2.0);
+    float3 t = g - base;
+    uint buffer = f.giGrid.x - 1u; // a storage buffer: read with mkBufferLoad4 (mkBuffer is the upload ring)
+    float3 nn = n * n;
+    uint sx = n.x >= 0.0 ? 0u : 1u, sy = n.y >= 0.0 ? 2u : 3u, sz = n.z >= 0.0 ? 4u : 5u;
+    float3 sum = 0.0;
+    float valid = 0.0, total = 0.0;
+    [unroll]
+    for (uint i = 0; i < 8; ++i)
+    {
+        float3 corner = float3(i & 1u, (i >> 1) & 1u, (i >> 2) & 1u);
+        float3 wv = lerp(1.0 - t, t, corner);
+        float w = wv.x * wv.y * wv.z;
+        uint3 c = uint3(base + corner);
+        uint offset = ((c.z * f.giGrid.z + c.y) * f.giGrid.y + c.x) * 96u;
+        float4 ax = asfloat(mkBufferLoad4(buffer, offset + sx * 16u)), ay = asfloat(mkBufferLoad4(buffer, offset + sy * 16u)), az = asfloat(mkBufferLoad4(buffer, offset + sz * 16u));
+        float written = ax.w;
+        sum += (ax.rgb * nn.x + ay.rgb * nn.y + az.rgb * nn.z) * (w * written);
+        valid += w * written;
+        total += w;
+    }
+    weight = fade * saturate(valid / max(total, 1e-4));
+    return sum / max(valid, 1e-4) * f.giOrigin.w;
+}
+
+// Ambient at a surface point: the sky ambient, replaced by the probe volume's where it has data
+float3 ambientAt(FrameConstants f, float3 worldPos, float3 n)
+{
+    float3 sky = ambientLight(f, n);
+    float w;
+    float3 gi = giAmbient(f, worldPos, n, w);
+    return lerp(sky, gi, w);
 }
 
 // Reflection cube (mip = roughness): the reflection probe's cube if any (world direction, scene baked brightness as is), otherwise the sky HDRI
@@ -968,7 +1022,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     }
 #endif
 
-    float3 ambient = ambientLight(frame, n);
+    float3 ambient = ambientAt(frame, input.worldPos, n);
     float3 v = normalize(frame.cameraPos.xyz - input.worldPos);
     float ndv = max(dot(n, v), 1e-4);
 #if LIGHTING_MODEL != 2

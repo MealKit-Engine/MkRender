@@ -397,6 +397,7 @@ struct Shot {
     bool dof = false;             // 3D: Renderer::setDepthOfField(true, 7 m focus, 8 px)
     bool mblur = false;           // 3D: Renderer::setMotionBlur(true) with a camera that steps sideways every other frame
     bool volfog = false;          // 3D: Renderer::setVolumetricFog(true, 0.06 density)
+    bool gi = false;              // 3D: Renderer::setProbeGi(true) over the scene, every probe refreshed each frame
     u32 quality = 2;              // 3D: Renderer::setQualityLevel (the quality shots switch most opt-in features on and cut them down with this)
 };
 constexpr Shot kShots[] = {
@@ -430,8 +431,9 @@ constexpr Shot kShots[] = {
     {"dof", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, true},
     {"motion_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true},
     {"volumetric_fog", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, true},
-    {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, 0},
-    {"quality_medium", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, 1},
+    {"probe_gi", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, true},
+    {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 0},
+    {"quality_medium", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 1},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
@@ -757,6 +759,10 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.gi && !renderer.probeGiSupported()) {
+            std::printf("SKIP %s: this backend has no compute or can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.volfog && !renderer.volumetricFogSupported()) {
             std::printf("SKIP %s: this backend has no compute or can't read the scene depth\n", shot.name);
             continue;
@@ -796,6 +802,7 @@ int main(int argc, char** argv) {
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
         renderer.setQualityLevel(shot.quality);
+        renderer.setProbeGi(shot.gi, {0.0f, 1.5f, 0.0f}, {3.0f, 1.5f, 3.0f}, 256, 1.0f, 1.0f);
         renderer.setVolumetricFog(shot.volfog, 0.06f, 0.6f, 40.0f, 0.0f, 0.3f, 1.0f);
         renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
@@ -885,6 +892,23 @@ int main(int argc, char** argv) {
             const bool ok = low ? close : (differ >= 200 && std::abs(sumA - sumB) < 0.2 * sumB);
             std::printf("%s %s: %zu pixels differ from lit_pbr, mean %+.2f%% (expected %s)\n", ok ? "OK  " : "FAIL", shot.name, differ, 100.0 * (sumA - sumB) / std::max(sumB, 1.0),
                         low ? "under 1/64 of the pixels and the mean within 1%" : "200 or more and the mean within 20%");
+            failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "probe_gi") == 0 && !litPbr.rgba.empty()) {
+            // The lit_pbr scene with the probe volume over it: the ambient light comes from the probes (the sky seen from each point, the colored boxes and the floor as
+            // they are lit), so shaded surfaces shift in color and brightness (many pixels change a little) while nothing breaks (the mean stays within 25%, no black or NaN areas)
+            const size_t n = std::min(captured.image.rgba.size(), litPbr.rgba.size());
+            size_t differ = 0, dark = 0;
+            double sumA = 0.0, sumB = 0.0;
+            for (size_t i = 0; i + 3 < n; i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                differ += std::abs(a - b) > 9 ? 1 : 0;
+                dark += a < 12 && b >= 12 ? 1 : 0;
+                sumA += a, sumB += b;
+            }
+            const bool ok = differ >= 3000 && dark < n / 4 / 200 && std::abs(sumA - sumB) < 0.25 * sumB;
+            std::printf("%s probe_gi: %zu pixels differ from lit_pbr, %zu went dark, mean %+.2f%% (expected 3000 or more, few dark, mean within 25%%)\n", ok ? "OK  " : "FAIL", differ, dark, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
             failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "volumetric_fog") == 0 && !litPbr.rgba.empty()) {

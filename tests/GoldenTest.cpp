@@ -374,6 +374,7 @@ struct Shot {
     bool decals = false;          // 3D: Renderer::setDecals(true) and decals on the floor and on the red box
     f32 glowTime = -1.0f;         // 3D: a box with an animated emissive (kMaterialGlow) at this view time (seconds); negative = none
     bool ssao = false;            // 3D: Renderer::setAmbientOcclusion(true)
+    bool distortion = false;      // 3D: a shockwave ring and a heat haze disc (DrawList::addDistortion)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -393,6 +394,7 @@ constexpr Shot kShots[] = {
     {"decals", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, true},
     {"glow_pulse_high", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, 0.25f}, // sine at its top
     {"glow_pulse_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, 0.75f},  // and at its bottom
+    {"distortion", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, true}, // the default scene bent
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
@@ -441,6 +443,20 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);
     if (shot.glowTime >= 0.0f) list.add(ids.glowPulseBox, {{1.9f, 0.4f, -0.2f}, rgba(255, 255, 255), {}, {0.6f, 0.6f, 0.6f}});
+    if (shot.distortion) {
+        Distortion ring;
+        ring.position = {0.4f, 0.5f, 0.2f};
+        ring.radius = 1.6f;
+        ring.strength = 0.05f;
+        ring.thickness = 0.4f;
+        list.addDistortion(ring);
+        Distortion haze;
+        haze.position = {-1.6f, 0.5f, 0.4f};
+        haze.radius = 1.0f;
+        haze.strength = 0.03f;
+        haze.wobble = 0.8f;
+        list.addDistortion(haze);
+    }
     if (shot.decals) {
         // a floor decal (its box reaches 0.5 m up and down through the floor top at y = 0), a tinted one turned on the red box's top and its side wall
         // (the wall must stay clean: the surface faces away from the decal's y axis), and one over the ball's edge and the floor
@@ -757,6 +773,12 @@ int main(int argc, char** argv) {
             const bool visible = off > static_cast<size_t>(kWidth) * kHeight / 20;
             std::printf("%s lit_clusters_many: %zu pixels differ from lit_clusters (expected more than 5%%)\n", visible ? "OK  " : "FAIL", off);
             failures += visible ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "distortion") == 0 && !litPbr.rgba.empty()) {
+            const size_t count = differing(litPbr, captured.image);
+            const bool changed = count >= 1000 && count < static_cast<size_t>(kWidth) * kHeight / 2;
+            std::printf("%s distortion: %zu pixels differ from lit_pbr (expected 1000 up to half of the image)\n", changed ? "OK  " : "FAIL", count);
+            failures += changed ? 0 : 1;
         }
         if (std::strcmp(shot.name, "ssao") == 0 && !litPbr.rgba.empty()) {
             // The same scene as lit_pbr: the occlusion changes some pixels (contact shadows), not most of the image

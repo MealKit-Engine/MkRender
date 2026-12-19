@@ -25,7 +25,7 @@ struct PostConstants
 {
     float4 exposure;  // exposure scale (2^EV × brightness setting), bloom strength, vignette strength, vignette softness
     float4 effects;   // grain strength, chromatic aberration strength (fraction of screen width), grain time, sharpening (dynamic resolution)
-    uint4 textures;   // top of the bloom chain (0xFFFFFFFF = no bloom), LUT (32³ strip, 0xFFFFFFFF = none), flags, 0
+    uint4 textures;   // top of the bloom chain (0xFFFFFFFF = no bloom), LUT (32³ strip, 0xFFFFFFFF = none), flags, ring offset of the distortion block (0xFFFFFFFF = none)
     float4 bloom;     // bloom color (rgb, linear multiply), threshold
     float4 region;    // scene region uv (min xy, max xy): vignette/chromatic aberration center
     float4 sceneSize; // scene target size (pixels), scale / size (output pixels → scene uv, scale < 1 with dynamic resolution)
@@ -223,6 +223,48 @@ float3 sharpen(float2 uv, float3 c, float amount)
     return uncompress(saturate(r));
 }
 
+// Screen distortions (render::Distortion). Block in the ring: uint count, float time, float aspect, pad; then per distortion 32 bytes:
+// center xy (region centered coordinates, ±0.5 at the edges), radius (fractions of the region height), strength, thickness, wobble.
+// Returns the uv to sample (the picture is pushed outward for a positive strength, so the sample comes from nearer the center)
+float2 distortUv(PostConstants post, float2 uv, float2 centered, float2 regionSize)
+{
+    ByteAddressBuffer b = mkBuffer(g_push.ring);
+    uint o = post.textures.w;
+    uint4 h = b.Load4(o);
+    float t = asfloat(h.y), aspect = asfloat(h.z);
+    float2 p = centered * float2(aspect, 1.0);
+    float2 total = float2(0.0, 0.0);
+    for (uint i = 0; i < min(h.x, 16u); ++i)
+    {
+        float4 a = loadFloat4(b, o + 16 + i * 32);
+        float4 c = loadFloat4(b, o + 32 + i * 32);
+        float2 d = p - a.xy * float2(aspect, 1.0);
+        float len = length(d);
+        float r = len / a.z;
+        if (r >= 1.0) continue;
+        float2 dir = d / max(len, 1e-5);
+        float w;
+        if (c.x > 0.0)
+        {
+            float half = c.x * 0.5;
+            w = saturate(1.0 - abs(r - (1.0 - half)) / half);
+            w = w * w * (3.0 - 2.0 * w);
+        }
+        else
+        {
+            w = 1.0 - r;
+            w *= w;
+        }
+        if (c.y > 0.0)
+        {
+            float2 wave = float2(sin(t * 7.0 + d.y / a.z * 25.0), cos(t * 6.0 + d.x / a.z * 21.0));
+            dir = lerp(dir, wave, saturate(c.y));
+        }
+        total += dir * (w * a.w);
+    }
+    return uv - total * float2(regionSize.x / aspect, regionSize.y);
+}
+
 float4 PSUber(PostVSOut input) : SV_Target
 {
     PostConstants post = loadPost();
@@ -230,6 +272,7 @@ float4 PSUber(PostVSOut input) : SV_Target
     float2 uv = input.position.xy * post.sceneSize.zw;
     float2 regionSize = post.region.zw - post.region.xy;
     float2 centered = (uv - post.region.xy) / max(regionSize, 1e-6) - 0.5; // region center 0, edges ±0.5
+    if (post.textures.w != kNoTex) uv = distortUv(post, uv, centered, regionSize);
 
     float3 color = (flags & kPostFxaa) ? fxaa(uv) : sampleSource(uv);
     if (flags & kPostSharpen) color = sharpen(uv, color, post.effects.w);

@@ -426,6 +426,7 @@ struct Renderer::Impl {
     // Soft particles (opt-in, Renderer::setSoftParticles): the scene pass keeps its depth so the particle pass can read it
     bool softParticles = false;
     bool decals = false; // setDecals: the scene pass keeps its depth for the decal pass (like softParticles)
+    std::vector<Distortion> distortions; // this frame's main view (drawDistortions), read by runPost
     bool ssao = false; // setAmbientOcclusion: the scene pass keeps its depth for the occlusion passes
     f32 ssaoRadius = 0.6f, ssaoStrength = 1.0f;
     u32 ssaoSamples = 8;
@@ -1071,6 +1072,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     m->shadowPending = m->shadowCascades != 0;
     m->sceneBound = false;
     m->sceneResolved = false;
+    m->distortions.clear();
     m->sceneSky = !overdraw;
     m->sceneParams = p;
     m->sceneParams.probes = nullptr;
@@ -1574,6 +1576,42 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     if (bloom) ensureBloom(chain); // on first use (creation is fine inside a frame too: same as shadow maps)
     const bool bloomReady = bloom && chain.bloom[0];
 
+    // Distortions (main view only): converted to the region's centered, height-unit space here (center, radius), looped over by the uber pass
+    u32 distortionOffset = kNoTexture;
+    if (&chain == &mainChain && !distortions.empty()) {
+        const f32 (*m)[4] = sceneParams.viewProj.m;
+        const f32 p11 = std::sqrt(m[0][1] * m[0][1] + m[1][1] * m[1][1] + m[2][1] * m[2][1]);
+        const f32 aspect = ((region[2] - region[0]) * w) / std::max(1.0f, (region[3] - region[1]) * h);
+        struct Entry { f32 center[2], radius, strength, thickness, wobble, pad[2]; };
+        Entry entries[kMaxDistortionsPerFrame];
+        u32 count = 0;
+        for (const Distortion& d : distortions) {
+            const f32 cw = d.position.x * m[0][3] + d.position.y * m[1][3] + d.position.z * m[2][3] + m[3][3];
+            if (cw <= 0.01f) continue; // behind the camera
+            const f32 cx = d.position.x * m[0][0] + d.position.y * m[1][0] + d.position.z * m[2][0] + m[3][0];
+            const f32 cy = d.position.x * m[0][1] + d.position.y * m[1][1] + d.position.z * m[2][1] + m[3][1];
+            Entry& e = entries[count++];
+            e = {};
+            e.center[0] = cx / cw * 0.5f, e.center[1] = -cy / cw * 0.5f;
+            e.radius = std::max(d.radius * p11 / cw * 0.5f, 1e-4f);
+            e.strength = d.strength;
+            e.thickness = std::clamp(d.thickness, 0.0f, 1.0f);
+            e.wobble = std::clamp(d.wobble, 0.0f, 1.0f);
+        }
+        if (count) {
+            u64 off = 0;
+            u8* block = device.allocUpload(16 + count * sizeof(Entry), kRingAlignment, &off);
+            if (block) {
+                const u32 header[4] = {count, 0, 0, 0};
+                const f32 headerF[2] = {std::fmod(time, 4096.0f), aspect};
+                std::memcpy(block, header, 4);
+                std::memcpy(block + 4, headerF, sizeof(headerF));
+                std::memcpy(block + 16, entries, count * sizeof(Entry));
+                distortionOffset = static_cast<u32>(off);
+            }
+        }
+    }
+
     PostConstants pc{};
     const f32 exposure[4] = {std::exp2(post.exposure) * postOptions.brightness, std::max(post.bloomIntensity, 0.0f),
                              std::clamp(post.vignette, 0.0f, 1.0f), std::clamp(post.vignetteSmoothness, 0.0f, 1.0f)};
@@ -1585,7 +1623,7 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     const u32 postTextures[4] = {bloomReady ? device.textureIndex(device.renderTargetTexture(chain.bloom[0])) : kNoTexture,
                              tone && (lut != 0 || postOptions.colorBlind != ColorBlindMode::Off) ? device.textureIndex(luts[lut].texture)
                                                                                                  : kNoTexture,
-                             flags, 0};
+                             flags, distortionOffset};
     const f32 bloomColor[4] = {post.bloomTint.x, post.bloomTint.y, post.bloomTint.z, std::max(post.bloomThreshold, 0.0f)};
     const f32 sceneSize[4] = {w, h, scale / w, scale / h};
     chain.exposureScale = exposure[0];
@@ -1995,6 +2033,11 @@ void Renderer::drawAmbientOcclusion() {
     cmd.draw(3, 1);
     cmd.setPipeline(m->scenePipeline());
     m->stats.drawCalls += 4;
+}
+
+void Renderer::drawDistortions(const Distortion* distortions, u32 count) {
+    if (!m || !m->inFrame || m->sceneResolved || !distortions) return; // the main view only: offscreen views draw after resolveScene
+    for (u32 i = 0; i < count && m->distortions.size() < kMaxDistortionsPerFrame; ++i) m->distortions.push_back(distortions[i]);
 }
 
 bool Renderer::softParticlesSupported() const { return m && m->device.depthTextureIndex(m->mainChain.scene) != 0; }

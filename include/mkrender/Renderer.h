@@ -132,6 +132,20 @@ struct Decal {
 static_assert(sizeof(Decal) == 64, "Decal must match the HLSL layout");
 inline constexpr u32 kMaxDecalsPerFrame = 2048; // beyond this, the last in draw order are dropped (128 KB of the upload ring)
 
+// One screen distortion (a world position bends the picture around it, the uber pass of post). No pass or target: the post shader loops over the (at most
+// kMaxDistortionsPerFrame) distortions of the frame, so a frame without any pays nothing. thickness 0 = a soft disc (heat haze), above 0 = a ring whose band is that
+// fraction of the radius wide at the outer edge (a shockwave; the caller grows radius). strength is in fractions of the screen height at the peak: positive pushes
+// the picture outward from the center, negative pulls it in. wobble 0..1 turns the radial push into rippling waves (heat haze). Main view only, not hidden
+// by objects in front of it, and not drawn at all when the center is behind the camera
+struct Distortion {
+    Vec3 position;
+    f32 radius = 1.0f;     // world units (outer edge)
+    f32 strength = 0.03f;
+    f32 thickness = 0.0f;
+    f32 wobble = 0.0f;
+};
+inline constexpr u32 kMaxDistortionsPerFrame = 16;
+
 // Screen area (pixels) to draw 3D in. Whole window if width is 0.
 struct Viewport {
     f32 x = 0.0f, y = 0.0f, width = 0.0f, height = 0.0f;
@@ -445,6 +459,8 @@ public:
     void drawSprites(const Sprite* sprites, u32 count);
     // Decals in draw order (DrawList::submit calls it after opaque 3D, before sprites): one draw call, GPU pass Vfx. Needs setDecals(true) from an earlier frame
     void drawDecals(const Decal* decals, u32 count);
+    // Distortions for this frame's main view (DrawList::submit calls it): kept until the post pass, only the first kMaxDistortionsPerFrame count
+    void drawDistortions(const Distortion* distortions, u32 count);
     // Ambient occlusion (DrawList::submit calls it after opaque 3D, before decals). Needs setAmbientOcclusion(true) from an earlier frame
     void drawAmbientOcclusion();
     // Color grading LUT (render::loadCubeLut): rgb sRGB values of kLutSize³ cells (red changes fastest). The index is PostParams::lut.

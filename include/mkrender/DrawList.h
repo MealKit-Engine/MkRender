@@ -64,6 +64,7 @@ public:
         m_particles.clear();
         m_sprites.clear();
         m_decals.clear();
+        m_distortions.clear();
     }
 
     // Particles: drawn all at once after opaque 3D
@@ -73,6 +74,10 @@ public:
     // Decals: projected onto opaque 3D after it, before sprites, in the order added (needs Renderer::setDecals)
     void addDecal(const Decal& decal) { m_decals.push_back(decal); }
     const std::vector<Decal>& decals() const { return m_decals; }
+
+    // Distortions: bend the picture around a world position in post (see render::Distortion; at most kMaxDistortionsPerFrame, main view only)
+    void addDistortion(const Distortion& distortion) { m_distortions.push_back(distortion); }
+    const std::vector<Distortion>& distortions() const { return m_distortions; }
 
     // Sprites: drawn after opaque 3D, before particles, by layer then back to front
     void addSprite(const Sprite& sprite) { m_sprites.push_back(sprite); }
@@ -144,6 +149,7 @@ public:
                 renderer.addCulled(1);
         }
         renderer.drawAmbientOcclusion(); // no-op while off
+        if (!m_distortions.empty()) renderer.drawDistortions(m_distortions.data(), static_cast<u32>(m_distortions.size()));
         if (!m_decals.empty()) renderer.drawDecals(m_decals.data(), static_cast<u32>(m_decals.size()));
         if (!m_sprites.empty()) submitSprites(renderer, frustum);
         if (!m_particles.empty()) renderer.drawParticles(m_particles.data(), static_cast<u32>(m_particles.size()));
@@ -175,6 +181,7 @@ private:
 
     std::vector<Sprite> m_sprites;
     std::vector<Decal> m_decals;
+    std::vector<Distortion> m_distortions;
     mutable std::vector<Sprite> m_spriteOrder; // submit's visible sprites in draw order (reused between frames)
     std::vector<std::vector<InstanceData>> m_buckets;
     std::vector<SkinnedItem> m_skinned;

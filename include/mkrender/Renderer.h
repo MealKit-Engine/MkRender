@@ -443,6 +443,16 @@ public:
     // box per decal. Takes effect from the next frame's scene pass; drawDecals does nothing while it is off
     void setDecals(bool enabled);
     bool decalsSupported() const; // same condition as softParticlesSupported()
+    // Opt-in (off by default, no cost when off): volumetric fog (shaders/Fog.hlsl), a froxel volume of 160 x 90 columns and 32 exponential depth slices across the main
+    // view (a fixed size, packed into one 2D atlas: the RHI has no 3D textures). A compute pass before the scene pass marches every column (density, the sun through its
+    // shadow cascades with a Henyey-Greenstein phase, a sky ambient term, point and spot lights without their shadows); a fullscreen draw after the opaque 3D blends it over
+    // the scene at each pixel's depth (sky counts as maxDistance). density = extinction per meter (0.01..0.05 is light haze), anisotropy -0.95..0.95 (forward scattering
+    // makes shafts toward the sun), heightFalloff thins the fog above baseHeight by exp(-falloff * (y - base)) (0 = uniform), ambient scales the sky color's share,
+    // intensity scales everything scattered in. It adds to the classic exponential fog, so keep that thin. Transparent draws, sprites and particles after the composite
+    // aren't touched by it. Skipped on WebGPU-like backends without compute (volumetricFogSupported()). About +0.4 ms at 720p. Takes effect from the next frame
+    void setVolumetricFog(bool enabled, f32 density = 0.02f, f32 anisotropy = 0.5f, f32 maxDistance = 60.0f, f32 heightFalloff = 0.0f, f32 ambient = 0.15f,
+                          f32 intensity = 1.0f, f32 baseHeight = 0.0f);
+    bool volumetricFogSupported() const;
     // Opt-in (off by default, no cost when off): camera motion blur (shaders/MotionBlur.hlsl). Uses the velocity pass TAA uses (so it costs that pass too when TAA is
     // off): the screen motion since the last frame, camera motion only (objects moving on their own are not blurred, and a character that follows the camera stays
     // sharp). 12 taps along each pixel's motion, shutter (0..2) is the fraction of the motion blurred (0.5 = a 180 degree shutter), at most maxBlurPx long. Runs last,
@@ -528,6 +538,7 @@ public:
     void drawAmbientOcclusion();
     // Light shafts (DrawList::submit calls it after ambient occlusion, before decals). Needs setLightShafts(true) from an earlier frame
     void drawLightShafts();
+    void drawVolumetricFog(); // no-op while off (called by DrawList::submit after the light shafts)
     // Contact shadows (DrawList::submit calls it after ambient occlusion). Needs setContactShadows(true) from an earlier frame
     void drawContactShadows();
     // Edge outline (DrawList::submit calls it after light shafts, before decals). Needs setEdgeOutline(true) from an earlier frame

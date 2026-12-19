@@ -46,6 +46,9 @@
 #include "g_SsaoAoPS.h"
 #include "g_SsaoBlurPS.h"
 #include "g_DofCocPS.h"
+#include "g_FogApplyPS.h"
+#include "g_FogCS.h"
+#include "g_FogVS.h"
 #include "g_MotionBlurPS.h"
 #include "g_MotionBlurVS.h"
 #include "g_DofGatherPS.h"
@@ -323,6 +326,19 @@ struct DofPush {
 };
 static_assert(sizeof(DofPush) == 64);
 
+// shaders/Fog.hlsl FogPush (push constants, 64 bytes). The volume is a fixed 160 x 90 columns x 32 slices packed into one 1280 x 360 atlas
+struct FogPush {
+    u32 ring = 0;
+    u32 frameOffset = 0;
+    u32 atlas = 0;
+    u32 depthTexture = 0;
+    f32 viewport[4] = {};
+    f32 params[4] = {};  // density, anisotropy, max distance, height falloff
+    f32 params2[4] = {}; // ambient amount, base height, intensity, 0
+};
+static_assert(sizeof(FogPush) == 64);
+constexpr u32 kFogAtlasWidth = 160 * 8, kFogAtlasHeight = 90 * 4;
+
 // shaders/MotionBlur.hlsl MbPush (push constants, 64 bytes)
 struct MbPush {
     u32 ring = 0;
@@ -435,6 +451,14 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc spriteDesc;
     mkrhi::Pipeline decalPipe; // shaders/Decal.hlsl (after opaque 3D, before sprites; far box faces, no depth test, reads the scene depth)
     mkrhi::PipelineDesc decalDesc;
+    // Volumetric fog (setVolumetricFog): the compute march (before the scene pass) writes the atlas, the apply draw blends it over the scene
+    bool volFog = false, volFogDispatched = false;
+    f32 volFogParams[8] = {0.02f, 0.5f, 60.0f, 0.0f, 0.15f, 0.0f, 1.0f, 0.0f};
+    mkrhi::Texture volFogAtlas; // created on first use (the RHI frees no storage textures: one fixed size)
+    mkrhi::Pipeline fogCs, fogApply;
+    mkrhi::PipelineDesc fogApplyDesc;
+    u32 volFogFrame = 0;
+    void dispatchFog();
     mkrhi::Pipeline mbPipe; // shaders/MotionBlur.hlsl
     mkrhi::PipelineDesc mbDesc;
     mkrhi::Pipeline dofCoc, dofGather; // shaders/Dof.hlsl
@@ -593,7 +617,7 @@ struct Renderer::Impl {
     bool contact = false; // setContactShadows: the scene pass keeps its depth for the contact shadow pass
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
-    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa || dof || motionBlur; }
+    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa || dof || motionBlur || volFog; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -712,6 +736,7 @@ struct Renderer::Impl {
             {"Decal.hlsl", &decalPipe, &decalDesc, "VSMain", "PSMain", ""},
             {"Ssao.hlsl", &ssaoAo, &ssaoAoDesc, "VSMain", "PSAo", ""},
             {"Ssao.hlsl", &ssaoGtao, &ssaoGtaoDesc, "VSMain", "PSGtao", ""},
+            {"Fog.hlsl", &fogApply, &fogApplyDesc, "VSMain", "PSApply", ""},
             {"MotionBlur.hlsl", &mbPipe, &mbDesc, "VSMain", "PSBlur", ""},
             {"Dof.hlsl", &dofCoc, &dofCocDesc, "VSMain", "PSCoc", ""},
             {"Dof.hlsl", &dofGather, &dofGatherDesc, "VSMain", "PSGather", ""},
@@ -958,6 +983,12 @@ bool Renderer::init(const RendererDesc& desc) {
     m->shaftCompositeDesc = ao;
     m->shaftMarch = m->device.createPipeline(m->shaftMarchDesc);
     m->shaftComposite = m->device.createPipeline(m->shaftCompositeDesc);
+    // Volumetric fog: the apply draw blends (scatter, 1 - transmittance) over the scene (premultiplied); the march is a compute pass (none where compute is not available)
+    ao.vs = {g_FogVS, sizeof(g_FogVS)};
+    ao.ps = {g_FogApplyPS, sizeof(g_FogApplyPS)};
+    m->fogApplyDesc = ao;
+    m->fogApply = m->device.createPipeline(m->fogApplyDesc);
+    m->fogCs = m->device.createComputePipeline({{g_FogCS, sizeof(g_FogCS)}});
     // Edge outline: one draw into the scene (premultiplied ink)
     ao.vs = {g_EdgeOutlineVS, sizeof(g_EdgeOutlineVS)};
     ao.ps = {g_EdgeOutlinePS, sizeof(g_EdgeOutlinePS)};
@@ -1303,6 +1334,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     m->shadowPending = m->shadowCascades != 0 || !m->localShadows.empty();
     m->sceneBound = false;
     m->sceneResolved = false;
+    m->volFogDispatched = false;
     m->distortions.clear();
     m->sceneSky = !overdraw;
     m->sceneParams = p;
@@ -1347,12 +1379,35 @@ void Renderer::Impl::dispatchLightCull() {
     cmd.bufferBarrier(clusterBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
 }
 
+// Volumetric fog (shaders/Fog.hlsl CSMain): one thread per column of the fixed 160 x 90 grid, before the scene pass (a compute pass can't run inside it)
+void Renderer::Impl::dispatchFog() {
+    if (!volFogAtlas) volFogAtlas = device.createStorageTexture(kFogAtlasWidth, kFogAtlasHeight, mkrhi::Format::Rgba16Float);
+    if (!volFogAtlas) return;
+    mkrhi::CommandList& cmd = device.cmd();
+    beginPass(GpuPass::LightCull);
+    FogPush push;
+    push.ring = device.uploadBufferIndex();
+    push.frameOffset = static_cast<u32>(frameOffset);
+    push.atlas = device.storageTextureIndex(volFogAtlas);
+    push.viewport[0] = static_cast<f32>(volFogFrame++ & 0xFFFFu);
+    for (u32 i = 0; i < 4; ++i) push.params[i] = volFogParams[i];
+    for (u32 i = 0; i < 4; ++i) push.params2[i] = volFogParams[4 + i];
+    cmd.textureBarrier(volFogAtlas, mkrhi::TextureState::ShaderRead, mkrhi::TextureState::UnorderedAccess);
+    cmd.setPipeline(fogCs);
+    cmd.useTextures({shadowTarget ? device.textureIndex(device.renderTargetTexture(shadowTarget)) : ~0u});
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.dispatch(160 / 8, (90 + 7) / 8, 1);
+    cmd.textureBarrier(volFogAtlas, mkrhi::TextureState::UnorderedAccess, mkrhi::TextureState::ShaderRead);
+    volFogDispatched = true;
+}
+
 void Renderer::Impl::ensureScene() {
     if (sceneBound) return;
     sceneBound = true;
     shadowPending = false; // no shadow map drawing after binding the main view (this frame's is empty or already drawn)
     mkrhi::CommandList& cmd = device.cmd();
     if (fpActive) dispatchLightCull(); // a compute pass can't run inside the scene pass
+    if (volFog && fogCs && fogApply && volFogParams[0] > 0.0f) dispatchFog();
     beginPass(GpuPass::Opaque);
     cmd.beginTarget(mainChain.scene, sceneClear, 0.0f, keepDepth()); // HDR scene target, reversed-Z: far is 0
     depthTarget = keepDepth() && device.depthTextureIndex(mainChain.scene) ? mainChain.scene : mkrhi::RenderTarget{};
@@ -2653,6 +2708,44 @@ void Renderer::drawLightShafts() {
     cmd.endDepthRead(m->depthTarget);
     cmd.setPipeline(m->scenePipeline());
     m->stats.drawCalls += 2;
+}
+
+void Renderer::setVolumetricFog(bool enabled, f32 density, f32 anisotropy, f32 maxDistance, f32 heightFalloff, f32 ambient, f32 intensity, f32 baseHeight) {
+    if (!m) return;
+    m->volFog = enabled;
+    m->volFogParams[0] = std::clamp(density, 0.0f, 2.0f);
+    m->volFogParams[1] = std::clamp(anisotropy, -0.95f, 0.95f);
+    m->volFogParams[2] = std::clamp(maxDistance, 4.0f, 2000.0f);
+    m->volFogParams[3] = std::clamp(heightFalloff, 0.0f, 4.0f);
+    m->volFogParams[4] = std::clamp(ambient, 0.0f, 4.0f);
+    m->volFogParams[5] = baseHeight;
+    m->volFogParams[6] = std::clamp(intensity, 0.0f, 4.0f);
+}
+
+bool Renderer::volumetricFogSupported() const { return softParticlesSupported() && m && m->fogCs && m->fogApply; }
+
+// The composite of the volume the compute march wrote before the scene pass: scene * transmittance + scatter at each pixel's depth
+void Renderer::drawVolumetricFog() {
+    if (!m || !m->inFrame || !m->volFogDispatched || !m->volFogAtlas || !m->depthTarget || m->depthTarget.id != m->mainChain.scene.id) return;
+    m->ensureScene();
+    mkrhi::CommandList& cmd = m->device.cmd();
+    FogPush push;
+    push.ring = m->device.uploadBufferIndex();
+    push.frameOffset = static_cast<u32>(m->frameOffset);
+    push.atlas = m->device.textureIndex(m->volFogAtlas);
+    push.depthTexture = m->device.depthTextureIndex(m->depthTarget);
+    for (u32 i = 0; i < 4; ++i) push.viewport[i] = m->depthViewport[i];
+    for (u32 i = 0; i < 4; ++i) push.params[i] = m->volFogParams[i];
+    for (u32 i = 0; i < 4; ++i) push.params2[i] = m->volFogParams[4 + i];
+    cmd.beginDepthRead(m->depthTarget);
+    cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+    cmd.setPipeline(m->fogApply);
+    cmd.useTextures({push.atlas});
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.draw(3, 1);
+    cmd.endDepthRead(m->depthTarget);
+    cmd.setPipeline(m->scenePipeline());
+    m->stats.drawCalls += 1;
 }
 
 void Renderer::setEdgeOutline(bool enabled, f32 widthPx, f32 threshold, Vec3 color, f32 opacity) {

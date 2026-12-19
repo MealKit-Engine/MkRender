@@ -396,6 +396,7 @@ struct Shot {
     bool taa = false;             // 3D: Renderer::setTaa(true)
     bool dof = false;             // 3D: Renderer::setDepthOfField(true, 7 m focus, 8 px)
     bool mblur = false;           // 3D: Renderer::setMotionBlur(true) with a camera that steps sideways every other frame
+    bool volfog = false;          // 3D: Renderer::setVolumetricFog(true, 0.06 density)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -427,6 +428,7 @@ constexpr Shot kShots[] = {
     {"taa", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, true},
     {"dof", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, true},
     {"motion_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true},
+    {"volumetric_fog", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, true},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
@@ -752,6 +754,10 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.volfog && !renderer.volumetricFogSupported()) {
+            std::printf("SKIP %s: this backend has no compute or can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.mblur && !renderer.motionBlurSupported()) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
@@ -786,6 +792,7 @@ int main(int argc, char** argv) {
         renderer.setTaa(shot.taa);
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
+        renderer.setVolumetricFog(shot.volfog, 0.06f, 0.6f, 40.0f, 0.0f, 0.3f, 1.0f);
         renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
@@ -855,6 +862,21 @@ int main(int argc, char** argv) {
             const bool active = renderer.forwardPlusActive();
             std::printf("%s %s: lit through the clusters\n", active ? "OK  " : "FAIL", shot.name);
             failures += active ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "volumetric_fog") == 0 && !litPbr.rgba.empty()) {
+            // The lit_pbr scene with haze: most of the picture changes (the far floor and the sky fade toward the fog light), the near box in front changes little
+            const size_t n = std::min(captured.image.rgba.size(), litPbr.rgba.size());
+            size_t differ = 0;
+            double sumA = 0.0, sumB = 0.0;
+            for (size_t i = 0; i + 3 < n; i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                differ += std::abs(a - b) > 9 ? 1 : 0;
+                sumA += a, sumB += b;
+            }
+            const bool ok = differ >= 20000 && sumA > sumB * 0.7 && sumA < sumB * 1.5;
+            std::printf("%s volumetric_fog: %zu pixels differ from lit_pbr, mean %+.2f%% (expected 20000 or more, mean within -30%% and +50%%)\n", ok ? "OK  " : "FAIL", differ, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
+            failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "motion_blur") == 0 && !litPbr.rgba.empty()) {
             // The lit_pbr scene seen from a camera that stepped sideways: the picture is smeared along the motion (many pixels change, edges soften), the average stays

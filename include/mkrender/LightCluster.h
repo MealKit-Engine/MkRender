@@ -102,7 +102,7 @@ inline bool clusterHitsSphere(Vec3 boxMin, Vec3 boxMax, Vec3 center, f32 radius)
 }
 
 // Per cluster the output has 1 + maxPerCluster uints: the number of lights that touch it (not capped, so a debug view can show overflow),
-// then the first maxPerCluster light indices in table order. lights is the GPU table (12 floats per light: position xyz, range, then color, cookie, direction and cone that culling does not read)
+// then the first maxPerCluster light indices in table order. lights is the GPU table (16 floats per light: position xyz, range, then color, cookie, direction, cone and shadow tile that culling does not read)
 inline u32 clusterStride(u32 maxPerCluster) { return 1 + maxPerCluster; }
 
 inline void cullLightsCpu(const ClusterGrid& g, const ClusterCamera& cam, const f32* lights, u32 lightCount, u32 maxPerCluster, std::vector<u32>& out) {
@@ -116,7 +116,7 @@ inline void cullLightsCpu(const ClusterGrid& g, const ClusterCamera& cam, const 
                 u32* dst = &out[static_cast<size_t>(clusterIndex(g, tx, ty, s)) * stride];
                 u32 n = 0;
                 for (u32 l = 0; l < lightCount; ++l) {
-                    const f32* e = lights + static_cast<size_t>(l) * 12;
+                    const f32* e = lights + static_cast<size_t>(l) * 16;
                     if (!clusterHitsSphere(lo, hi, {e[0], e[1], e[2]}, e[3])) continue;
                     if (n < maxPerCluster) dst[1 + n] = l;
                     ++n;

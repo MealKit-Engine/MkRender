@@ -415,6 +415,9 @@ constexpr Shot kShots[] = {
     {"light_shafts", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, true},
     {"spot_light", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 1},
     {"spot_cookie", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 2},
+    {"spot_shadow", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 3},
+    {"point_light_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 4},
+    {"point_shadow", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 5},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
@@ -468,6 +471,14 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         spot.outerAngle = 0.42f;
         spot.innerAngle = 0.25f;
         if (shot.spot == 2) spot.cookie = gCookieTexture;
+        spot.castShadow = shot.spot == 3; // spot_shadow: the same light as spot_light, casting shadows
+        if (shot.spot >= 4) { // point_light_plain / point_shadow: a point light above the boxes (six cube faces when it casts shadows)
+            spot.position = {0.8f, 3.0f, -0.5f};
+            spot.range = 10.0f;
+            spot.color = {60.0f, 55.0f, 45.0f};
+            spot.outerAngle = spot.innerAngle = 0.0f;
+            spot.castShadow = shot.spot == 5;
+        }
         lights = {spot};
         f.lights = lights.data();
         f.lightCount = 1;
@@ -690,6 +701,8 @@ int main(int argc, char** argv) {
     int failures = 0;
     Image pulseHigh; // glow_pulse_high's capture, compared with glow_pulse_low
     Image sssOff;    // subsurface_off's capture, compared with subsurface
+    Image spotLit;   // spot_light's capture, compared with spot_shadow
+    Image pointPlain; // point_light_plain's capture, compared with point_shadow
     Image hardParticles; // particles_hard's capture, compared with particles_soft
     Image litPbr, litToon, litClusters, fine200; // lit_pbr / lit_toon / lit_clusters: the cluster shots must match the per-object picks
     // Pixels where a channel differs by more than 8 (the golden tolerance)
@@ -741,6 +754,9 @@ int main(int argc, char** argv) {
         renderer.setEdgeOutline(shot.outline);
         renderer.setContactShadows(shot.contact, 0.8f, 1.0f);
         renderer.setHatching(shot.hatch);
+        ShadowSettings shadows = renderer.shadows();
+        shadows.localSlots = shot.spot == 3 || shot.spot == 5 ? 6 : 0;
+        renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
         if (shot.coarse) {
@@ -892,6 +908,34 @@ int main(int argc, char** argv) {
             }
             const bool ok = darker >= 300 && darker < static_cast<size_t>(kWidth) * kHeight / 3 && brighter < 80;
             std::printf("%s toon_hatch: %zu pixels darker, %zu brighter than lit_toon (expected 300 up to a third of the image darker, almost none brighter)\n", ok ? "OK  " : "FAIL", darker, brighter);
+            failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "point_light_plain") == 0) pointPlain = captured.image;
+        if (std::strcmp(shot.name, "point_shadow") == 0 && !pointPlain.rgba.empty()) {
+            // The same point light with and without shadows (six cube faces): shadows only remove light
+            size_t darker = 0, brighter = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < pointPlain.rgba.size(); i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = pointPlain.rgba[i] + pointPlain.rgba[i + 1] + pointPlain.rgba[i + 2];
+                darker += a < b - 20 ? 1 : 0;
+                brighter += a > b + 20 ? 1 : 0;
+            }
+            const bool ok = darker >= 300 && brighter < 100;
+            std::printf("%s point_shadow: %zu pixels darker, %zu brighter than point_light_plain (expected at least 300 darker, almost none brighter)\n", ok ? "OK  " : "FAIL", darker, brighter);
+            failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "spot_light") == 0) spotLit = captured.image;
+        if (std::strcmp(shot.name, "spot_shadow") == 0 && !spotLit.rgba.empty()) {
+            // The same spot light with and without shadows: shadows only remove light, behind the boxes
+            size_t darker = 0, brighter = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < spotLit.rgba.size(); i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = spotLit.rgba[i] + spotLit.rgba[i + 1] + spotLit.rgba[i + 2];
+                darker += a < b - 20 ? 1 : 0;
+                brighter += a > b + 20 ? 1 : 0;
+            }
+            const bool ok = darker >= 300 && brighter < 100;
+            std::printf("%s spot_shadow: %zu pixels darker, %zu brighter than spot_light (expected at least 300 darker, almost none brighter)\n", ok ? "OK  " : "FAIL", darker, brighter);
             failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "subsurface_off") == 0) sssOff = captured.image;

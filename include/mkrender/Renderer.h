@@ -160,7 +160,7 @@ struct ReflectionProbe {
 };
 inline constexpr u32 kMaxReflectionProbes = 64; // the CPU scans them all per object (per-scene limit is the project setting probeMaxCount)
 
-// One point light (a scene point_light object = render::addSceneLights; brief lights from view-side effects are added by view/). No shadows.
+// One point light (a scene point_light object = render::addSceneLights; brief lights from view-side effects are added by view/). Shadows only with castShadow.
 // The renderer picks up to setLightsPerObject most influential lights per object (instance) on the CPU and passes their indices to the shader
 struct PointLight {
     Vec3 position;
@@ -173,6 +173,9 @@ struct PointLight {
     f32 outerAngle = 0.0f;
     f32 innerAngle = 0.0f;
     u32 cookie = 0;
+    // Casts shadows (needs ShadowSettings::localSlots > 0): a spot light takes one tile of the local shadow atlas, a point light six (cube faces). The nearest lights in
+    // front of the camera get tiles first; the rest are lit without shadows
+    bool castShadow = false;
 };
 inline constexpr u32 kMaxPointLights = 255;      // per frame (8-bit index, beyond this from the front)
 inline constexpr u32 kMaxForwardPlusLights = 16384; // per frame while Forward+ is on, ForwardPlusSettings::maxLights picks the real limit (the cluster lists use 32-bit indices)
@@ -194,14 +197,17 @@ struct ForwardPlusSettings {
 };
 
 // Sun shadows (CSM, docs/ROADMAP.md stage 2 "Shadows"): splits up to distance in front of the camera into 1~2 cascades with a size² shadow map each.
-// Point lights have no shadows
+// Spot and point lights cast shadows only when PointLight::castShadow is set and localSlots > 0 (a separate atlas, below)
 struct ShadowSettings {
     bool enabled = true;
     u32 cascades = 2;     // 1 or 2
     u32 size = 1024;      // shadow map size of one cascade (512..4096)
     f32 distance = 40.0f; // shadows up to this distance (meters) from the camera (fading over the last 10%)
+    u32 localSlots = 0;   // tiles of the local light shadow atlas (0 = no spot/point shadows, no cost); a spot light needs 1, a point light 6. 0..kMaxLocalShadowSlots
+    u32 localSize = 512;  // size of one tile (128..2048); the atlas is 4 tiles wide. Not available on WebGPU (no shadows from local lights there)
 };
 inline constexpr u32 kMaxShadowCascades = 2;
+inline constexpr u32 kMaxLocalShadowSlots = 24;
 
 // Post-processing (shaders/Post.hlsl): the host fills in its scene environment's values.
 // View values, unrelated to determinism. The scene is drawn in HDR (linear) and one uber pass tone maps it to the back buffer

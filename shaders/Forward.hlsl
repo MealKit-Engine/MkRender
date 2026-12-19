@@ -1,7 +1,7 @@
 // MealKit forward shading.
 // Reads instance data (position/rotation/scale/color) from the upload ring and transforms in the vertex shader.
 // The CPU builds no matrices and writes only 48-byte instances. Materials are glTF PBR metallic-roughness (vertex material index →
-// material table in the upload ring → bindless textures). Lighting: sun (1~2 shadow cascades, drawn first by VSShadow/PSShadow) + point lights (up to 8 per object chosen by the CPU, no shadows)
+// material table in the upload ring → bindless textures). Lighting: sun (1~2 shadow cascades, drawn first by VSShadow/PSShadow) + point lights (up to 8 per object chosen by the CPU, shadows only from lights with a tile in the local shadow atlas)
 // + ambient (SH of the sky HDRI, or a hemisphere gradient without one) + exponential fog.
 // With a sky HDRI, VSSky/PSSky draw the skybox before 3D, and reflections read the baked cube (mip = roughness).
 // With reflection probes, the vertex shader picks the one probe whose influence box contains the instance position and whose center is closest, and reads that cube instead of the sky reflection.
@@ -56,7 +56,7 @@ struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
     float4 envParams;   // x = intensity, y = cos(rotation), z = sin(rotation)
     float4 sh[9];       // ambient SH (rgb)
     uint4 probes;       // y = reflection probe count (the CPU picks one per instance: the per-instance picks)
-    uint4 lights;       // x = point light table ring offset, y = count (48-byte entries: position xyz, range, color rgb (× intensity), cookie texture, direction xyz, cone = cos(outer) | cos(inner) << 16 as 16-bit unorm, 0 = point light)
+    uint4 lights;       // x = point light table ring offset, y = count (64-byte entries: position xyz, range, color rgb (× intensity), cookie texture, direction xyz, cone = cos(outer) | cos(inner) << 16 as 16-bit unorm, 0 = point light, shadow tile or 0xFFFFFFFF, 3 spare); z = local shadow table ring offset (96 bytes per tile: viewProj, atlas rect, params), w = local shadow atlas texture (0 = none)
     float4x4 shadowViewProj[2]; // per cascade world → shadow clip
     float4 shadowForward; // camera forward direction (cascade selection)
     float4 shadowSplits;  // x = cascade 0 end distance, y = last cascade end distance, z/w = world size of a cascade 0/1 texel
@@ -357,11 +357,56 @@ float3 reflection(FrameConstants f, float3 r, float roughness, uint probe)
     return mkSampleCubeLevel(f.env.y, g_linearClamp, envDirection(f, r), roughness * mips).rgb * f.envParams.x;
 }
 
+// Shadow of a spot or point light from the local shadow atlas (Renderer::planLocalShadows): slot is the light's first tile, a point light picks one of its six cube faces by the
+// major axis of the direction from the light. The receiver is pushed along its normal by about 1.5 texels (the world size of a texel grows with the distance) and compared
+// with the stored depth by four bilinear gathers (4x4 texels), like the sun's. Outside the tile (the light's frustum has a small margin) it is lit. WebGPU: no local shadows
+float localShadow(FrameConstants f, ByteAddressBuffer b, uint slot, float3 lightPos, float3 worldPos, float3 n, bool isPointLight)
+{
+#if MKRHI_WEBGPU
+    return 1.0;
+#else
+    if (f.lights.w == 0)
+        return 1.0;
+    float3 toP = worldPos - lightPos;
+    if (isPointLight)
+    {
+        float3 a = abs(toP);
+        uint face = (a.x >= a.y && a.x >= a.z) ? (toP.x > 0.0 ? 0u : 1u) : (a.y >= a.z ? (toP.y > 0.0 ? 2u : 3u) : (toP.z > 0.0 ? 4u : 5u));
+        slot += face;
+    }
+    uint so = f.lights.z + slot * 96;
+    float4x4 vp = float4x4(loadFloat4(b, so), loadFloat4(b, so + 16), loadFloat4(b, so + 32), loadFloat4(b, so + 48));
+    float4 rect = loadFloat4(b, so + 64);
+    float4 prm = loadFloat4(b, so + 80); // x = texel world size per meter, z = tile size in texels
+    float3 p = worldPos + n * (length(toP) * prm.x * 1.5);
+    float4 clip = mul(float4(p, 1.0), vp);
+    if (clip.w <= 1e-4)
+        return 1.0;
+    float2 tileUv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+    float margin = 2.0 / prm.z;
+    if (any(tileUv < margin) || any(tileUv > 1.0 - margin))
+        return 1.0;
+    float2 dims = prm.z / rect.zw; // atlas size in texels
+    float2 texel = (rect.xy + tileUv * rect.zw) * dims - 0.5;
+    float receiver = clip.z / clip.w * 1.004; // reversed-Z perspective: closer to the light = larger; a relative bias
+    float lit = 0.0;
+    [unroll] for (uint i = 0; i < 4; ++i)
+    {
+        float2 offset = float2((i & 1u) ? 1.0 : -1.0, (i & 2u) ? 1.0 : -1.0);
+        float2 t = texel + offset;
+        float2 base = floor(t), w = t - base;
+        float4 s = mkShadowGather(f.lights.w, (base + 1.0) / dims, receiver);
+        lit += lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y);
+    }
+    return lit * 0.25;
+#endif
+}
+
 // One point light's contribution: distance attenuation is inverse square times a window function (0 at range). Diffuse is Lambert, PBR also GGX specular
 float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worldPos, float3 n, float3 v, float3 diffuseColor, float3 f0, float roughness)
 {
     float3 color = 0.0;
-    uint o = f.lights.x + index * 48;
+    uint o = f.lights.x + index * 64;
     float4 pr = loadFloat4(b, o);
     float3 radiance = loadFloat3(b, o + 16);
     float3 toLight = pr.xyz - worldPos;
@@ -390,6 +435,9 @@ float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worl
             radiance *= mkSampleLevel2D(cookie, g_linearClamp, uv, 0).rgb;
         }
     }
+    uint shadowSlot = b.Load(o + 48);
+    if (shadowSlot != 0xFFFFFFFFu && atten > 0.0)
+        atten *= localShadow(f, b, shadowSlot, pr.xyz, worldPos, n, cone == 0u);
 #if LIGHTING_MODEL == 1
     // Toon: diffuse via the ramp (same color steps as the sun), no highlight
     float3 ramp = mkSampleLevel2D(f.style.x, g_linearClamp, float2(saturate(dot(n, l) * 0.5 + 0.5), 0.5), 0).rgb;
@@ -418,7 +466,7 @@ uint clusterListBase(FrameConstants f, float2 fragXY, float3 worldPos)
     return ((slice * f.cluster.z + tile.y) * f.cluster.y + tile.x) * (1u + f.cluster2.y) * 4u;
 }
 
-// Point lights (no shadows). Forward+ on (f.cluster.x != 0): the lights of the pixel's cluster (shaders/LightCull.hlsl, same grid math as
+// Point lights (shadows from the local atlas where assigned). Forward+ on (f.cluster.x != 0): the lights of the pixel's cluster (shaders/LightCull.hlsl, same grid math as
 // include/mkrender/LightCluster.h: tile from the pixel, slice from the view depth along the camera forward); off: the 8 per-object picks.
 // diffuseColor = albedo × (1 − metallic). Not called by the unlit model
 float3 pointLights(FrameConstants f, uint2 lights, float2 fragXY, float3 worldPos, float3 n, float3 v, float3 diffuseColor, float3 f0, float roughness)

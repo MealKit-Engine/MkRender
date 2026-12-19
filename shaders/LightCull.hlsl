@@ -7,7 +7,7 @@ struct CullPush
 {
     uint ring;          // upload ring buffer index (frame constants and the light table are in it)
     uint frameOffset;   // ring offset of the frame constants
-    uint lightOffset;   // ring offset of the light table (48-byte entries, see Forward.hlsl shadeLight; only position and range are read here)
+    uint lightOffset;   // ring offset of the light table (64-byte entries, see Forward.hlsl shadeLight; only position and range are read here)
     uint lightCount;
     uint outBuffer;     // g_rwBuffers index of the cluster lists
     uint tilesX;
@@ -79,7 +79,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     uint n = 0;
     for (uint l = 0; l < pc.lightCount; ++l)
     {
-        float4 pr = loadFloat4(b, pc.lightOffset + l * 48);
+        float4 pr = loadFloat4(b, pc.lightOffset + l * 64);
         float3 nearest = clamp(pr.xyz, boxMin, boxMax);
         float3 d = nearest - pr.xyz;
         if (dot(d, d) <= pr.w * pr.w)

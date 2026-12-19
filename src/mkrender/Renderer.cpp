@@ -74,7 +74,7 @@ struct FrameConstants {
     f32 envParams[4];    // intensity, cos(rotation), sin(rotation), 0
     f32 sh[9][4];        // ambient SH (rgb, 0)
     u32 probes[4];       // 0, reflection probe count, 0, 0 (the CPU picks a probe per instance: drawInstances)
-    u32 lights[4];       // point light table ring offset, count, 0, 0 (table: 48 bytes per light: position xyz, range, color rgb, cookie texture, direction xyz, cone)
+    u32 lights[4];       // point light table ring offset, count, local shadow table ring offset, local shadow atlas texture (bindless, 0 = none) (light table: 64 bytes per light: position xyz, range, color rgb, cookie texture, direction xyz, cone, shadow slot, 3 spare; shadow table: 96 bytes per tile)
     f32 shadowViewProj[kMaxShadowCascades][16]; // per cascade world → shadow clip (row-major)
     f32 shadowForward[4]; // camera forward direction xyz (cascade selection: forward distance), 0
     f32 shadowSplits[4];  // cascade 0 end distance, last cascade end distance, world size of cascade 0/1 texels (normal offset)
@@ -428,6 +428,17 @@ struct Renderer::Impl {
     Mat4 shadowViewProj[kMaxShadowCascades];
     u64 shadowFrameOffsets[kMaxShadowCascades] = {}; // per cascade, frame constants with only viewProj changed
     bool shadowPending = false;                // this frame's shadow map hasn't been drawn yet
+    // Local (spot and point) light shadows: one depth atlas 4 tiles wide, a spot light takes one tile and a point light six (the cube faces, +x -x +y -y +z -z)
+    struct LocalShadow {
+        Mat4 viewProj;
+        u32 tile = 0;      // index in the atlas (column tile % 4, row tile / 4)
+        f32 texelPerMeter; // world size of a texel one meter from the light
+        u64 frameOffset = 0; // frame constants with only viewProj changed (vertex shader of the shadow pass)
+    };
+    std::vector<LocalShadow> localShadows; // this frame's
+    mkrhi::RenderTarget localTarget;
+    u32 localTargetSize = 0, localTargetSlots = 0;
+    void planLocalShadows(const FrameParams& p, std::vector<u32>& slotOf);
     void computeCascades(const FrameParams& p, FrameConstants& fc);
 
     // Post-processing (shaders/Post.hlsl): HDR scene target + bloom chain (halving from half res, created on first use).
@@ -1142,9 +1153,10 @@ bool Renderer::beginFrame(const FrameParams& p) {
     if (u8* mat = m->device.allocUpload(materialBytes, kRingAlignment, &m->materialOffset)) std::memcpy(mat, m->materials.data(), materialBytes);
     else m->warnOverflow(materialBytes);
     m->shadowCascades = 0;
+    m->localShadows.clear();
     m->writeFrameConstants(p, &m->frameOffset, true, true); // also decides shadow cascades (shadowCascades) and Forward+
     m->sceneTextures = m->lastFrameTextures;
-    if (m->shadowCascades) { // per cascade, frame constants with only viewProj changed (vertex shader of the shadow pass)
+    if (m->shadowCascades || !m->localShadows.empty()) { // per cascade and per local tile, frame constants with only viewProj changed (vertex shader of the shadow pass)
         FrameParams sp = p;
         sp.lights = nullptr;
         sp.lightCount = 0;
@@ -1156,10 +1168,14 @@ bool Renderer::beginFrame(const FrameParams& p) {
             sp.viewProj = m->shadowViewProj[c];
             m->writeFrameConstants(sp, &m->shadowFrameOffsets[c], false);
         }
+        for (Impl::LocalShadow& ls : m->localShadows) {
+            sp.viewProj = ls.viewProj;
+            m->writeFrameConstants(sp, &ls.frameOffset, false);
+        }
         m->frameLights = frameLights;
         m->frameProbes = frameProbes;
     }
-    m->shadowPending = m->shadowCascades != 0;
+    m->shadowPending = m->shadowCascades != 0 || !m->localShadows.empty();
     m->sceneBound = false;
     m->sceneResolved = false;
     m->distortions.clear();
@@ -1305,13 +1321,8 @@ void Renderer::drawShadows(const DrawList& list) {
     mkrhi::CommandList& cmd = m->device.cmd();
     m->beginPass(GpuPass::Shadow);
     const f32 none[4] = {};
-    cmd.beginTarget(m->shadowTarget, none, 0.0f);
-    cmd.useTextures(nullptr, 0); // alpha tests read pooled material textures only
-    cmd.setPipeline(m->shadowPipeline);
-    const f32 size = static_cast<f32>(m->shadowTargetSize);
-    for (u32 c = 0; c < m->shadowCascades; ++c) {
-        cmd.setViewport(size * static_cast<f32>(c), 0.0f, size, size);
-        const Frustum frustum = Frustum::fromViewProj(m->shadowViewProj[c]);
+    // What one shadow map tile draws: every instance inside the light space frustum, skinned meshes one by one with their palettes
+    const auto drawCasters = [&](const Frustum& frustum, u64 frameOffset) {
         const auto& buckets = list.buckets();
         const size_t meshCount = std::min(buckets.size(), m->meshes.size());
         cullInstances(*this, buckets, meshCount, frustum, [&](size_t mesh) { return m->meshes[mesh].bounds; }, m->shadowCull);
@@ -1328,7 +1339,7 @@ void Renderer::drawShadows(const DrawList& list) {
             std::memcpy(cpu, visible.data(), bytes);
             const GpuMesh& gm = m->meshes[mesh];
             if (gm.skinned) continue; // skinned meshes below together with palettes
-            ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->shadowFrameOffsets[c]), static_cast<u32>(offset), 0, 0};
+            ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(offset), 0, 0};
             gm.setBox(push);
             cmd.pushConstants(&push, sizeof(push));
             cmd.setVertexBuffer(gm.vertexBuffer, gm.stride());
@@ -1357,7 +1368,7 @@ void Renderer::drawShadows(const DrawList& list) {
             std::memcpy(palette, list.bones(item), paletteBytes);
             std::memcpy(instance, &inst, sizeof(InstanceData));
             if (!skinBound) cmd.setPipeline(m->shadowSkin), skinBound = true;
-            ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->shadowFrameOffsets[c]), static_cast<u32>(instanceOffset), 0, 0};
+            ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(instanceOffset), 0, 0};
             push.paletteOffset = static_cast<u32>(paletteOffset);
             gm.setBox(push);
             cmd.pushConstants(&push, sizeof(push));
@@ -1367,8 +1378,89 @@ void Renderer::drawShadows(const DrawList& list) {
             m->stats.drawCalls += 1;
         }
         if (skinBound) cmd.setPipeline(m->shadowPipeline);
+    };
+    if (m->shadowCascades) {
+        cmd.beginTarget(m->shadowTarget, none, 0.0f);
+        cmd.useTextures(nullptr, 0); // alpha tests read pooled material textures only
+        cmd.setPipeline(m->shadowPipeline);
+        const f32 size = static_cast<f32>(m->shadowTargetSize);
+        for (u32 c = 0; c < m->shadowCascades; ++c) {
+            cmd.setViewport(size * static_cast<f32>(c), 0.0f, size, size);
+            drawCasters(Frustum::fromViewProj(m->shadowViewProj[c]), m->shadowFrameOffsets[c]);
+        }
+        cmd.endTarget(m->shadowTarget);
     }
-    cmd.endTarget(m->shadowTarget);
+    if (!m->localShadows.empty() && m->localTarget) { // spot and point light tiles in their own atlas
+        cmd.beginTarget(m->localTarget, none, 0.0f);
+        cmd.useTextures(nullptr, 0);
+        cmd.setPipeline(m->shadowPipeline);
+        const f32 size = static_cast<f32>(m->localTargetSize);
+        for (const Impl::LocalShadow& ls : m->localShadows) {
+            cmd.setViewport(size * static_cast<f32>(ls.tile % 4), size * static_cast<f32>(ls.tile / 4), size, size);
+            drawCasters(Frustum::fromViewProj(ls.viewProj), ls.frameOffset);
+        }
+        cmd.endTarget(m->localTarget);
+    }
+}
+
+// Decides which lights get shadow tiles this frame (the nearest visible ones that cast shadows, while tiles last) and makes their light space matrices.
+// A spot light looks along its direction with a field of view a little wider than the cone (a margin for the filter), a point light renders six 90 degree faces
+void Renderer::Impl::planLocalShadows(const FrameParams& p, std::vector<u32>& slotOf) {
+    localShadows.clear();
+    const u32 budget = std::min(shadowSettings.localSlots, kMaxLocalShadowSlots);
+    const bool viewNeedsShadow = debugView == DebugView::None || debugView == DebugView::SunOnly;
+    if (!budget || !viewNeedsShadow || !shadowPipeline) return;
+    struct Candidate {
+        f32 distance;
+        u32 light;
+    };
+    std::vector<Candidate> candidates;
+    const Frustum frustum = Frustum::fromViewProj(p.viewProj);
+    for (u32 i = 0; i < frameLights.size(); ++i) {
+        const PointLight& l = frameLights[i];
+        if (!l.castShadow || l.range <= 0.0f || !frustum.sphereVisible(l.position, l.range)) continue;
+        candidates.push_back({length(l.position - p.cameraPos), i});
+    }
+    if (candidates.empty()) return;
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
+    const u32 size = std::clamp<u32>(shadowSettings.localSize, 128, 2048);
+    u32 used = 0;
+    for (const Candidate& c : candidates) {
+        const PointLight& l = frameLights[c.light];
+        const bool spot = l.outerAngle > 0.0f;
+        const u32 need = spot ? 1u : 6u;
+        if (used + need > budget) continue;
+        slotOf[c.light] = used;
+        const f32 margin = 1.0f + 6.0f / static_cast<f32>(size);
+        const f32 zNear = std::max(0.05f, l.range * 0.01f);
+        for (u32 face = 0; face < need; ++face) {
+            Vec3 dir, up{0.0f, 1.0f, 0.0f};
+            f32 tanHalf = margin;
+            if (spot) {
+                dir = normalize(l.direction);
+                if (std::abs(dir.y) > 0.99f) up = {0.0f, 0.0f, 1.0f};
+                tanHalf = std::tan(std::min(l.outerAngle, 1.45f)) * margin;
+            } else {
+                static const Vec3 dirs[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+                dir = dirs[face];
+                if (face == 2 || face == 3) up = {0.0f, 0.0f, 1.0f};
+            }
+            LocalShadow ls;
+            ls.viewProj = lookAtLH(l.position, l.position + dir, up) * perspectiveReversedZ(2.0f * std::atan(tanHalf), 1.0f, zNear, l.range);
+            ls.tile = used + face;
+            ls.texelPerMeter = 2.0f * tanHalf / static_cast<f32>(size);
+            localShadows.push_back(ls);
+        }
+        used += need;
+    }
+    if (localShadows.empty()) return;
+    if (!localTarget || localTargetSize != size || localTargetSlots != budget) {
+        if (localTarget) device.destroyRenderTarget(localTarget);
+        localTarget = device.createDepthTarget(size * 4, size * ((budget + 3) / 4));
+        localTargetSize = size;
+        localTargetSlots = budget;
+    }
+    if (!localTarget) localShadows.clear();
 }
 
 void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool withShadows, bool mainView) {
@@ -1436,13 +1528,18 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
             u32 cookie;
             f32 direction[3];
             u32 cone; // cos(outer), cos(inner) as two 16-bit unorm values (0 = point light)
+            u32 shadow; // first tile of the light in the local shadow table (a point light uses six), 0xFFFFFFFF = no shadow
+            u32 pad[3];
         };
-        static_assert(sizeof(LightGpu) == 48);
+        static_assert(sizeof(LightGpu) == 64);
+        std::vector<u32> slotOf(frameLights.size(), 0xFFFFFFFFu);
+        if (mainView && withShadows) planLocalShadows(p, slotOf);
         std::vector<LightGpu> table;
         table.reserve(frameLights.size());
+        u32 lightIndex = 0;
         for (const PointLight& l : frameLights)
         {
-            LightGpu g{{l.position.x, l.position.y, l.position.z}, std::max(l.range, 1e-3f), {l.color.x, l.color.y, l.color.z}, 0, {0.0f, -1.0f, 0.0f}, 0};
+            LightGpu g{{l.position.x, l.position.y, l.position.z}, std::max(l.range, 1e-3f), {l.color.x, l.color.y, l.color.z}, 0, {0.0f, -1.0f, 0.0f}, 0, slotOf[lightIndex++], {0, 0, 0}};
             if (l.outerAngle > 0.0f) {
                 const f32 outer = std::min(l.outerAngle, 1.55f), inner = std::clamp(l.innerAngle, 0.0f, outer);
                 const auto unorm = [](f32 v) { return static_cast<u32>(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)); };
@@ -1459,6 +1556,34 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
             std::memcpy(cpu, table.data(), bytes);
             fc.lights[0] = static_cast<u32>(tableOffset);
             fc.lights[1] = static_cast<u32>(table.size());
+            if (!localShadows.empty()) { // the shadow table: per tile the light space matrix, the atlas rectangle (uv) and the texel size
+                struct LocalShadowGpu {
+                    f32 viewProj[16];
+                    f32 rect[4]; // atlas uv offset x, y, size x, y
+                    f32 params[4]; // texel world size per meter, 0, tile size in texels, 0
+                };
+                static_assert(sizeof(LocalShadowGpu) == 96);
+                const u32 rows = (localTargetSlots + 3) / 4;
+                std::vector<LocalShadowGpu> shadowTable(localShadows.size());
+                for (size_t i = 0; i < localShadows.size(); ++i) {
+                    const LocalShadow& ls = localShadows[i];
+                    LocalShadowGpu& g = shadowTable[i];
+                    std::memcpy(g.viewProj, &ls.viewProj.m[0][0], sizeof(g.viewProj));
+                    g.rect[0] = static_cast<f32>(ls.tile % 4) / 4.0f, g.rect[1] = static_cast<f32>(ls.tile / 4) / static_cast<f32>(rows);
+                    g.rect[2] = 0.25f, g.rect[3] = 1.0f / static_cast<f32>(rows);
+                    g.params[0] = ls.texelPerMeter, g.params[1] = 0.0f, g.params[2] = static_cast<f32>(localTargetSize), g.params[3] = 0.0f;
+                }
+                u64 shadowOffset = 0;
+                const u64 shadowBytes = shadowTable.size() * sizeof(LocalShadowGpu);
+                if (u8* dst = device.allocUpload(shadowBytes, kRingAlignment, &shadowOffset)) {
+                    std::memcpy(dst, shadowTable.data(), shadowBytes);
+                    fc.lights[2] = static_cast<u32>(shadowOffset);
+                    fc.lights[3] = device.textureIndex(device.renderTargetTexture(localTarget));
+                } else {
+                    warnOverflow(shadowBytes);
+                    localShadows.clear();
+                }
+            }
         } else {
             warnOverflow(bytes);
             frameLights.clear();

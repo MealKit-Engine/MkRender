@@ -395,6 +395,7 @@ struct Shot {
     bool sunSoft = false;         // 3D: ShadowSettings::sunSoftness 1.5 (soft sun shadow edges)
     bool taa = false;             // 3D: Renderer::setTaa(true)
     bool dof = false;             // 3D: Renderer::setDepthOfField(true, 7 m focus, 8 px)
+    bool mblur = false;           // 3D: Renderer::setMotionBlur(true) with a camera that steps sideways every other frame
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -425,6 +426,7 @@ constexpr Shot kShots[] = {
     {"sun_shadow_soft", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, true},
     {"taa", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, true},
     {"dof", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, true},
+    {"motion_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
@@ -453,7 +455,9 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.post.bloomIntensity = 0.0f;
         f.post.toneMapping = !shot.effects; // the effects' colours as they are in the image
     } else {
-        const Vec3 eye{3.8f, 3.2f, -5.2f}, target{0, 0.4f, 0};
+        static u32 mblurCalls = 0;
+        const f32 sway = shot.mblur && (mblurCalls++ & 1u) ? 0.35f : 0.0f; // the camera steps 0.35 m sideways every other frame (motion blur needs motion)
+        const Vec3 eye{3.8f + sway, 3.2f, -5.2f}, target{0, 0.4f, 0};
         f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(50.0f * kPi / 180.0f, aspect, 0.1f, 200.0f);
         f.cameraPos = eye;
         f.cameraForward = normalize(target - eye);
@@ -748,6 +752,10 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.mblur && !renderer.motionBlurSupported()) {
+            std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.dof && !renderer.depthOfFieldSupported()) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
@@ -777,6 +785,7 @@ int main(int argc, char** argv) {
         shadows.sunSoftness = shot.sunSoft ? 1.5f : 0.0f;
         renderer.setTaa(shot.taa);
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
+        renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
         renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
@@ -817,6 +826,7 @@ int main(int argc, char** argv) {
             bool inspected = true;
             int worst = 0;
             for (const auto& point : points) {
+                if (shot.mblur) break; // the camera moves every frame: the inspector frame is not the captured one
                 pumpMessages(window);
                 list.clear();
                 fill(list, ids, shot);
@@ -845,6 +855,21 @@ int main(int argc, char** argv) {
             const bool active = renderer.forwardPlusActive();
             std::printf("%s %s: lit through the clusters\n", active ? "OK  " : "FAIL", shot.name);
             failures += active ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "motion_blur") == 0 && !litPbr.rgba.empty()) {
+            // The lit_pbr scene seen from a camera that stepped sideways: the picture is smeared along the motion (many pixels change, edges soften), the average stays
+            const size_t n = std::min(captured.image.rgba.size(), litPbr.rgba.size());
+            size_t differ = 0;
+            double sumA = 0.0, sumB = 0.0;
+            for (size_t i = 0; i + 3 < n; i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                differ += std::abs(a - b) > 6 ? 1 : 0;
+                sumA += a, sumB += b;
+            }
+            const bool ok = differ >= 3000 && std::abs(sumA - sumB) < 0.05 * sumB;
+            std::printf("%s motion_blur: %zu pixels differ from lit_pbr, mean %.2f%% (expected 3000 or more, mean within 5%%)\n", ok ? "OK  " : "FAIL", differ, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
+            failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "dof") == 0 && !litPbr.rgba.empty()) {
             // The same scene as lit_pbr with the focus on the sphere: the near box and the far floor blur (a part of the image changes), the sphere at the focus stays

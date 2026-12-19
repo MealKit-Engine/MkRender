@@ -443,6 +443,12 @@ public:
     // box per decal. Takes effect from the next frame's scene pass; drawDecals does nothing while it is off
     void setDecals(bool enabled);
     bool decalsSupported() const; // same condition as softParticlesSupported()
+    // Opt-in (off by default, no cost when off): camera motion blur (shaders/MotionBlur.hlsl). Uses the velocity pass TAA uses (so it costs that pass too when TAA is
+    // off): the screen motion since the last frame, camera motion only (objects moving on their own are not blurred, and a character that follows the camera stays
+    // sharp). 12 taps along each pixel's motion, shutter (0..2) is the fraction of the motion blurred (0.5 = a 180 degree shutter), at most maxBlurPx long. Runs last,
+    // after TAA and depth of field. Skipped while dynamic resolution scales the scene or a view mode is on. About +0.3 ms at 720p while the camera moves. Takes effect from the next frame
+    void setMotionBlur(bool enabled, f32 shutter = 0.5f, f32 maxBlurPx = 20.0f);
+    bool motionBlurSupported() const; // same condition as softParticlesSupported()
     // Opt-in (off by default, no cost when off): depth of field (shaders/Dof.hlsl). Two fullscreen draws at the end of the main view's scene (a circle of confusion from the
     // depth, then a 16 tap disc gather), before bloom, so highlights bloom after being blurred. focusDistance (meters) is sharp; blur grows behind it up to maxBlurPx pixels
     // (at infinity) and in front of it up to the same; sharpZone (0..0.9) widens the sharp zone as a fraction of maxBlurPx. Pixels with no blur around cost two reads.

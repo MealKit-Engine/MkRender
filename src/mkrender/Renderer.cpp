@@ -46,6 +46,8 @@
 #include "g_SsaoAoPS.h"
 #include "g_SsaoBlurPS.h"
 #include "g_DofCocPS.h"
+#include "g_MotionBlurPS.h"
+#include "g_MotionBlurVS.h"
 #include "g_DofGatherPS.h"
 #include "g_DofVS.h"
 #include "g_TaaResolvePS.h"
@@ -321,6 +323,18 @@ struct DofPush {
 };
 static_assert(sizeof(DofPush) == 64);
 
+// shaders/MotionBlur.hlsl MbPush (push constants, 64 bytes)
+struct MbPush {
+    u32 ring = 0;
+    u32 pad0 = 0;
+    u32 current = 0;
+    u32 velocity = 0;
+    f32 viewport[4] = {};
+    f32 params[4] = {}; // shutter fraction, max length px
+    f32 pad1[4] = {};
+};
+static_assert(sizeof(MbPush) == 64);
+
 // Halton sequence (radical inverse in the given base), the sub-pixel jitter of the TAA
 static f32 halton(u32 index, u32 base) {
     f32 result = 0.0f, f = 1.0f;
@@ -421,6 +435,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc spriteDesc;
     mkrhi::Pipeline decalPipe; // shaders/Decal.hlsl (after opaque 3D, before sprites; far box faces, no depth test, reads the scene depth)
     mkrhi::PipelineDesc decalDesc;
+    mkrhi::Pipeline mbPipe; // shaders/MotionBlur.hlsl
+    mkrhi::PipelineDesc mbDesc;
     mkrhi::Pipeline dofCoc, dofGather; // shaders/Dof.hlsl
     mkrhi::PipelineDesc dofCocDesc, dofGatherDesc;
     mkrhi::Pipeline taaVelocity, taaResolve; // shaders/Taa.hlsl
@@ -547,6 +563,9 @@ struct Renderer::Impl {
     u32 ssaoSamples = 8;
     // TAA (setTaa): jittered main view projection, velocity + resolve passes in resolveScene, a ping-pong history
     // Depth of field (setDepthOfField): a circle of confusion target and a gathered output (both full size, made on first use)
+    bool motionBlur = false; // setMotionBlur: camera motion from the velocity pass
+    f32 mbShutter = 0.5f, mbMaxPx = 20.0f;
+    mkrhi::RenderTarget mbOut;
     bool dof = false;
     f32 dofFocus = 6.0f, dofBlur = 6.0f, dofSharp = 0.15f;
     mkrhi::RenderTarget dofCocTarget, dofOut;
@@ -574,7 +593,7 @@ struct Renderer::Impl {
     bool contact = false; // setContactShadows: the scene pass keeps its depth for the contact shadow pass
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
-    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa || dof; }
+    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa || dof || motionBlur; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -693,6 +712,7 @@ struct Renderer::Impl {
             {"Decal.hlsl", &decalPipe, &decalDesc, "VSMain", "PSMain", ""},
             {"Ssao.hlsl", &ssaoAo, &ssaoAoDesc, "VSMain", "PSAo", ""},
             {"Ssao.hlsl", &ssaoGtao, &ssaoGtaoDesc, "VSMain", "PSGtao", ""},
+            {"MotionBlur.hlsl", &mbPipe, &mbDesc, "VSMain", "PSBlur", ""},
             {"Dof.hlsl", &dofCoc, &dofCocDesc, "VSMain", "PSCoc", ""},
             {"Dof.hlsl", &dofGather, &dofGatherDesc, "VSMain", "PSGather", ""},
             {"Taa.hlsl", &taaVelocity, &taaVelocityDesc, "VSMain", "PSVelocity", ""},
@@ -948,6 +968,11 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.ps = {g_ContactShadowsPS, sizeof(g_ContactShadowsPS)};
     m->contactDesc = ao;
     m->contactPipe = m->device.createPipeline(m->contactDesc);
+    ao = m->ssaoAoDesc; // motion blur: one fullscreen draw into an HDR target
+    ao.vs = {g_MotionBlurVS, sizeof(g_MotionBlurVS)};
+    ao.ps = {g_MotionBlurPS, sizeof(g_MotionBlurPS)};
+    m->mbDesc = ao;
+    m->mbPipe = m->device.createPipeline(m->mbDesc);
     ao = m->ssaoAoDesc; // depth of field: two fullscreen draws into HDR targets
     ao.vs = {g_DofVS, sizeof(g_DofVS)};
     ao.ps = {g_DofCocPS, sizeof(g_DofCocPS)};
@@ -1573,8 +1598,8 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     if (mainView) {
         taaOn = taa && withShadows && sceneScale >= 0.999f && debugView == DebugView::None && device.depthTextureIndex(mainChain.scene) != 0;
         taaJitter[0] = taaJitter[1] = 0.0f;
+        if (taaOn || motionBlur) taaCurVP = p.viewProj; // the velocity pass (TAA and motion blur) reprojects with it
         if (taaOn) {
-            taaCurVP = p.viewProj;
             const u32 index = taaFrame % 8 + 1;
             taaJitter[0] = (halton(index, 2) - 0.5f) * 2.0f / std::max(1.0f, sceneViewport[2] * sceneScale);
             taaJitter[1] = (halton(index, 3) - 0.5f) * 2.0f / std::max(1.0f, sceneViewport[3] * sceneScale);
@@ -1854,6 +1879,7 @@ void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
     if (&chain == &mainChain) {
         for (mkrhi::RenderTarget& t : ssaoTarget) device.destroyRenderTarget(t), t = {};
         ssaoSize[0] = ssaoSize[1] = 0;
+        device.destroyRenderTarget(mbOut), mbOut = {};
         device.destroyRenderTarget(dofCocTarget), dofCocTarget = {};
         device.destroyRenderTarget(dofOut), dofOut = {};
         dofSize[0] = dofSize[1] = 0;
@@ -2074,14 +2100,19 @@ void Renderer::Impl::resolveScene() {
     // depth read like the AO, the rest after the scene target is finished
     bool resolveTaa = taaOn && depthOk && taaVelocity && taaResolve;
     bool resolveDof = dof && depthOk && dofCoc && dofGather && sceneScale >= 0.999f && debugView == DebugView::None;
-    if (resolveTaa && (!taaVel || taaSize[0] != w || taaSize[1] != h)) {
+    bool resolveMb = motionBlur && depthOk && taaVelocity && mbPipe && sceneScale >= 0.999f && debugView == DebugView::None;
+    const bool needVelocity = resolveTaa || resolveMb;
+    if (needVelocity && (!taaVel || taaSize[0] != w || taaSize[1] != h)) {
         device.destroyRenderTarget(taaVel);
-        for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t);
+        for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t), t = {};
+        device.destroyRenderTarget(mbOut), mbOut = {};
         taaVel = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
-        for (mkrhi::RenderTarget& t : taaOut) t = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
         taaSize[0] = w, taaSize[1] = h;
         taaHistoryValid = false;
     }
+    if (resolveTaa && (!taaOut[0] || !taaOut[1]))
+        for (mkrhi::RenderTarget& t : taaOut) t = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+    if (resolveMb && !mbOut) mbOut = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
     if (resolveDof && (!dofCocTarget || dofSize[0] != w || dofSize[1] != h)) {
         device.destroyRenderTarget(dofCocTarget);
         device.destroyRenderTarget(dofOut);
@@ -2090,10 +2121,11 @@ void Renderer::Impl::resolveScene() {
         dofSize[0] = w, dofSize[1] = h;
     }
     resolveTaa = resolveTaa && taaVel && taaOut[0] && taaOut[1];
+    resolveMb = resolveMb && taaVel && mbOut;
     resolveDof = resolveDof && dofCocTarget && dofOut;
     TaaPush taaPush;
-    bool taaReady = false;
-    if (resolveTaa) {
+    bool taaReady = false; // the velocity pass runs (TAA or motion blur needs it)
+    if (resolveTaa || resolveMb) {
         struct TaaConstants { f32 cur[16], prev[16]; } constants;
         std::memcpy(constants.cur, taaCurVP.m, sizeof(constants.cur));
         std::memcpy(constants.prev, taaHistoryValid ? taaPrevVP.m : taaCurVP.m, sizeof(constants.prev));
@@ -2142,7 +2174,7 @@ void Renderer::Impl::resolveScene() {
         stats.drawCalls += (taaReady ? 1 : 0) + (resolveDof ? 1 : 0);
     }
     cmd.endTarget(mainChain.scene);
-    if (taaReady) {
+    if (taaReady && resolveTaa) {
         const u32 write = taaWrite ^ 1u; // the history is what the last frame wrote (taaWrite)
         taaPush.current = device.textureIndex(device.renderTargetTexture(mainChain.scene));
         taaPush.textures[0] = device.textureIndex(device.renderTargetTexture(taaOut[taaWrite]));
@@ -2157,11 +2189,13 @@ void Renderer::Impl::resolveScene() {
         stats.drawCalls += 1;
         mainChain.display = taaOut[write];
         taaWrite = write;
+        taaFrame++;
+    }
+    if (taaReady) {
         taaPrevVP = taaCurVP;
         taaHistoryValid = true;
-        taaFrame++;
-    } else if (!taaOn) {
-        taaHistoryValid = false; // the history is stale once TAA was off for a frame
+    } else if (!taaOn && !resolveMb) {
+        taaHistoryValid = false; // the history is stale once TAA and motion blur were off for a frame
     }
     if (resolveDof) {
         dofPush.current = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
@@ -2175,6 +2209,23 @@ void Renderer::Impl::resolveScene() {
         cmd.endTarget(dofOut);
         stats.drawCalls += 1;
         mainChain.display = dofOut;
+    }
+    if (resolveMb && taaReady) {
+        MbPush mb;
+        mb.ring = device.uploadBufferIndex();
+        mb.current = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
+        mb.velocity = device.textureIndex(device.renderTargetTexture(taaVel));
+        for (u32 i = 0; i < 4; ++i) mb.viewport[i] = depthViewport[i];
+        mb.params[0] = mbShutter, mb.params[1] = mbMaxPx;
+        cmd.beginTarget(mbOut, nullptr, 0.0f);
+        cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
+        cmd.setPipeline(mbPipe);
+        cmd.useTextures({mb.current, mb.velocity});
+        cmd.pushConstants(&mb, sizeof(mb));
+        cmd.draw(3, 1);
+        cmd.endTarget(mbOut);
+        stats.drawCalls += 1;
+        mainChain.display = mbOut;
     }
     PostParams post = sceneParams.post;
     if (debugView != DebugView::None) post.toneMapping = false; // view modes keep colors as is
@@ -2446,6 +2497,15 @@ void Renderer::drawDecals(const Decal* decals, u32 count) {
     cmd.setPipeline(m->scenePipeline());
     m->stats.drawCalls += 1;
 }
+
+void Renderer::setMotionBlur(bool enabled, f32 shutter, f32 maxBlurPx) {
+    if (!m) return;
+    m->motionBlur = enabled;
+    m->mbShutter = std::clamp(shutter, 0.0f, 2.0f);
+    m->mbMaxPx = std::clamp(maxBlurPx, 2.0f, 64.0f);
+}
+
+bool Renderer::motionBlurSupported() const { return softParticlesSupported(); }
 
 void Renderer::setDepthOfField(bool enabled, f32 focusDistance, f32 maxBlurPx, f32 sharpZone) {
     if (!m) return;

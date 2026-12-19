@@ -360,7 +360,7 @@ float3 reflection(FrameConstants f, float3 r, float roughness, uint probe)
 // Shadow of a spot or point light from the local shadow atlas (Renderer::planLocalShadows): slot is the light's first tile, a point light picks one of its six cube faces by the
 // major axis of the direction from the light. The receiver is pushed along its normal by about 1.5 texels (the world size of a texel grows with the distance) and compared
 // with the stored depth by four bilinear gathers (4x4 texels), like the sun's. Outside the tile (the light's frustum has a small margin) it is lit. WebGPU: no local shadows
-float localShadow(FrameConstants f, ByteAddressBuffer b, uint slot, float3 lightPos, float3 worldPos, float3 n, bool isPointLight)
+float localShadow(FrameConstants f, ByteAddressBuffer b, uint slot, float3 lightPos, float3 worldPos, float3 n, bool isPointLight, float lightSize)
 {
 #if MKRHI_WEBGPU
     return 1.0;
@@ -383,12 +383,55 @@ float localShadow(FrameConstants f, ByteAddressBuffer b, uint slot, float3 light
     if (clip.w <= 1e-4)
         return 1.0;
     float2 tileUv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
-    float margin = 2.0 / prm.z;
-    if (any(tileUv < margin) || any(tileUv > 1.0 - margin))
-        return 1.0;
     float2 dims = prm.z / rect.zw; // atlas size in texels
     float2 texel = (rect.xy + tileUv * rect.zw) * dims - 0.5;
     float receiver = clip.z / clip.w * 1.004; // reversed-Z perspective: closer to the light = larger; a relative bias
+    // Soft edges (lightSize > 0, the light's radius in meters): PCSS. A blocker search around the pixel gives the average blocker distance, the penumbra
+    // width follows from similar triangles (lightSize * (receiver - blocker) / blocker), and a rotated disk of bilinear taps of that radius filters it.
+    // clip.w is the distance along the face axis (the linear depth), and the texel's world size there is prm.x * clip.w
+    float radius = 1.0;
+    if (lightSize > 0.0)
+    {
+        float texelWorld = prm.x * clip.w;
+        float searchR = clamp(lightSize / texelWorld, 1.5, 12.0);
+        float angle = frac(sin(dot(floor(texel), float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+        float sumZ = 0.0, count = 0.0;
+        [unroll] for (uint k = 0; k < 8; ++k)
+        {
+            float a = angle + float(k) * 2.3999632, r = sqrt((float(k) + 0.5) / 8.0) * searchR;
+            float2 t = texel + 1.0 + float2(cos(a), sin(a)) * r;
+            float4 s = mkGatherRed2D(f.lights.w, g_linearClamp, (floor(t) + 1.0) / dims);
+            [unroll] for (uint c = 0; c < 4; ++c)
+            {
+                if (s[c] > receiver)
+                {
+                    sumZ += prm.y * prm.w / (s[c] * (prm.w - prm.y) + prm.y); // linear depth of the blocker
+                    count += 1.0;
+                }
+            }
+        }
+        if (count < 0.5)
+            return 1.0;
+        float blockerZ = sumZ / count;
+        radius = clamp(lightSize * max(clip.w - blockerZ, 0.0) / (max(blockerZ, 1e-3) * texelWorld), 1.0, 12.0);
+    }
+    float margin = (radius + 1.5) / prm.z;
+    if (any(tileUv < margin) || any(tileUv > 1.0 - margin))
+        return 1.0;
+    if (lightSize > 0.0)
+    {
+        float angle = frac(sin(dot(floor(texel), float2(78.233, 12.9898))) * 43758.5453) * 6.2831853;
+        float lit = 0.0;
+        [unroll] for (uint k = 0; k < 12; ++k)
+        {
+            float a = angle + float(k) * 2.3999632, r = sqrt((float(k) + 0.5) / 12.0) * radius;
+            float2 t = texel + float2(cos(a), sin(a)) * r;
+            float2 base = floor(t), w = t - base;
+            float4 s = mkShadowGather(f.lights.w, (base + 1.0) / dims, receiver);
+            lit += lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y);
+        }
+        return lit / 12.0;
+    }
     float lit = 0.0;
     [unroll] for (uint i = 0; i < 4; ++i)
     {
@@ -437,7 +480,7 @@ float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worl
     }
     uint shadowSlot = b.Load(o + 48);
     if (shadowSlot != 0xFFFFFFFFu && atten > 0.0)
-        atten *= localShadow(f, b, shadowSlot, pr.xyz, worldPos, n, cone == 0u);
+        atten *= localShadow(f, b, shadowSlot, pr.xyz, worldPos, n, cone == 0u, asfloat(b.Load(o + 52)));
 #if LIGHTING_MODEL == 1
     // Toon: diffuse via the ramp (same color steps as the sun), no highlight
     float3 ramp = mkSampleLevel2D(f.style.x, g_linearClamp, float2(saturate(dot(n, l) * 0.5 + 0.5), 0.5), 0).rgb;

@@ -433,6 +433,7 @@ struct Renderer::Impl {
         Mat4 viewProj;
         u32 tile = 0;      // index in the atlas (column tile % 4, row tile / 4)
         f32 texelPerMeter; // world size of a texel one meter from the light
+        f32 zNear = 0.0f, zFar = 0.0f;
         u64 frameOffset = 0; // frame constants with only viewProj changed (vertex shader of the shadow pass)
     };
     std::vector<LocalShadow> localShadows; // this frame's
@@ -1449,6 +1450,8 @@ void Renderer::Impl::planLocalShadows(const FrameParams& p, std::vector<u32>& sl
             ls.viewProj = lookAtLH(l.position, l.position + dir, up) * perspectiveReversedZ(2.0f * std::atan(tanHalf), 1.0f, zNear, l.range);
             ls.tile = used + face;
             ls.texelPerMeter = 2.0f * tanHalf / static_cast<f32>(size);
+            ls.zNear = zNear;
+            ls.zFar = l.range;
             localShadows.push_back(ls);
         }
         used += need;
@@ -1529,7 +1532,8 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
             f32 direction[3];
             u32 cone; // cos(outer), cos(inner) as two 16-bit unorm values (0 = point light)
             u32 shadow; // first tile of the light in the local shadow table (a point light uses six), 0xFFFFFFFF = no shadow
-            u32 pad[3];
+            f32 shadowSize; // light radius in meters for soft shadow edges (0 = fixed filter)
+            u32 pad[2];
         };
         static_assert(sizeof(LightGpu) == 64);
         std::vector<u32> slotOf(frameLights.size(), 0xFFFFFFFFu);
@@ -1539,7 +1543,8 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         u32 lightIndex = 0;
         for (const PointLight& l : frameLights)
         {
-            LightGpu g{{l.position.x, l.position.y, l.position.z}, std::max(l.range, 1e-3f), {l.color.x, l.color.y, l.color.z}, 0, {0.0f, -1.0f, 0.0f}, 0, slotOf[lightIndex++], {0, 0, 0}};
+            LightGpu g{{l.position.x, l.position.y, l.position.z}, std::max(l.range, 1e-3f), {l.color.x, l.color.y, l.color.z}, 0, {0.0f, -1.0f, 0.0f}, 0, slotOf[lightIndex], std::max(l.shadowSize, 0.0f), {0, 0}};
+            ++lightIndex;
             if (l.outerAngle > 0.0f) {
                 const f32 outer = std::min(l.outerAngle, 1.55f), inner = std::clamp(l.innerAngle, 0.0f, outer);
                 const auto unorm = [](f32 v) { return static_cast<u32>(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f)); };
@@ -1560,7 +1565,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
                 struct LocalShadowGpu {
                     f32 viewProj[16];
                     f32 rect[4]; // atlas uv offset x, y, size x, y
-                    f32 params[4]; // texel world size per meter, 0, tile size in texels, 0
+                    f32 params[4]; // texel world size per meter, near plane, tile size in texels, far plane
                 };
                 static_assert(sizeof(LocalShadowGpu) == 96);
                 const u32 rows = (localTargetSlots + 3) / 4;
@@ -1571,7 +1576,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
                     std::memcpy(g.viewProj, &ls.viewProj.m[0][0], sizeof(g.viewProj));
                     g.rect[0] = static_cast<f32>(ls.tile % 4) / 4.0f, g.rect[1] = static_cast<f32>(ls.tile / 4) / static_cast<f32>(rows);
                     g.rect[2] = 0.25f, g.rect[3] = 1.0f / static_cast<f32>(rows);
-                    g.params[0] = ls.texelPerMeter, g.params[1] = 0.0f, g.params[2] = static_cast<f32>(localTargetSize), g.params[3] = 0.0f;
+                    g.params[0] = ls.texelPerMeter, g.params[1] = ls.zNear, g.params[2] = static_cast<f32>(localTargetSize), g.params[3] = ls.zFar;
                 }
                 u64 shadowOffset = 0;
                 const u64 shadowBytes = shadowTable.size() * sizeof(LocalShadowGpu);

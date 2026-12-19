@@ -176,6 +176,9 @@ struct PointLight {
     // Casts shadows (needs ShadowSettings::localSlots > 0): a spot light takes one tile of the local shadow atlas, a point light six (cube faces). The nearest lights in
     // front of the camera get tiles first; the rest are lit without shadows
     bool castShadow = false;
+    // Soft shadow edges: the light's radius in meters (0 = the plain 4x4 filter). The penumbra widens with the distance between blocker and receiver (PCSS: blocker search, then a
+    // disk filter), a cost of about 8 + 12 shadow map reads per lit pixel instead of 4
+    f32 shadowSize = 0.0f;
 };
 inline constexpr u32 kMaxPointLights = 255;      // per frame (8-bit index, beyond this from the front)
 inline constexpr u32 kMaxForwardPlusLights = 16384; // per frame while Forward+ is on, ForwardPlusSettings::maxLights picks the real limit (the cluster lists use 32-bit indices)

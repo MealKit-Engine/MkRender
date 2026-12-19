@@ -418,6 +418,7 @@ constexpr Shot kShots[] = {
     {"spot_shadow", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 3},
     {"point_light_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 4},
     {"point_shadow", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 5},
+    {"point_shadow_soft", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 6},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
@@ -477,7 +478,8 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
             spot.range = 10.0f;
             spot.color = {60.0f, 55.0f, 45.0f};
             spot.outerAngle = spot.innerAngle = 0.0f;
-            spot.castShadow = shot.spot == 5;
+            spot.castShadow = shot.spot >= 5;
+            spot.shadowSize = shot.spot == 6 ? 0.4f : 0.0f; // point_shadow_soft: a 0.4 m light (PCSS)
         }
         lights = {spot};
         f.lights = lights.data();
@@ -703,6 +705,7 @@ int main(int argc, char** argv) {
     Image sssOff;    // subsurface_off's capture, compared with subsurface
     Image spotLit;   // spot_light's capture, compared with spot_shadow
     Image pointPlain; // point_light_plain's capture, compared with point_shadow
+    Image pointHard;  // point_shadow's capture, compared with point_shadow_soft
     Image hardParticles; // particles_hard's capture, compared with particles_soft
     Image litPbr, litToon, litClusters, fine200; // lit_pbr / lit_toon / lit_clusters: the cluster shots must match the per-object picks
     // Pixels where a channel differs by more than 8 (the golden tolerance)
@@ -755,7 +758,7 @@ int main(int argc, char** argv) {
         renderer.setContactShadows(shot.contact, 0.8f, 1.0f);
         renderer.setHatching(shot.hatch);
         ShadowSettings shadows = renderer.shadows();
-        shadows.localSlots = shot.spot == 3 || shot.spot == 5 ? 6 : 0;
+        shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;
         renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
@@ -908,6 +911,21 @@ int main(int argc, char** argv) {
             }
             const bool ok = darker >= 300 && darker < static_cast<size_t>(kWidth) * kHeight / 3 && brighter < 80;
             std::printf("%s toon_hatch: %zu pixels darker, %zu brighter than lit_toon (expected 300 up to a third of the image darker, almost none brighter)\n", ok ? "OK  " : "FAIL", darker, brighter);
+            failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "point_shadow") == 0) pointHard = captured.image;
+        if (std::strcmp(shot.name, "point_shadow_soft") == 0 && !pointHard.rgba.empty() && !pointPlain.rgba.empty()) {
+            // The soft edges change the penumbra only: some pixels differ from the fixed filter, and the shadow is still there
+            size_t differ = 0, darker = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < pointHard.rgba.size() && i + 3 < pointPlain.rgba.size(); i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int h = pointHard.rgba[i] + pointHard.rgba[i + 1] + pointHard.rgba[i + 2];
+                const int p = pointPlain.rgba[i] + pointPlain.rgba[i + 1] + pointPlain.rgba[i + 2];
+                differ += std::abs(a - h) > 6 ? 1 : 0;
+                darker += a < p - 20 ? 1 : 0;
+            }
+            const bool ok = differ >= 200 && darker >= 300;
+            std::printf("%s point_shadow_soft: %zu pixels differ from point_shadow, %zu darker than point_light_plain (expected at least 200 and 300)\n", ok ? "OK  " : "FAIL", differ, darker);
             failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "point_light_plain") == 0) pointPlain = captured.image;

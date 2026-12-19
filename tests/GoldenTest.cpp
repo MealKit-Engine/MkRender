@@ -375,6 +375,7 @@ struct Shot {
     f32 glowTime = -1.0f;         // 3D: a box with an animated emissive (kMaterialGlow) at this view time (seconds); negative = none
     bool ssao = false;            // 3D: Renderer::setAmbientOcclusion(true)
     bool distortion = false;      // 3D: a shockwave ring and a heat haze disc (DrawList::addDistortion)
+    bool shafts = false;          // 3D: Renderer::setLightShafts(true) with the sun just above the top of the view
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -395,6 +396,7 @@ constexpr Shot kShots[] = {
     {"glow_pulse_high", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, 0.25f}, // sine at its top
     {"glow_pulse_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, 0.75f},  // and at its bottom
     {"distortion", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, true}, // the default scene bent
+    {"light_shafts", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, true},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
@@ -432,6 +434,7 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.lights = lights.data();
         f.lightCount = static_cast<u32>(lights.size());
     }
+    if (shot.shafts) f.sunDirection = normalize(Vec3{-1.5f, 3.9f, 8.0f} - Vec3{3.8f, 3.2f, -5.2f}); // right behind the top of the pillar fill() adds
     f.debugView = shot.view;
     f.time = shot.glowTime >= 0.0f ? shot.glowTime : 0.0f; // wind and anything time based stay still, except the pulse shots
     return f;
@@ -442,6 +445,7 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     else if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);
+    if (shot.shafts) list.add(ids.box, {{-1.5f, 1.8f, 8.0f}, rgba(255, 255, 255), {}, {0.25f, 2.1f, 0.25f}}); // a tall pillar the sun sits behind
     if (shot.glowTime >= 0.0f) list.add(ids.glowPulseBox, {{1.9f, 0.4f, -0.2f}, rgba(255, 255, 255), {}, {0.6f, 0.6f, 0.6f}});
     if (shot.distortion) {
         Distortion ring;
@@ -670,6 +674,10 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.shafts && !renderer.lightShaftsSupported()) {
+            std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.ssao && !renderer.ambientOcclusionSupported()) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
@@ -682,6 +690,7 @@ int main(int argc, char** argv) {
         renderer.setSoftParticles(shot.soft);
         renderer.setDecals(shot.decals);
         renderer.setAmbientOcclusion(shot.ssao);
+        renderer.setLightShafts(shot.shafts);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
         if (shot.coarse) {
@@ -779,6 +788,15 @@ int main(int argc, char** argv) {
             const bool changed = count >= 1000 && count < static_cast<size_t>(kWidth) * kHeight / 2;
             std::printf("%s distortion: %zu pixels differ from lit_pbr (expected 1000 up to half of the image)\n", changed ? "OK  " : "FAIL", count);
             failures += changed ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "light_shafts") == 0 && !litPbr.rgba.empty()) {
+            // The same scene as lit_pbr under a different sun: not comparable pixel for pixel, so only that shafts add light somewhere
+            size_t brighter = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < litPbr.rgba.size(); i += 4)
+                brighter += captured.image.rgba[i] > litPbr.rgba[i] + 12 ? 1 : 0;
+            const bool added = brighter >= 1000;
+            std::printf("%s light_shafts: %zu pixels brighter than lit_pbr (expected at least 1000)\n", added ? "OK  " : "FAIL", brighter);
+            failures += added ? 0 : 1;
         }
         if (std::strcmp(shot.name, "ssao") == 0 && !litPbr.rgba.empty()) {
             // The same scene as lit_pbr: the occlusion changes some pixels (contact shadows), not most of the image

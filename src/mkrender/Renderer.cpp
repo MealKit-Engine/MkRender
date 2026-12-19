@@ -42,6 +42,9 @@
 #include "g_SsaoBlurPS.h"
 #include "g_SsaoCompositePS.h"
 #include "g_SsaoVS.h"
+#include "g_ShaftCompositePS.h"
+#include "g_ShaftMarchPS.h"
+#include "g_ShaftVS.h"
 #include "g_UberPS.h"
 #include "g_UiPS.h"
 #include "g_UiVS.h"
@@ -244,6 +247,19 @@ struct SsaoPush {
 };
 static_assert(sizeof(SsaoPush) == 64);
 
+// shaders/Shafts.hlsl ShaftPush (push constants, 64 bytes)
+struct ShaftPush {
+    u32 ring = 0;
+    u32 frameOffset = 0;
+    u32 depthTexture = 0;
+    u32 source = 0;
+    f32 viewport[4] = {};
+    f32 params[4] = {}; // sun screen position x, y (0..1 across the viewport), intensity, length
+    f32 targetSize[2] = {};
+    f32 fade[2] = {};
+};
+static_assert(sizeof(ShaftPush) == 64);
+
 // shaders/Post.hlsl PostConstants (upload ring, 96 bytes)
 struct PostConstants {
     f32 exposure[4]; // exposure scale, bloom strength, vignette strength, vignette softness
@@ -335,6 +351,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc decalDesc;
     mkrhi::Pipeline ssaoAo, ssaoBlur, ssaoComposite; // shaders/Ssao.hlsl (the first two draw into half resolution targets, the last multiplies into the scene)
     mkrhi::PipelineDesc ssaoAoDesc, ssaoBlurDesc, ssaoCompositeDesc;
+    mkrhi::Pipeline shaftMarch, shaftComposite; // shaders/Shafts.hlsl (quarter resolution march, additive composite into the scene)
+    mkrhi::PipelineDesc shaftMarchDesc, shaftCompositeDesc;
     mkrhi::Pipeline sky; // skybox (fullscreen triangle, before 3D without depth)
     mkrhi::PipelineDesc skyDesc;
     struct Environment {
@@ -432,7 +450,11 @@ struct Renderer::Impl {
     u32 ssaoSamples = 8;
     mkrhi::RenderTarget ssaoTarget[2]; // half resolution of the main chain (created on first use, destroyed with the chain)
     u32 ssaoSize[2] = {};
-    bool keepDepth() const { return softParticles || decals || ssao; }
+    bool shafts = false; // setLightShafts: the scene pass keeps its depth for the march
+    f32 shaftIntensity = 0.5f, shaftLength = 0.8f;
+    mkrhi::RenderTarget shaftTarget; // quarter resolution of the main chain (created on first use, destroyed with the chain)
+    u32 shaftSize[2] = {};
+    bool keepDepth() const { return softParticles || decals || ssao || shafts; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -551,6 +573,8 @@ struct Renderer::Impl {
             {"Ssao.hlsl", &ssaoAo, &ssaoAoDesc, "VSMain", "PSAo", ""},
             {"Ssao.hlsl", &ssaoBlur, &ssaoBlurDesc, "VSMain", "PSBlur", ""},
             {"Ssao.hlsl", &ssaoComposite, &ssaoCompositeDesc, "VSMain", "PSComposite", ""},
+            {"Shafts.hlsl", &shaftMarch, &shaftMarchDesc, "VSMain", "PSMarch", ""},
+            {"Shafts.hlsl", &shaftComposite, &shaftCompositeDesc, "VSMain", "PSComposite", ""},
             {"Ui.hlsl", &ui, &uiDesc, "VSMain", "PSMain", ""},
             {"Post.hlsl", &bloomDown, &bloomDownDesc, "VSMain", "PSBloomDown", ""},
             {"Post.hlsl", &bloomUp, &bloomUpDesc, "VSMain", "PSBloomUp", ""},
@@ -770,6 +794,18 @@ bool Renderer::init(const RendererDesc& desc) {
     m->ssaoAo = m->device.createPipeline(m->ssaoAoDesc);
     m->ssaoBlur = m->device.createPipeline(m->ssaoBlurDesc);
     m->ssaoComposite = m->device.createPipeline(m->ssaoCompositeDesc);
+    // Light shafts: the march writes an HDR target, the composite adds into the scene (premultiplied blend with alpha 0)
+    ao.vs = {g_ShaftVS, sizeof(g_ShaftVS)};
+    ao.target = mkrhi::Target::Hdr;
+    ao.premultipliedBlend = false;
+    ao.ps = {g_ShaftMarchPS, sizeof(g_ShaftMarchPS)};
+    m->shaftMarchDesc = ao;
+    ao.target = mkrhi::Target::Scene;
+    ao.premultipliedBlend = true;
+    ao.ps = {g_ShaftCompositePS, sizeof(g_ShaftCompositePS)};
+    m->shaftCompositeDesc = ao;
+    m->shaftMarch = m->device.createPipeline(m->shaftMarchDesc);
+    m->shaftComposite = m->device.createPipeline(m->shaftCompositeDesc);
     // Post: fullscreen triangle (no vertex buffer/depth). The bloom chain is HDR, the uber pass targets the back buffer/Ldr targets
     mkrhi::PipelineDesc post;
     post.vs = {g_PostVS, sizeof(g_PostVS)};
@@ -1501,6 +1537,8 @@ void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
     if (&chain == &mainChain) {
         for (mkrhi::RenderTarget& t : ssaoTarget) device.destroyRenderTarget(t), t = {};
         ssaoSize[0] = ssaoSize[1] = 0;
+        device.destroyRenderTarget(shaftTarget), shaftTarget = {};
+        shaftSize[0] = shaftSize[1] = 0;
     }
     chain.scene = device.createRenderTarget(width, height, mkrhi::TargetKind::Scene);
     chain.width = width;
@@ -2038,6 +2076,66 @@ void Renderer::drawAmbientOcclusion() {
 void Renderer::drawDistortions(const Distortion* distortions, u32 count) {
     if (!m || !m->inFrame || m->sceneResolved || !distortions) return; // the main view only: offscreen views draw after resolveScene
     for (u32 i = 0; i < count && m->distortions.size() < kMaxDistortionsPerFrame; ++i) m->distortions.push_back(distortions[i]);
+}
+
+void Renderer::setLightShafts(bool enabled, f32 intensity, f32 length) {
+    if (!m) return;
+    m->shafts = enabled;
+    m->shaftIntensity = std::clamp(intensity, 0.0f, 4.0f);
+    m->shaftLength = std::clamp(length, 0.1f, 1.0f);
+}
+
+bool Renderer::lightShaftsSupported() const { return softParticlesSupported(); }
+
+// The sun's screen position comes from the view-projection of the direction alone (a point at infinity), so it works with the sun far off screen. A sun behind
+// the camera (direction · forward <= 0) or far outside the screen gives no shafts
+void Renderer::drawLightShafts() {
+    if (!m || !m->inFrame || !m->shafts || m->shaftIntensity <= 0.0f || !m->depthTarget || m->depthTarget.id != m->mainChain.scene.id) return;
+    const f32 (*vp)[4] = m->sceneParams.viewProj.m;
+    const Vec3 d = normalize(m->sceneParams.sunDirection);
+    const f32 cw = d.x * vp[0][3] + d.y * vp[1][3] + d.z * vp[2][3];
+    const f32 cx = d.x * vp[0][0] + d.y * vp[1][0] + d.z * vp[2][0];
+    const f32 cy = d.x * vp[0][1] + d.y * vp[1][1] + d.z * vp[2][1];
+    const f32 forward = cw / std::max(1e-6f, std::sqrt(vp[0][3] * vp[0][3] + vp[1][3] * vp[1][3] + vp[2][3] * vp[2][3]));
+    if (cw <= 1e-4f || forward <= 0.05f) return;
+    const f32 sunX = cx / cw * 0.5f + 0.5f, sunY = 0.5f - cy / cw * 0.5f;
+    const f32 outside = std::max({-sunX, sunX - 1.0f, -sunY, sunY - 1.0f, 0.0f}); // how far outside the screen, in screen sizes
+    const f32 fade = std::clamp(1.0f - outside / 0.75f, 0.0f, 1.0f) * std::clamp(forward / 0.3f, 0.0f, 1.0f);
+    if (fade <= 0.0f) return;
+    m->ensureScene();
+    Impl::PostChain& chain = m->mainChain;
+    const u32 w = std::max(1u, chain.width >> 2), h = std::max(1u, chain.height >> 2);
+    if (!m->shaftTarget) { // created inside the frame like the bloom chain
+        m->shaftTarget = m->device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+        m->shaftSize[0] = w, m->shaftSize[1] = h;
+    }
+    if (!m->shaftTarget) return;
+    mkrhi::CommandList& cmd = m->device.cmd();
+    ShaftPush push;
+    push.ring = m->device.uploadBufferIndex();
+    push.frameOffset = static_cast<u32>(m->frameOffset);
+    push.depthTexture = m->device.depthTextureIndex(m->depthTarget);
+    for (u32 i = 0; i < 4; ++i) push.viewport[i] = m->depthViewport[i];
+    push.params[0] = sunX, push.params[1] = sunY, push.params[2] = m->shaftIntensity, push.params[3] = m->shaftLength;
+    push.targetSize[0] = static_cast<f32>(m->shaftSize[0]), push.targetSize[1] = static_cast<f32>(m->shaftSize[1]);
+    push.fade[0] = fade;
+
+    cmd.beginDepthRead(m->depthTarget);
+    cmd.beginTarget(m->shaftTarget, nullptr, 0.0f);
+    cmd.setViewport(0.0f, 0.0f, push.targetSize[0], push.targetSize[1]);
+    cmd.setPipeline(m->shaftMarch);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.draw(3, 1);
+    cmd.endTarget(m->shaftTarget);
+    cmd.endDepthRead(m->depthTarget);
+    cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+    cmd.setPipeline(m->shaftComposite);
+    push.source = m->device.textureIndex(m->device.renderTargetTexture(m->shaftTarget));
+    cmd.useTextures({push.source});
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.draw(3, 1);
+    cmd.setPipeline(m->scenePipeline());
+    m->stats.drawCalls += 2;
 }
 
 bool Renderer::softParticlesSupported() const { return m && m->device.depthTextureIndex(m->mainChain.scene) != 0; }

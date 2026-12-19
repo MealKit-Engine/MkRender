@@ -426,6 +426,12 @@ public:
     // darkening (1 = default), samples (4-16) trades noise for GPU time: about 0.06 ms per sample at 720p on integrated graphics. Main view only (offscreen targets get none). Takes effect from the next frame's scene pass. Its GPU time counts in the opaque pass
     void setAmbientOcclusion(bool enabled, f32 radius = 0.6f, f32 strength = 1.0f, u32 samples = 8);
     bool ambientOcclusionSupported() const; // same condition as softParticlesSupported()
+    // Opt-in (off by default, no cost when off): sun light shafts (shaders/Shafts.hlsl). Keeps the scene pass's depth, then two fullscreen draws (a 24 step march toward
+    // the sun at quarter resolution, one additive composite) put glow into the sky around objects in front of the sun, tinted by FrameParams::sunColor. intensity scales
+    // the glow, length is how much of the way to the sun the march covers (0..1). Main view only; none when the sun is behind the camera, fading as it leaves the screen.
+    // Takes effect from the next frame's scene pass. Its GPU time counts in the opaque pass
+    void setLightShafts(bool enabled, f32 intensity = 0.5f, f32 length = 0.8f);
+    bool lightShaftsSupported() const; // same condition as softParticlesSupported()
     // Opt-in (off by default; off costs a branch in the light loop): Forward+ (docs/DECISIONS.md 2026-12-17, notes/archive/FORWARD_PLUS_DESIGN_2026-12-17.md).
     // A compute pass before the scene pass lists the point lights that touch each cluster of the view (screen tiles × exponential depth slices) and
     // the pixel shader lights from its cluster's list instead of the 8 per-object picks, so a frame can have up to kMaxForwardPlusLights lights.
@@ -463,6 +469,8 @@ public:
     void drawDistortions(const Distortion* distortions, u32 count);
     // Ambient occlusion (DrawList::submit calls it after opaque 3D, before decals). Needs setAmbientOcclusion(true) from an earlier frame
     void drawAmbientOcclusion();
+    // Light shafts (DrawList::submit calls it after ambient occlusion, before decals). Needs setLightShafts(true) from an earlier frame
+    void drawLightShafts();
     // Color grading LUT (render::loadCubeLut): rgb sRGB values of kLutSize³ cells (red changes fastest). The index is PostParams::lut.
     // Not deleted: the user (ModelCache) reuses the index for the same file
     u32 createLut(const f32* rgb);

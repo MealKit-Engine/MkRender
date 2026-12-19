@@ -20,6 +20,8 @@
 #include "g_ForwardToonPS.h"
 #include "g_ForwardUnlitPS.h"
 #include "g_ForwardVS.h"
+#include "g_ContactShadowsPS.h"
+#include "g_ContactShadowsVS.h"
 #include "g_EdgeOutlinePS.h"
 #include "g_EdgeOutlineVS.h"
 #include "g_OutlinePS.h"
@@ -274,6 +276,17 @@ struct OutlinePush {
 };
 static_assert(sizeof(OutlinePush) == 64);
 
+// shaders/ContactShadows.hlsl ContactPush (push constants, 48 bytes)
+struct ContactPush {
+    u32 ring = 0;
+    u32 frameOffset = 0;
+    u32 depthTexture = 0;
+    u32 steps = 16;
+    f32 viewport[4] = {};
+    f32 params[4] = {}; // ray length, strength, thickness
+};
+static_assert(sizeof(ContactPush) == 48);
+
 // shaders/Post.hlsl PostConstants (upload ring, 96 bytes)
 struct PostConstants {
     f32 exposure[4]; // exposure scale, bloom strength, vignette strength, vignette softness
@@ -369,6 +382,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc shaftMarchDesc, shaftCompositeDesc;
     mkrhi::Pipeline edgePipe; // shaders/Outline.hlsl (one fullscreen draw into the scene)
     mkrhi::PipelineDesc edgeDesc;
+    mkrhi::Pipeline contactPipe; // shaders/ContactShadows.hlsl (one fullscreen draw into the scene)
+    mkrhi::PipelineDesc contactDesc;
     mkrhi::Pipeline sky; // skybox (fullscreen triangle, before 3D without depth)
     mkrhi::PipelineDesc skyDesc;
     struct Environment {
@@ -473,7 +488,10 @@ struct Renderer::Impl {
     bool edge = false; // setEdgeOutline: the scene pass keeps its depth for the edge pass
     f32 edgeWidth = 1.0f, edgeThreshold = 0.5f, edgeOpacity = 1.0f;
     Vec3 edgeColor{0.02f, 0.02f, 0.03f};
-    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge; }
+    bool contact = false; // setContactShadows: the scene pass keeps its depth for the contact shadow pass
+    f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
+    u32 contactSteps = 12;
+    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -595,6 +613,7 @@ struct Renderer::Impl {
             {"Shafts.hlsl", &shaftMarch, &shaftMarchDesc, "VSMain", "PSMarch", ""},
             {"Shafts.hlsl", &shaftComposite, &shaftCompositeDesc, "VSMain", "PSComposite", ""},
             {"Outline.hlsl", &edgePipe, &edgeDesc, "VSMain", "PSMain", ""},
+            {"ContactShadows.hlsl", &contactPipe, &contactDesc, "VSMain", "PSMain", ""},
             {"Ui.hlsl", &ui, &uiDesc, "VSMain", "PSMain", ""},
             {"Post.hlsl", &bloomDown, &bloomDownDesc, "VSMain", "PSBloomDown", ""},
             {"Post.hlsl", &bloomUp, &bloomUpDesc, "VSMain", "PSBloomUp", ""},
@@ -831,6 +850,11 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.ps = {g_EdgeOutlinePS, sizeof(g_EdgeOutlinePS)};
     m->edgeDesc = ao;
     m->edgePipe = m->device.createPipeline(m->edgeDesc);
+    // Contact shadows: one draw into the scene (premultiplied (0, 0, 0, a) darkens)
+    ao.vs = {g_ContactShadowsVS, sizeof(g_ContactShadowsVS)};
+    ao.ps = {g_ContactShadowsPS, sizeof(g_ContactShadowsPS)};
+    m->contactDesc = ao;
+    m->contactPipe = m->device.createPipeline(m->contactDesc);
     // Post: fullscreen triangle (no vertex buffer/depth). The bloom chain is HDR, the uber pass targets the back buffer/Ldr targets
     mkrhi::PipelineDesc post;
     post.vs = {g_PostVS, sizeof(g_PostVS)};
@@ -2187,6 +2211,38 @@ void Renderer::setEdgeOutline(bool enabled, f32 widthPx, f32 threshold, Vec3 col
 }
 
 bool Renderer::edgeOutlineSupported() const { return softParticlesSupported(); }
+
+void Renderer::setContactShadows(bool enabled, f32 length, f32 strength, u32 steps, f32 thickness) {
+    if (!m) return;
+    m->contact = enabled;
+    m->contactLength = std::clamp(length, 0.05f, 4.0f);
+    m->contactStrength = std::clamp(strength, 0.0f, 1.0f);
+    m->contactSteps = std::clamp(steps, 2u, 32u);
+    m->contactThickness = std::clamp(thickness, 0.02f, 4.0f);
+}
+
+bool Renderer::contactShadowsSupported() const { return softParticlesSupported(); }
+
+void Renderer::drawContactShadows() {
+    if (!m || !m->inFrame || !m->contact || m->contactStrength <= 0.0f || !m->depthTarget || m->depthTarget.id != m->mainChain.scene.id) return;
+    m->ensureScene();
+    mkrhi::CommandList& cmd = m->device.cmd();
+    ContactPush push;
+    push.ring = m->device.uploadBufferIndex();
+    push.frameOffset = static_cast<u32>(m->frameOffset);
+    push.depthTexture = m->device.depthTextureIndex(m->depthTarget);
+    push.steps = m->contactSteps;
+    for (u32 i = 0; i < 4; ++i) push.viewport[i] = m->depthViewport[i];
+    push.params[0] = m->contactLength, push.params[1] = m->contactStrength, push.params[2] = m->contactThickness;
+    cmd.beginDepthRead(m->depthTarget);
+    cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+    cmd.setPipeline(m->contactPipe);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.draw(3, 1);
+    cmd.endDepthRead(m->depthTarget);
+    cmd.setPipeline(m->scenePipeline());
+    m->stats.drawCalls += 1;
+}
 
 void Renderer::drawEdgeOutline() {
     if (!m || !m->inFrame || !m->edge || m->edgeOpacity <= 0.0f || !m->depthTarget || m->depthTarget.id != m->mainChain.scene.id) return;

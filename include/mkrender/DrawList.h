@@ -149,6 +149,7 @@ public:
                 renderer.addCulled(1);
         }
         renderer.drawAmbientOcclusion(); // no-op while off
+        renderer.drawContactShadows();   // likewise
         renderer.drawLightShafts();      // likewise
         renderer.drawEdgeOutline();      // likewise
         if (!m_distortions.empty()) renderer.drawDistortions(m_distortions.data(), static_cast<u32>(m_distortions.size()));

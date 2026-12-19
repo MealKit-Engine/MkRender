@@ -446,6 +446,12 @@ public:
     // frame's scene pass. Its GPU time counts in the opaque pass
     void setEdgeOutline(bool enabled, f32 widthPx = 1.0f, f32 threshold = 0.5f, Vec3 color = {0.02f, 0.02f, 0.03f}, f32 opacity = 1.0f);
     bool edgeOutlineSupported() const; // same condition as softParticlesSupported()
+    // Opt-in (off by default, no cost when off): screen space contact shadows (shaders/ContactShadows.hlsl). Keeps the scene pass's depth, then one fullscreen draw walks a short
+    // ray toward the sun from every sun facing pixel (steps 2..32 samples over length meters) and darkens it where the depth buffer shows something just in front of the ray
+    // (thickness meters deep at most): small sharp shadows the cascaded shadow maps are too coarse for (feet, props, cracks). strength 0..1 is how dark. It darkens the whole
+    // pixel (ambient too), like ambient occlusion, so keep strength modest. Main view only; takes effect from the next frame's scene pass. Its GPU time counts in the opaque pass
+    void setContactShadows(bool enabled, f32 length = 0.6f, f32 strength = 0.7f, u32 steps = 12, f32 thickness = 0.4f);
+    bool contactShadowsSupported() const; // same condition as softParticlesSupported()
     // Opt-in (off by default; off costs a branch in the light loop): Forward+ (docs/DECISIONS.md 2026-12-17, notes/archive/FORWARD_PLUS_DESIGN_2026-12-17.md).
     // A compute pass before the scene pass lists the point lights that touch each cluster of the view (screen tiles × exponential depth slices) and
     // the pixel shader lights from its cluster's list instead of the 8 per-object picks, so a frame can have up to kMaxForwardPlusLights lights.
@@ -485,6 +491,8 @@ public:
     void drawAmbientOcclusion();
     // Light shafts (DrawList::submit calls it after ambient occlusion, before decals). Needs setLightShafts(true) from an earlier frame
     void drawLightShafts();
+    // Contact shadows (DrawList::submit calls it after ambient occlusion). Needs setContactShadows(true) from an earlier frame
+    void drawContactShadows();
     // Edge outline (DrawList::submit calls it after light shafts, before decals). Needs setEdgeOutline(true) from an earlier frame
     void drawEdgeOutline();
     // Color grading LUT (render::loadCubeLut): rgb sRGB values of kLutSize³ cells (red changes fastest). The index is PostParams::lut.

@@ -30,6 +30,8 @@
 #include "g_ForwardSkinVS.h"
 #include "g_OutlineSkinVS.h"
 #include "g_ShadowPS.h"
+#include "g_VelocityObjPS.h"
+#include "g_VelocityVS.h"
 #include "g_ShadowSkinVS.h"
 #include "g_ShadowVS.h"
 #include "g_SkyPS.h"
@@ -354,6 +356,7 @@ struct GiPush {
     u32 size = kGiFaceSize;
 };
 static_assert(sizeof(GiPush) == 20);
+constexpr u32 kMaxVelocityDraws = 256; // meshes with moving instances per frame that the velocity pass draws
 constexpr u32 kGiMaxPerFrame = 16; // probes refreshed in one frame (one compute dispatch: a group each)
 // The six face cameras (+X -X +Y -Y +Z -Z): forward and up, the same basis as ProbeGi.hlsl kForward / kUp
 static const Vec3 kGiForward[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
@@ -561,6 +564,15 @@ struct Renderer::Impl {
     u32 shadowTargetSize = 0, shadowTargetCascades = 0;
     mkrhi::Pipeline shadowPipeline;
     mkrhi::PipelineDesc shadowDesc;
+    // Instances that carry a previous transform (kInstancePrev), seen while the main view's meshes were drawn: the velocity pass of TAA and motion blur draws them again
+    struct VelocityDraw {
+        MeshId mesh;
+        u32 offset, count; // the copy of the moving instances in the upload ring
+    };
+    std::vector<VelocityDraw> velocityDraws;
+    std::vector<InstanceData> velocityScratch;
+    mkrhi::Pipeline velObj;
+    mkrhi::PipelineDesc velObjDesc;
     u32 shadowCascades = 0;                    // this frame (0 = not drawn)
     Mat4 shadowViewProj[kMaxShadowCascades];
     u64 shadowFrameOffsets[kMaxShadowCascades] = {}; // per cascade, frame constants with only viewProj changed
@@ -787,6 +799,7 @@ struct Renderer::Impl {
             {"Dof.hlsl", &dofCoc, &dofCocDesc, "VSMain", "PSCoc", ""},
             {"Dof.hlsl", &dofGather, &dofGatherDesc, "VSMain", "PSGather", ""},
             {"Taa.hlsl", &taaVelocity, &taaVelocityDesc, "VSMain", "PSVelocity", ""},
+            {"Forward.hlsl", &velObj, &velObjDesc, "VSVelocity", "PSVelocityObj", ""},
             {"Taa.hlsl", &taaResolve, &taaResolveDesc, "VSMain", "PSResolve", ""},
             {"Ssao.hlsl", &ssaoBlur, &ssaoBlurDesc, "VSMain", "PSBlur", ""},
             {"Ssao.hlsl", &ssaoComposite, &ssaoCompositeDesc, "VSMain", "PSComposite", ""},
@@ -1066,6 +1079,13 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.ps = {g_TaaResolvePS, sizeof(g_TaaResolvePS)};
     m->taaResolveDesc = ao;
     m->taaVelocity = m->device.createPipeline(m->taaVelocityDesc);
+    m->velObjDesc = m->ssaoAoDesc; // moving instances into the velocity target: the scene's vertex layout, no depth (PSVelocityObj tests against the scene depth itself)
+    m->velObjDesc.vs = {g_VelocityVS, sizeof(g_VelocityVS)};
+    m->velObjDesc.ps = {g_VelocityObjPS, sizeof(g_VelocityObjPS)};
+    m->velObjDesc.vertexAttributes = m->forwardDesc[0].vertexAttributes;
+    m->velObjDesc.vertexStride = sizeof(GpuVertex);
+    m->velObjDesc.cullBack = true;
+    m->velObj = m->device.createPipeline(m->velObjDesc);
     m->taaResolve = m->device.createPipeline(m->taaResolveDesc);
     ao = m->ssaoAoDesc; // the half resolution march draws into an HDR target like the AO
     ao.vs = {g_ContactShadowsVS, sizeof(g_ContactShadowsVS)};
@@ -1360,6 +1380,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     if (u8* mat = m->device.allocUpload(materialBytes, kRingAlignment, &m->materialOffset)) std::memcpy(mat, m->materials.data(), materialBytes);
     else m->warnOverflow(materialBytes);
     m->shadowCascades = 0;
+    m->velocityDraws.clear();
     m->mainShadowValid = false;
     m->localShadows.clear();
     m->writeFrameConstants(p, &m->frameOffset, true, true); // also decides shadow cascades (shadowCascades) and Forward+
@@ -2392,9 +2413,10 @@ void Renderer::Impl::resolveScene() {
     TaaPush taaPush;
     bool taaReady = false; // the velocity pass runs (TAA or motion blur needs it)
     if (resolveTaa || resolveMb) {
-        struct TaaConstants { f32 cur[16], prev[16]; } constants;
+        struct TaaConstants { f32 cur[16], prev[16], viewport[4]; } constants; // viewport: PSVelocityObj
         std::memcpy(constants.cur, taaCurVP.m, sizeof(constants.cur));
         std::memcpy(constants.prev, taaHistoryValid ? taaPrevVP.m : taaCurVP.m, sizeof(constants.prev));
+        for (u32 i = 0; i < 4; ++i) constants.viewport[i] = depthViewport[i];
         u64 constOffset = 0;
         if (u8* cpu = device.allocUpload(sizeof(constants), kRingAlignment, &constOffset)) {
             std::memcpy(cpu, &constants, sizeof(constants));
@@ -2426,6 +2448,20 @@ void Renderer::Impl::resolveScene() {
             cmd.setPipeline(taaVelocity);
             cmd.pushConstants(&taaPush, sizeof(taaPush));
             cmd.draw(3, 1);
+            if (!velocityDraws.empty() && velObj) { // the instances that move on their own: over the camera's part, where they are not hidden
+                cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
+                cmd.setPipeline(velObj);
+                for (const VelocityDraw& d : velocityDraws) {
+                    const GpuMesh& mesh = meshes[d.mesh];
+                    ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), d.offset, taaPush.depthTexture, taaPush.constOffset};
+                    mesh.setBox(push);
+                    cmd.pushConstants(&push, sizeof(push));
+                    cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
+                    cmd.setIndexBuffer(mesh.indexBuffer);
+                    cmd.drawIndexed(mesh.indexCount, d.count);
+                    stats.drawCalls += 1;
+                }
+            }
             cmd.endTarget(taaVel);
         }
         if (resolveDof) {
@@ -2603,6 +2639,20 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
     std::memcpy(cpu, instances, bytes);
 
     const GpuMesh& mesh = meshes[meshId];
+    if ((taa || motionBlur) && !inOffscreen && !sceneResolved && !mesh.skinned && !mesh.blend && velocityDraws.size() < kMaxVelocityDraws) {
+        velocityScratch.clear();
+        for (u32 i = 0; i < count; ++i)
+            if (instances[i].flags & kInstancePrev) velocityScratch.push_back(instances[i]);
+        u64 velOffset = 0;
+        if (!velocityScratch.empty()) {
+            if (u8* dst = device.allocUpload(velocityScratch.size() * sizeof(InstanceData), kRingAlignment, &velOffset)) {
+                std::memcpy(dst, velocityScratch.data(), velocityScratch.size() * sizeof(InstanceData));
+                velocityDraws.push_back({meshId, static_cast<u32>(velOffset), static_cast<u32>(velocityScratch.size())});
+            } else {
+                warnOverflow(velocityScratch.size() * sizeof(InstanceData));
+            }
+        }
+    }
     const f32 boundsScale = mesh.skinned ? DrawList::kSkinnedBoundsScale : 1.0f; // light selection (animation margin)
     // Per instance (Forward.hlsl transformVertex): the point lights and the reflection probe, picked here rather than in the vertex
     // shader (a loop over the probe table there doesn't compile on Adreno 6xx Vulkan 1.1 drivers)

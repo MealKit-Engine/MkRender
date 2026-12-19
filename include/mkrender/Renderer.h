@@ -21,23 +21,42 @@ class DrawList;
 enum class LightingModel : u8 { Pbr, Toon, Unlit };
 inline constexpr u32 kLightingModelCount = 3;
 
-// Instance data copied to the GPU as is (48 bytes, identical to the HLSL Instance struct).
+// Instance data copied to the GPU as is (64 bytes, identical to the HLSL Instance struct).
+// The last 16 bytes are the transform of the previous frame, for the velocity of things that move on their own (TAA, motion blur): leave them out and the
+// instance is taken as standing still (only the camera moves it). setPreviousTransform fills them and sets kInstancePrev.
 struct InstanceData {
     Vec3 position;
     u32 color = 0xFFFFFFFF; // sRGB color made with rgba()
     Quat rotation;
     Vec3 scale{1, 1, 1};
     u32 flags = 0;
+    Vec3 prevPosition{};
+    u32 prevRotation = 0; // 10:10:10 snorm x y z of the unit quaternion (w >= 0 is rebuilt), see packRotation
 };
-static_assert(sizeof(InstanceData) == 48, "InstanceData must match the HLSL layout");
+static_assert(sizeof(InstanceData) == 64, "InstanceData must match the HLSL layout");
 
 inline constexpr u32 kInstanceChecker = 1u;   // checker pattern for floors
 inline constexpr u32 kInstanceHighlight = 2u; // editor selection highlight
+inline constexpr u32 kInstancePrev = 4u;        // prevPosition / prevRotation hold last frame's transform (setPreviousTransform)
 inline constexpr u32 kInstanceLodShift = 8;    // editor view mode Lod: bits 8~9 = drawn LOD level
-// Per-instance style values (upper 16 bits of flags, the instance stays 48 bytes): changed by view/ from tick events
+// Per-instance style values (upper 16 bits of flags): changed by view/ from tick events
 inline constexpr u32 kInstanceFlashShift = 16;    // bits 16~23: flash 0..1 (blended toward white, all materials)
 inline constexpr u32 kInstanceDissolveShift = 24; // bits 24~31: dissolve progress 0..1 (kMaterialDissolve materials only)
 inline constexpr u32 kNoHighlight = 0xFFFFFFFFu;   // FrameParams::highlightMaterial: no material tinted
+// A unit quaternion in 32 bits: x y z as 10 bit snorm (about 0.1 degrees), w is rebuilt non-negative (q and -q are the same rotation)
+inline u32 packRotation(Quat q) {
+    const f32 length = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    const f32 s = (q.w < 0.0f ? -1.0f : 1.0f) / (length > 1e-6f ? length : 1.0f);
+    const auto snorm = [](f32 v) { return static_cast<u32>(static_cast<i32>(std::lround((v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v) * 511.0f))) & 0x3FFu; };
+    return snorm(q.x * s) | (snorm(q.y * s) << 10) | (snorm(q.z * s) << 20);
+}
+// Where the instance was last frame: what the velocity pass of TAA and motion blur moves it from. Set it only on instances that moved (a still one
+// costs nothing without it, and the 10 bit rotation isn't exact enough to make a standing instance look still)
+inline void setPreviousTransform(InstanceData& instance, Vec3 position, Quat rotation) {
+    instance.prevPosition = position;
+    instance.prevRotation = packRotation(rotation);
+    instance.flags |= kInstancePrev;
+}
 inline u32 instanceUnit8(f32 amount) { return static_cast<u32>((amount < 0.0f ? 0.0f : amount > 1.0f ? 1.0f : amount) * 255.0f + 0.5f); }
 // Puts a flash into flags: out.add(mesh, {..., instanceFlash(flags, 0.8f)})
 inline u32 instanceFlash(u32 flags, f32 amount) { return (flags & ~(0xFFu << kInstanceFlashShift)) | (instanceUnit8(amount) << kInstanceFlashShift); }

@@ -28,14 +28,16 @@ static const uint kMaterialTerrain = 64u;
 static const uint kMaterialGlow = 256u;
 static const uint kMaterialSubsurface = 512u;
 
-struct Instance // 48 bytes (render::InstanceData)
+struct Instance // 64 bytes (render::InstanceData)
 {
     float3 position;
     uint color;      // RGBA8 (sRGB), A unused
     float4 rotation; // quaternion
     float3 scale;
-    uint flags;      // bit0: checker pattern, bit1: selection highlight, bit8~9: LOD (editor view mode),
+    uint flags;      // bit0: checker pattern, bit1: selection highlight, bit2: previous transform set (velocity pass), bit8~9: LOD (editor view mode),
                      // bit16~23: flash, bit24~31: dissolve progress (render::instanceFlash/instanceDissolve)
+    float3 prevPosition;
+    uint prevRotation; // 10:10:10 snorm xyz (render::packRotation)
 };
 
 struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
@@ -185,13 +187,15 @@ Material loadMaterial(FrameConstants frame, uint index)
 Instance loadInstance(uint index)
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
-    uint o = pc.instanceOffset + index * 48;
+    uint o = pc.instanceOffset + index * 64;
     Instance i;
     i.position = loadFloat3(b, o);
     i.color = b.Load(o + 12);
     i.rotation = loadFloat4(b, o + 16);
     i.scale = loadFloat3(b, o + 32);
     i.flags = b.Load(o + 44);
+    i.prevPosition = loadFloat3(b, o + 48);
+    i.prevRotation = b.Load(o + 60);
     return i;
 }
 
@@ -299,6 +303,61 @@ VSOutput transformVertex(VSInput input, bool outline)
     o.lights = picks.xy;
     o.probe = picks.z;
     return o;
+}
+
+// Velocity of things that move on their own (Renderer::setTaa / setMotionBlur; the camera's part is the fullscreen PSVelocity of Taa.hlsl): the instances that carry a previous
+// transform are drawn again into the velocity target. The position is the scene's (same matrix, so the depth is the scene's and PSVelocityObj can test against it),
+// cur and prev are the unjittered clip positions now and with last frame's transform and view projection (ring block at pc.lightOffset: cur, prev, viewport)
+struct VelocityOut
+{
+    float4 position : SV_Position;
+    float4 cur : CURCLIP;
+    float4 prev : PREVCLIP;
+};
+
+float4 unpackPrevRotation(uint p)
+{
+    float3 v = float3(int(p << 22) >> 22, int(p << 12) >> 22, int(p << 2) >> 22) / 511.0;
+    return float4(v, sqrt(max(1.0 - dot(v, v), 0.0)));
+}
+
+VelocityOut VSVelocity(VSInput input)
+{
+    Instance inst = loadInstance(input.instanceId);
+    FrameConstants frame = loadFrame();
+    float3 local = pc.boxCenter.xyz + input.position.xyz * pc.boxExtent.xyz;
+    float3 world = rotateByQuat(inst.rotation, local * inst.scale) + inst.position;
+    float3 prevWorld = rotateByQuat(unpackPrevRotation(inst.prevRotation), local * inst.scale) + inst.prevPosition;
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    uint c = pc.lightOffset;
+    float4x4 cur = float4x4(loadFloat4(b, c), loadFloat4(b, c + 16), loadFloat4(b, c + 32), loadFloat4(b, c + 48));
+    float4x4 prev = float4x4(loadFloat4(b, c + 64), loadFloat4(b, c + 80), loadFloat4(b, c + 96), loadFloat4(b, c + 112));
+    VelocityOut o;
+    o.position = mul(float4(world, 1.0), frame.viewProj);
+    o.cur = mul(float4(world, 1.0), cur);
+    o.prev = mul(float4(prevWorld, 1.0), prev);
+    return o;
+}
+
+// The same encoding as Taa.hlsl PSVelocity: R = |x|, G = |y| in pixels (previous minus current), B = sign bits (1 = x negative, 2 = y negative, 4 = off screen)
+float4 PSVelocityObj(VelocityOut input) : SV_Target
+{
+    float sceneZ = mkLoad2D(pc.debugView, int2(input.position.xy), 0).r; // pc.debugView: the scene depth texture
+    if (input.position.z < sceneZ * 0.995) // hidden behind something nearer (reversed-Z: larger is nearer)
+        discard;
+    float4 viewport = loadFloat4(mkBuffer(pc.ring), pc.lightOffset + 128);
+    float code = 0.0;
+    float2 vel = 0.0;
+    if (input.cur.w > 1.0e-5 && input.prev.w > 1.0e-5)
+    {
+        float2 uvCur = float2(input.cur.x / input.cur.w * 0.5 + 0.5, 0.5 - input.cur.y / input.cur.w * 0.5);
+        float2 uvPrev = float2(input.prev.x / input.prev.w * 0.5 + 0.5, 0.5 - input.prev.y / input.prev.w * 0.5);
+        vel = (uvPrev - uvCur) * viewport.zw;
+    }
+    else
+        code += 4.0;
+    code += (vel.x < 0.0 ? 1.0 : 0.0) + (vel.y < 0.0 ? 2.0 : 0.0);
+    return float4(abs(vel), code, 1.0);
 }
 
 VSOutput VSMain(VSInput input) { return transformVertex(input, false); }

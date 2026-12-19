@@ -400,6 +400,7 @@ struct Shot {
     bool gi = false;              // 3D: Renderer::setProbeGi(true) over the scene, 16 probes per frame for 20 frames (all of them, then the bounces)
     u32 quality = 2;              // 3D: Renderer::setQualityLevel (the quality shots switch most opt-in features on and cut them down with this)
     bool canopy = false;          // 3D: a slab 2 m over the back left of the floor (probe_gi_shade: the probes under it must not see the sun on the floor around)
+    bool movers = false;          // 3D: a yellow box that moved 1 m since the last frame (setPreviousTransform): TAA and motion blur must see it move on its own
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -434,6 +435,8 @@ constexpr Shot kShots[] = {
     {"volumetric_fog", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, true},
     {"probe_gi", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, true},
     {"probe_gi_shade", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, true, 2, true},
+    {"mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, true},
+    {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 0},
     {"quality_medium", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 1},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
@@ -465,7 +468,7 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.post.toneMapping = !shot.effects; // the effects' colours as they are in the image
     } else {
         static u32 mblurCalls = 0;
-        const f32 sway = shot.mblur && (mblurCalls++ & 1u) ? 0.35f : 0.0f; // the camera steps 0.35 m sideways every other frame (motion blur needs motion)
+        const f32 sway = shot.mblur && !shot.movers && (mblurCalls++ & 1u) ? 0.35f : 0.0f; // the camera steps 0.35 m sideways every other frame (motion blur needs motion)
         const Vec3 eye{3.8f + sway, 3.2f, -5.2f}, target{0, 0.4f, 0};
         f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(50.0f * kPi / 180.0f, aspect, 0.1f, 200.0f);
         f.cameraPos = eye;
@@ -515,6 +518,11 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     else if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);
+    if (shot.movers) {
+        InstanceData mover{{1.0f, 0.3f, -2.0f}, rgba(240, 200, 60), {}, {0.6f, 0.6f, 0.6f}};
+        setPreviousTransform(mover, {0.0f, 0.3f, -2.0f}, {});
+        list.add(ids.box, mover);
+    }
     if (shot.canopy) list.add(ids.box, {{-2.2f, 2.0f, -2.2f}, rgba(200, 200, 205), {}, {3.4f, 0.2f, 3.4f}});
     if (shot.shafts) list.add(ids.box, {{-1.5f, 1.8f, 8.0f}, rgba(255, 255, 255), {}, {0.25f, 2.1f, 0.25f}}); // a tall pillar the sun sits behind
     if (shot.sss) list.add(shot.sss == 2 ? ids.skinSssBall : ids.skinBall, {{1.9f, 0.5f, -0.2f}, rgba(255, 255, 255), {}, {1.0f, 1.0f, 1.0f}});
@@ -724,6 +732,7 @@ int main(int argc, char** argv) {
     int failures = 0;
     Image pulseHigh; // glow_pulse_high's capture, compared with glow_pulse_low
     Image sssOff;    // subsurface_off's capture, compared with subsurface
+    Image moverPlain; // mover_plain's capture, compared with mover_blur
     Image spotLit;   // spot_light's capture, compared with spot_shadow
     Image pointPlain; // point_light_plain's capture, compared with point_shadow
     Image pointHard;  // point_shadow's capture, compared with point_shadow_soft
@@ -929,6 +938,14 @@ int main(int argc, char** argv) {
             const bool ok = differ >= 20000 && sumA > sumB * 0.7 && sumA < sumB * 1.5;
             std::printf("%s volumetric_fog: %zu pixels differ from lit_pbr, mean %+.2f%% (expected 20000 or more, mean within -30%% and +50%%)\n", ok ? "OK  " : "FAIL", differ, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
             failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "mover_plain") == 0) moverPlain = captured.image;
+        if (std::strcmp(shot.name, "mover_blur") == 0 && !moverPlain.rgba.empty()) {
+            // The camera stands still, so only the box that carries a previous transform can be blurred: a streak along its 1 m step, and nothing else changes
+            const size_t count = differing(moverPlain, captured.image);
+            const bool local = count >= 400 && count < static_cast<size_t>(kWidth) * kHeight / 12;
+            std::printf("%s mover_blur: %zu pixels differ from mover_plain (expected 400 up to a twelfth of the image: the moving box only)\n", local ? "OK  " : "FAIL", count);
+            failures += local ? 0 : 1;
         }
         if (std::strcmp(shot.name, "motion_blur") == 0 && !litPbr.rgba.empty()) {
             // The lit_pbr scene seen from a camera that stepped sideways: the picture is smeared along the motion (many pixels change, edges soften), the average stays

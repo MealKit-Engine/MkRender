@@ -446,7 +446,9 @@ public:
     // Opt-in (off by default, no cost when off): screen-space ambient occlusion (shaders/Ssao.hlsl). Keeps the scene pass's depth, then four fullscreen draws
     // (half resolution occlusion, two blurs, one multiply into the HDR scene) darken creases and contact points. radius is in world units, strength scales the
     // darkening (1 = default), samples (4-16) trades noise for GPU time: about 0.06 ms per sample at 720p on integrated graphics. Main view only (offscreen targets get none). Takes effect from the next frame's scene pass. Its GPU time counts in the opaque pass
-    void setAmbientOcclusion(bool enabled, f32 radius = 0.6f, f32 strength = 1.0f, u32 samples = 8);
+    // gtao = true swaps the hemisphere estimator for ground truth AO (horizon based, two slices per pixel, taps / 4 steps per side): cleaner flat surfaces and creases
+    // for about the same cost, but its darkening is not tuned like the old look (strength 1 is a good start)
+    void setAmbientOcclusion(bool enabled, f32 radius = 0.6f, f32 strength = 1.0f, u32 samples = 8, bool gtao = false);
     bool ambientOcclusionSupported() const; // same condition as softParticlesSupported()
     // Opt-in (off by default, no cost when off): sun light shafts (shaders/Shafts.hlsl). Keeps the scene pass's depth, then two fullscreen draws (a 24 step march toward
     // the sun at quarter resolution, one additive composite) put glow into the sky around objects in front of the sun, tinted by FrameParams::sunColor. intensity scales

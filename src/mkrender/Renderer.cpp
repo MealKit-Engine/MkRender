@@ -44,6 +44,7 @@
 #include "g_PostVS.h"
 #include "g_SsaoAoPS.h"
 #include "g_SsaoBlurPS.h"
+#include "g_SsaoGtaoPS.h"
 #include "g_SsaoCompositePS.h"
 #include "g_SsaoVS.h"
 #include "g_ShaftCompositePS.h"
@@ -378,6 +379,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc spriteDesc;
     mkrhi::Pipeline decalPipe; // shaders/Decal.hlsl (after opaque 3D, before sprites; far box faces, no depth test, reads the scene depth)
     mkrhi::PipelineDesc decalDesc;
+    mkrhi::Pipeline ssaoGtao;
+    mkrhi::PipelineDesc ssaoGtaoDesc;
     mkrhi::Pipeline ssaoAo, ssaoBlur, ssaoComposite; // shaders/Ssao.hlsl (the first two draw into half resolution targets, the last multiplies into the scene)
     mkrhi::PipelineDesc ssaoAoDesc, ssaoBlurDesc, ssaoCompositeDesc;
     mkrhi::Pipeline shaftMarch, shaftComposite; // shaders/Shafts.hlsl (quarter resolution march, additive composite into the scene)
@@ -493,6 +496,7 @@ struct Renderer::Impl {
     bool ssao = false; // setAmbientOcclusion: the scene pass keeps its depth for the occlusion passes
     f32 ssaoRadius = 0.6f, ssaoStrength = 1.0f;
     u32 ssaoSamples = 8;
+    bool ssaoGtaoOn = false; // setAmbientOcclusion gtao: the horizon based estimator instead of the hemisphere one
     mkrhi::RenderTarget ssaoTarget[2]; // half resolution of the main chain (created on first use, destroyed with the chain)
     u32 ssaoSize[2] = {};
     bool shafts = false; // setLightShafts: the scene pass keeps its depth for the march
@@ -623,6 +627,7 @@ struct Renderer::Impl {
             {"Sprite.hlsl", &sprites, &spriteDesc, "VSMain", "PSMain", ""},
             {"Decal.hlsl", &decalPipe, &decalDesc, "VSMain", "PSMain", ""},
             {"Ssao.hlsl", &ssaoAo, &ssaoAoDesc, "VSMain", "PSAo", ""},
+            {"Ssao.hlsl", &ssaoGtao, &ssaoGtaoDesc, "VSMain", "PSGtao", ""},
             {"Ssao.hlsl", &ssaoBlur, &ssaoBlurDesc, "VSMain", "PSBlur", ""},
             {"Ssao.hlsl", &ssaoComposite, &ssaoCompositeDesc, "VSMain", "PSComposite", ""},
             {"Shafts.hlsl", &shaftMarch, &shaftMarchDesc, "VSMain", "PSMarch", ""},
@@ -839,6 +844,8 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.target = mkrhi::Target::Hdr;
     ao.ps = {g_SsaoAoPS, sizeof(g_SsaoAoPS)};
     m->ssaoAoDesc = ao;
+    ao.ps = {g_SsaoGtaoPS, sizeof(g_SsaoGtaoPS)};
+    m->ssaoGtaoDesc = ao;
     ao.ps = {g_SsaoBlurPS, sizeof(g_SsaoBlurPS)};
     m->ssaoBlurDesc = ao;
     ao.target = mkrhi::Target::Scene;
@@ -846,6 +853,7 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.ps = {g_SsaoCompositePS, sizeof(g_SsaoCompositePS)};
     m->ssaoCompositeDesc = ao;
     m->ssaoAo = m->device.createPipeline(m->ssaoAoDesc);
+    m->ssaoGtao = m->device.createPipeline(m->ssaoGtaoDesc);
     m->ssaoBlur = m->device.createPipeline(m->ssaoBlurDesc);
     m->ssaoComposite = m->device.createPipeline(m->ssaoCompositeDesc);
     // Light shafts: the march writes an HDR target, the composite adds into the scene (premultiplied blend with alpha 0)
@@ -2217,8 +2225,9 @@ void Renderer::drawDecals(const Decal* decals, u32 count) {
     m->stats.drawCalls += 1;
 }
 
-void Renderer::setAmbientOcclusion(bool enabled, f32 radius, f32 strength, u32 samples) {
+void Renderer::setAmbientOcclusion(bool enabled, f32 radius, f32 strength, u32 samples, bool gtao) {
     if (!m) return;
+    m->ssaoGtaoOn = gtao;
     m->ssao = enabled;
     m->ssaoRadius = std::clamp(radius, 0.05f, 10.0f);
     m->ssaoStrength = std::clamp(strength, 0.0f, 4.0f);
@@ -2262,7 +2271,7 @@ void Renderer::drawAmbientOcclusion() {
         cmd.draw(3, 1);
         cmd.endTarget(m->ssaoTarget[target]);
     };
-    pass(0, m->ssaoAo, 0, 0.0f, 0.0f);
+    pass(0, m->ssaoGtaoOn && m->ssaoGtao ? m->ssaoGtao : m->ssaoAo, 0, 0.0f, 0.0f);
     pass(1, m->ssaoBlur, texture[0], 1.0f, 0.0f);
     pass(0, m->ssaoBlur, texture[1], 0.0f, 1.0f);
     cmd.endDepthRead(m->depthTarget);

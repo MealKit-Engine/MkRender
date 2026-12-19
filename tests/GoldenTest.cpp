@@ -384,7 +384,7 @@ struct Shot {
     bool coarse = false;          // clusters: 256 px tiles in one depth slice (each cluster holds nearly every light), the brute force reference
     bool decals = false;          // 3D: Renderer::setDecals(true) and decals on the floor and on the red box
     f32 glowTime = -1.0f;         // 3D: a box with an animated emissive (kMaterialGlow) at this view time (seconds); negative = none
-    bool ssao = false;            // 3D: Renderer::setAmbientOcclusion(true)
+    u32 ssao = 0;                 // 3D: Renderer::setAmbientOcclusion(true), 2 = with gtao
     bool distortion = false;      // 3D: a shockwave ring and a heat haze disc (DrawList::addDistortion)
     bool shafts = false;          // 3D: Renderer::setLightShafts(true) with the sun just above the top of the view
     u32 spot = 0;                 // 3D: 1 = a spot light (cone) over the scene instead of the two point lights, 2 = the same with a cookie picture
@@ -427,6 +427,7 @@ constexpr Shot kShots[] = {
     {"toon_hatch", LightingModel::Toon, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, true},
     {"subsurface", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 2},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
+    {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -754,7 +755,7 @@ int main(int argc, char** argv) {
         renderer.setLightingModel(shot.lighting);
         renderer.setSoftParticles(shot.soft);
         renderer.setDecals(shot.decals);
-        renderer.setAmbientOcclusion(shot.ssao);
+        renderer.setAmbientOcclusion(shot.ssao != 0, 0.6f, 1.0f, 8, shot.ssao == 2);
         renderer.setLightShafts(shot.shafts);
         renderer.setEdgeOutline(shot.outline);
         renderer.setContactShadows(shot.contact, 0.8f, 1.0f);
@@ -907,6 +908,23 @@ int main(int argc, char** argv) {
             const bool added = brighter >= 1000;
             std::printf("%s light_shafts: %zu pixels brighter than lit_pbr (expected at least 1000)\n", added ? "OK  " : "FAIL", brighter);
             failures += added ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "ssao_gtao") == 0 && !litPbr.rgba.empty()) {
+            // The same scene as lit_pbr: GTAO only darkens (creases, contact points), and no strong frame edge bands (the border pixels only get a faint leftover)
+            size_t darker = 0, brighter = 0, edge = 0;
+            for (u32 y = 0; y < kHeight; ++y)
+                for (u32 x = 0; x < kWidth; ++x) {
+                    const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
+                    if (i + 3 >= captured.image.rgba.size() || i + 3 >= litPbr.rgba.size()) continue;
+                    const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                    const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                    darker += a < b - 6 ? 1 : 0;
+                    brighter += a > b + 6 ? 1 : 0;
+                    edge += (y >= kHeight - 6 || x >= kWidth - 6) && a < b - 6 ? 1 : 0;
+                }
+            const bool ok = darker >= 1000 && darker < static_cast<size_t>(kWidth) * kHeight / 3 && brighter < 100 && edge < 2500;
+            std::printf("%s ssao_gtao: %zu pixels darker, %zu brighter than lit_pbr, %zu darker on the last 6 rows and columns (expected 1000 up to a third, almost none brighter, under 2500: a band would be about 6000)\n", ok ? "OK  " : "FAIL", darker, brighter, edge);
+            failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "ssao") == 0 && !litPbr.rgba.empty()) {
             // The same scene as lit_pbr: the occlusion changes some pixels (contact shadows), not most of the image

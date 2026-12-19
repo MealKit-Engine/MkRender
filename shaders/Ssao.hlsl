@@ -4,7 +4,7 @@
 // a stylised look, not a physical one (docs/DECISIONS.md "Ambient occlusion").
 // PSAo is a normal-oriented hemisphere estimator (Alchemy style): 4-16 taps (default 8) in a screen-space disc, rotated per pixel by interleaved gradient noise, each tap
 // rebuilt to a world position; a tap counts by how much it rises above the surface plane (angle to the normal) and fades out at the world radius.
-// The normal comes from the depth neighbours (the smaller difference per axis, so edges don't fold). The occlusion targets hold (visibility, view depth).
+// The normal comes from the depth neighbours (the smaller difference per axis, so edges don't fold). The occlusion targets hold the occlusion only (not visibility, and not the view depth: R11G11B10F has a 6-bit mantissa, which put bands on flat floors both ways; the blur reads the depth itself).
 
 #include "Bindless.hlsli"
 
@@ -75,7 +75,7 @@ float4 PSAo(VSOutput input) : SV_Target
     int2 hi = int2(pc.viewport.xy + pc.viewport.zw) - 1;
 
     int2 pix = int2(input.position.xy) * 2 + 1; // the scene pixel this half resolution texel stands for
-    const float4 none = float4(1.0, kSkyDepth, 0.0, 1.0);
+    const float4 none = float4(0.0, 0.0, 0.0, 1.0);
     if (any(pix < lo) || any(pix > hi)) return none;
     float z = mkLoad2D(pc.depthTexture, pix, 0).r;
     if (z <= 0.0) return none; // sky (reversed-Z: far is 0)
@@ -85,7 +85,7 @@ float4 PSAo(VSOutput input) : SV_Target
     float radius = pc.params.x;
     float p11 = length(float3(viewProj[0][1], viewProj[1][1], viewProj[2][1])); // projection y scale
     float pixelRadius = radius * p11 * 0.5 * pc.viewport.w / max(viewDepth, 0.01);
-    if (pixelRadius < 1.5) return float4(1.0, viewDepth, 0.0, 1.0); // too small to see
+    if (pixelRadius < 1.5) return float4(0.0, 0.0, 0.0, 1.0); // too small to see
     pixelRadius = min(pixelRadius, pc.viewport.w * 0.15);
 
     float3 pr = neighbour(invViewProj, pix + int2(1, 0), lo, hi, p), pl = neighbour(invViewProj, pix - int2(1, 0), lo, hi, p);
@@ -110,19 +110,29 @@ float4 PSAo(VSOutput input) : SV_Target
         float rising = saturate(dot(n, v) * rsqrt(d2 + 1.0e-8) - pc.params.z);
         occlusion += rising * saturate(1.0 - d2 / (radius * radius));
     }
-    float visibility = saturate(1.0 - pc.params.y * 4.0 * occlusion / float(taps));
-    return float4(visibility, viewDepth, 0.0, 1.0);
+    return float4(saturate(pc.params.y * 4.0 * occlusion / float(taps)), 0.0, 0.0, 1.0);
+}
+
+// The scene's view depth for the texel of a half resolution target (read from the depth itself: the targets are R11G11B10F, too coarse to carry it)
+float depthOf(float4 params, int2 texel)
+{
+    int2 lo = int2(pc.viewport.xy);
+    int2 hi = int2(pc.viewport.xy + pc.viewport.zw) - 1;
+    float z = mkLoad2D(pc.depthTexture, clamp(texel * 2 + 1, lo, hi), 0).r;
+    return z <= 0.0 ? kSkyDepth : (params.w > 0.5 ? params.y / (z - params.x) : -z * params.z); // Forward.hlsl depthParams
 }
 
 // 7 taps along blurDir, weighted by distance and by how close each tap's view depth is (so occlusion doesn't bleed over edges)
 float4 PSBlur(VSOutput input) : SV_Target
 {
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    float4 depthParams = loadFloat4(b, pc.frameOffset + 672);
     int2 size = int2(pc.aoSize);
     int2 p = int2(input.position.xy);
     int2 dir = int2(pc.blurDir);
-    float4 center = mkLoad2D(pc.source, p, 0);
-    float tolerance = 0.03 * center.y + 0.01;
-    float sum = center.x * 0.25, weights = 0.25;
+    float centerDepth = depthOf(depthParams, p);
+    float tolerance = 0.03 * centerDepth + 0.01;
+    float sum = mkLoad2D(pc.source, p, 0).r * 0.25, weights = 0.25;
     static const float kernel[3] = {0.2, 0.15, 0.1};
     [unroll]
     for (int k = 1; k <= 3; ++k)
@@ -130,19 +140,18 @@ float4 PSBlur(VSOutput input) : SV_Target
         [unroll]
         for (int side = -1; side <= 1; side += 2)
         {
-            float4 s = mkLoad2D(pc.source, clamp(p + dir * (k * side), int2(0, 0), size - 1), 0);
-            float w = kernel[k - 1] * exp(-abs(s.y - center.y) / tolerance);
-            sum += s.x * w;
+            int2 q = clamp(p + dir * (k * side), int2(0, 0), size - 1);
+            float w = kernel[k - 1] * exp(-abs(depthOf(depthParams, q) - centerDepth) / tolerance);
+            sum += mkLoad2D(pc.source, q, 0).r * w;
             weights += w;
         }
     }
-    return float4(sum / weights, center.y, 0.0, 1.0);
+    return float4(sum / weights, 0.0, 0.0, 1.0);
 }
 
 // Premultiplied blend: black with alpha = occlusion leaves scene * (1 - alpha) = scene * visibility
 float4 PSComposite(VSOutput input) : SV_Target
 {
     float2 uv = input.position.xy / (pc.aoSize * 2.0);
-    float visibility = mkSample2D(pc.source, g_linearClamp, uv).r;
-    return float4(0.0, 0.0, 0.0, 1.0 - visibility);
+    return float4(0.0, 0.0, 0.0, mkSample2D(pc.source, g_linearClamp, uv).r);
 }

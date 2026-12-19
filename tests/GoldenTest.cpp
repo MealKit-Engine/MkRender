@@ -163,6 +163,7 @@ Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFar) {
 
 struct SceneIds {
     MeshId quadOne = kNoMesh, quadTwo = kNoMesh, quadMixed = kNoMesh; // back faces: single-sided, double-sided, one mesh with both
+    MeshId skinBox = kNoMesh; // a box skinned to one joint (skin_mover)
     MeshId box = kNoMesh, ball = kNoMesh, metalBall = kNoMesh, toonBox = kNoMesh, glowBox = kNoMesh;
     MeshId glowPulseBox = kNoMesh; // kMaterialGlow: pulse depth 1, one pulse per second
     MeshId skinBall = kNoMesh, skinSssBall = kNoMesh; // the same skin colored ball without and with kMaterialSubsurface
@@ -234,6 +235,11 @@ SceneIds makeScene(Renderer& r) {
     for (u32 i : right.indices) mixed.indices.push_back(base + i);
     ids.quadMixed = r.createMesh(mixed);
     ids.box = r.createMesh(boxMesh(roughId));
+    {
+        MeshData skinned = boxMesh(roughId);
+        skinned.skin.assign(skinned.vertices.size(), SkinWeights{});
+        ids.skinBox = r.createMesh(skinned);
+    }
     ids.ball = r.createMesh(sphereMesh(roughId));
     ids.metalBall = r.createMesh(sphereMesh(metalId));
     ids.toonBox = r.createMesh(boxMesh(toonId));
@@ -400,7 +406,7 @@ struct Shot {
     bool gi = false;              // 3D: Renderer::setProbeGi(true) over the scene, 16 probes per frame for 20 frames (all of them, then the bounces)
     u32 quality = 2;              // 3D: Renderer::setQualityLevel (the quality shots switch most opt-in features on and cut them down with this)
     bool canopy = false;          // 3D: a slab 2 m over the back left of the floor (probe_gi_shade: the probes under it must not see the sun on the floor around)
-    bool movers = false;          // 3D: a yellow box that moved 1 m since the last frame (setPreviousTransform): TAA and motion blur must see it move on its own
+    u32 movers = 0;          // 3D: a yellow box that moved 1 m since the last frame (1: setPreviousTransform, 2: a skinned box with last frame's palette): TAA and motion blur must see it move on its own
     bool ssr = false;             // 3D: Renderer::setScreenSpaceReflections(true): the floor and the glossy boxes show what is on screen
     bool shadowCache = false;     // 3D: Renderer::setShadowCache(true): the same picture as lit_pbr, with atlas draws skipped
 };
@@ -441,6 +447,8 @@ constexpr Shot kShots[] = {
     {"ssr", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, true},
     {"shadow_cache", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, true},
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
+    {"skin_mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, 2},
+    {"skin_mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, 2},
     {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 0},
     {"quality_medium", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 1},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
@@ -524,8 +532,16 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     else fill3d(list, ids);
     if (shot.movers) {
         InstanceData mover{{1.0f, 0.3f, -2.0f}, rgba(240, 200, 60), {}, {0.6f, 0.6f, 0.6f}};
-        setPreviousTransform(mover, {0.0f, 0.3f, -2.0f}, {});
-        list.add(ids.box, mover);
+        if (shot.movers == 2) { // skinned: the palette moved the box 1 m (in the mesh's units: 1 / scale) since the last frame, the instance didn't
+            BoneMatrix now{}, before{};
+            now.rows[0][0] = now.rows[1][1] = now.rows[2][2] = 1.0f;
+            before = now;
+            before.rows[0][3] = -1.0f / 0.6f;
+            list.addSkinned(ids.skinBox, mover, &now, 1, &before);
+        } else {
+            setPreviousTransform(mover, {0.0f, 0.3f, -2.0f}, {});
+            list.add(ids.box, mover);
+        }
     }
     if (shot.canopy) list.add(ids.box, {{-2.2f, 2.0f, -2.2f}, rgba(200, 200, 205), {}, {3.4f, 0.2f, 3.4f}});
     if (shot.shafts) list.add(ids.box, {{-1.5f, 1.8f, 8.0f}, rgba(255, 255, 255), {}, {0.25f, 2.1f, 0.25f}}); // a tall pillar the sun sits behind
@@ -736,6 +752,7 @@ int main(int argc, char** argv) {
     int failures = 0;
     Image pulseHigh; // glow_pulse_high's capture, compared with glow_pulse_low
     Image sssOff;    // subsurface_off's capture, compared with subsurface
+    Image skinPlain; // skin_mover_plain's capture
     Image moverPlain; // mover_plain's capture, compared with mover_blur
     Image spotLit;   // spot_light's capture, compared with spot_shadow
     Image pointPlain; // point_light_plain's capture, compared with point_shadow
@@ -948,6 +965,14 @@ int main(int argc, char** argv) {
             const bool ok = differ >= 20000 && sumA > sumB * 0.7 && sumA < sumB * 1.5;
             std::printf("%s volumetric_fog: %zu pixels differ from lit_pbr, mean %+.2f%% (expected 20000 or more, mean within -30%% and +50%%)\n", ok ? "OK  " : "FAIL", differ, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
             failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "skin_mover_plain") == 0) skinPlain = captured.image;
+        if (std::strcmp(shot.name, "skin_mover_blur") == 0 && !skinPlain.rgba.empty()) {
+            // The same for a skinned box: the instance stands still, its palette moved 1 m, so the streak comes from the skin velocity pass alone
+            const size_t count = differing(skinPlain, captured.image);
+            const bool local = count >= 400 && count < static_cast<size_t>(kWidth) * kHeight / 12;
+            std::printf("%s skin_mover_blur: %zu pixels differ from skin_mover_plain (expected 400 up to a twelfth of the image: the moving box only)\n", local ? "OK  " : "FAIL", count);
+            failures += local ? 0 : 1;
         }
         if (std::strcmp(shot.name, "mover_plain") == 0) moverPlain = captured.image;
         if (std::strcmp(shot.name, "mover_blur") == 0 && !moverPlain.rgba.empty()) {

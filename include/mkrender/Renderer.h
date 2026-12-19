@@ -577,7 +577,7 @@ public:
     // Draws instances of the same mesh in one draw call.
     void drawInstances(MeshId mesh, const InstanceData* instances, u32 count);
     // One skinned mesh (one draw call per character): bones is the palette (joint count, max 64)
-    void drawSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount);
+    void drawSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones = nullptr); // prevBones: see DrawList::addSkinned
     bool meshSkinned(MeshId mesh) const;
     // Particles (DrawList::submit calls it after opaque 3D): one draw call, GPU pass Vfx
     void drawParticles(const Particle* particles, u32 count);

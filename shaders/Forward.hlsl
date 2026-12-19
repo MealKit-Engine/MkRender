@@ -321,13 +321,36 @@ float4 unpackPrevRotation(uint p)
     return float4(v, sqrt(max(1.0 - dot(v, v), 0.0)));
 }
 
+#if SKINNED
+// A point skinned by a palette (ring offset), the same weighted sum as transformVertex
+float3 skinPoint(VSInput input, float3 p, uint paletteOffset)
+{
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    float3x4 skin = (float3x4)0;
+    [unroll] for (uint k = 0; k < 4; ++k)
+    {
+        uint o = paletteOffset + input.joints[k] * 48;
+        skin += float3x4(loadFloat4(b, o), loadFloat4(b, o + 16), loadFloat4(b, o + 32)) * input.weights[k];
+    }
+    return mul(skin, float4(p, 1.0));
+}
+#endif
+
+// Skinned meshes (SKINNED=1): pc.paletteOffset is this frame's palette and pc.highlight last frame's. An instance without kInstancePrev moves only by its animation
 VelocityOut VSVelocity(VSInput input)
 {
     Instance inst = loadInstance(input.instanceId);
     FrameConstants frame = loadFrame();
     float3 local = pc.boxCenter.xyz + input.position.xyz * pc.boxExtent.xyz;
+    float3 prevLocal = local;
+#if SKINNED
+    prevLocal = skinPoint(input, local, pc.highlight);
+    local = skinPoint(input, local, pc.paletteOffset);
+#endif
+    const bool hasPrev = (inst.flags & 4u) != 0; // kInstancePrev
     float3 world = rotateByQuat(inst.rotation, local * inst.scale) + inst.position;
-    float3 prevWorld = rotateByQuat(unpackPrevRotation(inst.prevRotation), local * inst.scale) + inst.prevPosition;
+    float3 prevWorld = hasPrev ? rotateByQuat(unpackPrevRotation(inst.prevRotation), prevLocal * inst.scale) + inst.prevPosition
+                               : rotateByQuat(inst.rotation, prevLocal * inst.scale) + inst.position;
     ByteAddressBuffer b = mkBuffer(pc.ring);
     uint c = pc.lightOffset;
     float4x4 cur = float4x4(loadFloat4(b, c), loadFloat4(b, c + 16), loadFloat4(b, c + 32), loadFloat4(b, c + 48));

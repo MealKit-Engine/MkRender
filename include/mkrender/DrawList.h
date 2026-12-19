@@ -88,15 +88,22 @@ public:
     const std::vector<Sprite>& sprites() const { return m_sprites; }
 
     // Skinned meshes (characters): the palette is copied (from the host's animation). Drawn one at a time, not batched per mesh
-    void addSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount) {
+    // prevBones (optional, boneCount long): last frame's palette of the same character, for the velocity of TAA and motion blur (the character's own motion; with
+    // setPreviousTransform on the instance the body's movement too). Null = camera motion only
+    void addSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones = nullptr) {
         if (mesh == kNoMesh) return;
         m_skinned.push_back({mesh, instance, static_cast<u32>(m_bones.size()), boneCount});
         m_bones.insert(m_bones.end(), bones, bones + boneCount);
+        if (prevBones) {
+            m_skinned.back().prevFirstBone = static_cast<u32>(m_bones.size());
+            m_bones.insert(m_bones.end(), prevBones, prevBones + boneCount);
+        }
     }
     struct SkinnedItem {
         MeshId mesh;
         InstanceData instance;
         u32 firstBone, boneCount;
+        u32 prevFirstBone = ~0u; // last frame's palette in m_bones (none = ~0u)
     };
     const std::vector<SkinnedItem>& skinned() const { return m_skinned; }
     const BoneMatrix* bones(const SkinnedItem& item) const { return m_bones.data() + item.firstBone; }
@@ -155,7 +162,7 @@ public:
             const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
             const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
             if (frustum.sphereVisible(c, b.radius * scale * kSkinnedBoundsScale))
-                renderer.drawSkinned(item.mesh, inst, bones(item), item.boneCount);
+                renderer.drawSkinned(item.mesh, inst, bones(item), item.boneCount, item.prevFirstBone != ~0u ? m_bones.data() + item.prevFirstBone : nullptr);
             else
                 renderer.addCulled(1);
         }

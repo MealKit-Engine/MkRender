@@ -31,6 +31,7 @@
 #include "g_OutlineSkinVS.h"
 #include "g_ShadowPS.h"
 #include "g_VelocityObjPS.h"
+#include "g_VelocitySkinVS.h"
 #include "g_NormalPS.h"
 #include "g_SsrVS.h"
 #include "g_SsrMarchPS.h"
@@ -586,11 +587,13 @@ struct Renderer::Impl {
     struct VelocityDraw {
         MeshId mesh;
         u32 offset, count; // the copy of the moving instances in the upload ring
+        u32 palette = 0, prevPalette = 0; // skinned meshes: this and last frame's palettes (ring offsets), one instance
     };
+    u32 prevPaletteOffset = ~0u; // set by drawSkinned around drawMesh when the caller gave last frame's palette
     std::vector<VelocityDraw> velocityDraws;
     std::vector<InstanceData> velocityScratch;
-    mkrhi::Pipeline velObj;
-    mkrhi::PipelineDesc velObjDesc;
+    mkrhi::Pipeline velObj, velObjSkin;
+    mkrhi::PipelineDesc velObjDesc, velObjSkinDesc;
     // Screen space reflections (setScreenSpaceReflections, shaders/Ssr.hlsl): the opaque meshes drawn again into a normal / roughness / metalness target, a march target, a composite
     struct NormalDraw {
         MeshId mesh;
@@ -836,6 +839,7 @@ struct Renderer::Impl {
             {"Dof.hlsl", &dofGather, &dofGatherDesc, "VSMain", "PSGather", ""},
             {"Taa.hlsl", &taaVelocity, &taaVelocityDesc, "VSMain", "PSVelocity", ""},
             {"Forward.hlsl", &velObj, &velObjDesc, "VSVelocity", "PSVelocityObj", ""},
+            {"Forward.hlsl", &velObjSkin, &velObjSkinDesc, "VSVelocity", "PSVelocityObj", "SKINNED=1"},
             {"Forward.hlsl", &ssrNormal, &ssrNormalDesc, "VSMain", "PSNormal", ""},
             {"Ssr.hlsl", &ssrMarch, &ssrMarchDesc, "VSMain", "PSMarch", ""},
             {"Ssr.hlsl", &ssrComposite, &ssrCompositeDesc, "VSMain", "PSComposite", ""},
@@ -1125,6 +1129,8 @@ bool Renderer::init(const RendererDesc& desc) {
     m->velObjDesc.vertexStride = sizeof(GpuVertex);
     m->velObjDesc.cullBack = true;
     m->velObj = m->device.createPipeline(m->velObjDesc);
+    m->velObjSkinDesc = skinnedDesc(m->velObjDesc, {g_VelocitySkinVS, sizeof(g_VelocitySkinVS)});
+    m->velObjSkin = m->device.createPipeline(m->velObjSkinDesc);
     m->ssrNormalDesc = m->velObjDesc; // SSR: the scene's vertex shader into an 8 bit target (back faces are dropped by the pixel shader, double sided materials keep theirs)
     m->ssrNormalDesc.vs = {g_ForwardVS, sizeof(g_ForwardVS)};
     m->ssrNormalDesc.ps = {g_NormalPS, sizeof(g_NormalPS)};
@@ -2603,9 +2609,16 @@ void Renderer::Impl::resolveScene() {
             if (!velocityDraws.empty() && velObj) { // the instances that move on their own: over the camera's part, where they are not hidden
                 cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
                 cmd.setPipeline(velObj);
+                bool skinBound = false;
                 for (const VelocityDraw& d : velocityDraws) {
                     const GpuMesh& mesh = meshes[d.mesh];
+                    if (mesh.skinned != skinBound) {
+                        cmd.setPipeline(mesh.skinned ? velObjSkin : velObj);
+                        skinBound = mesh.skinned;
+                    }
                     ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), d.offset, taaPush.depthTexture, taaPush.constOffset};
+                    push.paletteOffset = d.palette;
+                    push.highlight = d.prevPalette; // the skin velocity shader reads last frame's palette here
                     mesh.setBox(push);
                     cmd.pushConstants(&push, sizeof(push));
                     cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
@@ -2778,7 +2791,7 @@ void Renderer::drawInstances(MeshId meshId, const InstanceData* instances, u32 c
 
 bool Renderer::meshSkinned(MeshId mesh) const { return m && mesh < m->meshes.size() && m->meshes[mesh].skinned; }
 
-void Renderer::drawSkinned(MeshId meshId, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount) {
+void Renderer::drawSkinned(MeshId meshId, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones) {
     if (!m || !m->inFrame || meshId >= m->meshes.size() || !bones || boneCount == 0) return;
     m->ensureScene();
     u64 paletteOffset = 0;
@@ -2789,7 +2802,17 @@ void Renderer::drawSkinned(MeshId meshId, const InstanceData& instance, const Bo
         return;
     }
     std::memcpy(cpu, bones, bytes);
+    if (prevBones && (m->taa || m->motionBlur) && !m->inOffscreen && !m->sceneResolved) {
+        u64 prevOffset = 0;
+        if (u8* prev = m->device.allocUpload(bytes, kRingAlignment, &prevOffset)) {
+            std::memcpy(prev, prevBones, bytes);
+            m->prevPaletteOffset = static_cast<u32>(prevOffset);
+        } else {
+            m->warnOverflow(bytes);
+        }
+    }
     m->drawMesh(meshId, &instance, 1, static_cast<u32>(paletteOffset));
+    m->prevPaletteOffset = ~0u;
 }
 
 void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 count, u32 paletteOffset) {
@@ -2803,15 +2826,16 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
     std::memcpy(cpu, instances, bytes);
 
     const GpuMesh& mesh = meshes[meshId];
-    if ((taa || motionBlur) && !inOffscreen && !sceneResolved && !mesh.skinned && !mesh.blend && velocityDraws.size() < kMaxVelocityDraws) {
+    const bool skinVelocity = mesh.skinned && prevPaletteOffset != ~0u; // a character with last frame's palette: its own motion, drawn with the skin velocity shader
+    if ((taa || motionBlur) && !inOffscreen && !sceneResolved && ((!mesh.skinned && !mesh.blend) || skinVelocity) && velocityDraws.size() < kMaxVelocityDraws) {
         velocityScratch.clear();
         for (u32 i = 0; i < count; ++i)
-            if (instances[i].flags & kInstancePrev) velocityScratch.push_back(instances[i]);
+            if (skinVelocity || (instances[i].flags & kInstancePrev)) velocityScratch.push_back(instances[i]);
         u64 velOffset = 0;
         if (!velocityScratch.empty()) {
             if (u8* dst = device.allocUpload(velocityScratch.size() * sizeof(InstanceData), kRingAlignment, &velOffset)) {
                 std::memcpy(dst, velocityScratch.data(), velocityScratch.size() * sizeof(InstanceData));
-                velocityDraws.push_back({meshId, static_cast<u32>(velOffset), static_cast<u32>(velocityScratch.size())});
+                velocityDraws.push_back({meshId, static_cast<u32>(velOffset), static_cast<u32>(velocityScratch.size()), skinVelocity ? paletteOffset : 0u, skinVelocity ? prevPaletteOffset : 0u});
             } else {
                 warnOverflow(velocityScratch.size() * sizeof(InstanceData));
             }

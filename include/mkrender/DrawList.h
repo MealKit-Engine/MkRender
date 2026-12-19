@@ -30,6 +30,8 @@ void cullInstances(const Renderer& renderer, const std::vector<std::vector<Insta
     }
     out.first[meshCount] = total;
     out.inside.resize(total);
+    const f32 minRatio = renderer.probeFaceRatio(); // probe faces drop what covers less than about a texel (0 = off)
+    const Vec3 eye = renderer.cameraPos();
     constexpr u32 kChunk = 512; // const-ok: instances per job (smaller isn't worth a job)
     renderer.parallelFor(static_cast<u32>(total), kChunk, [&](u32 begin, u32 end) {
         size_t mesh = static_cast<size_t>(std::upper_bound(out.first.begin(), out.first.end(), begin) - out.first.begin()) - 1;
@@ -40,7 +42,9 @@ void cullInstances(const Renderer& renderer, const std::vector<std::vector<Insta
             const Vec3 s = inst.scale;
             const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
             const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
-            out.inside[i] = frustum.sphereVisible(c, b.radius * scale) ? 1 : 0;
+            const f32 radius = b.radius * scale;
+            const bool big = minRatio <= 0.0f || radius * radius > minRatio * minRatio * lengthSq(c - eye);
+            out.inside[i] = big && frustum.sphereVisible(c, radius) ? 1 : 0;
         }
     });
     for (size_t mesh = 0; mesh < meshCount; ++mesh) {
@@ -114,6 +118,7 @@ public:
         // buckets by their nearest visible instance, alpha clip buckets last (discard turns off early depth),
         // and instances inside small buckets by distance too (large ones like scatter grass stay in add order)
         const Vec3 eye = renderer.cameraPos();
+        const bool probeFace = renderer.probeFaceRatio() > 0.0f;
         m_order.clear();
         for (size_t mesh = 0; mesh < m_buckets.size(); ++mesh) {
             auto& visible = m_cull.visible[mesh];
@@ -121,6 +126,10 @@ public:
             if (visible.empty()) continue;
             const auto dist2 = [&](const InstanceData& inst) { return lengthSq(inst.position - eye); };
             const bool blend = renderer.meshBlend(static_cast<MeshId>(mesh));
+            if (probeFace) { // no ordering for the probe faces (32 x 32 pixels, overdraw costs nothing)
+                m_order.push_back({0u, 0.0f, static_cast<u32>(mesh)});
+                continue;
+            }
             if (visible.size() <= kSortedBucketMax)
                 std::sort(visible.begin(), visible.end(), [&](const InstanceData& a, const InstanceData& b) {
                     return blend ? dist2(a) > dist2(b) : dist2(a) < dist2(b); // translucent: far to near
@@ -138,6 +147,7 @@ public:
             const auto& visible = m_cull.visible[o.mesh];
             renderer.drawInstances(static_cast<MeshId>(o.mesh), visible.data(), static_cast<u32>(visible.size()));
         }
+        if (probeFace) return; // the probe faces see the static scene: no skinned meshes, sprites, particles or screen space passes
         for (const SkinnedItem& item : m_skinned) {
             const BoundingSphere b = renderer.meshBounds(item.mesh);
             const InstanceData& inst = item.instance;

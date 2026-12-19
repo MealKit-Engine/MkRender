@@ -458,6 +458,7 @@ public:
     // scales with probesPerFrame (about 6 small scene draws each). Needs compute and the scene depth. Off at the Medium and Low quality levels. Call outside a frame
     void setProbeGi(bool enabled, Vec3 center = {}, Vec3 halfExtent = {4.0f, 2.0f, 4.0f}, u32 probesPerFrame = 2, f32 intensity = 1.0f, f32 blend = 0.2f);
     bool probeGiSupported() const;
+    f32 probeFaceRatio() const; // above 0 while a probe face is drawn: the smallest radius / distance an instance needs to be drawn (DrawList)
     void noteMainList(const DrawList& list); // DrawList::submit: remembers the main view's list for the probe renders
     void updateProbeGi();                    // beginOverlay: the probe renders (internal)
     // Opt-in (off by default, no cost when off): volumetric fog (shaders/Fog.hlsl), a froxel volume of 160 x 90 columns and 32 exponential depth slices across the main

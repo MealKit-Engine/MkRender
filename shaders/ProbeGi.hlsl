@@ -1,15 +1,14 @@
 // Probe volume global illumination, the compute half (Renderer::setProbeGi). The renderer drew the scene from one probe position into six 32 x 32 HDR faces (+X -X +Y -Y +Z -Z,
 // the same view basis as Renderer.cpp giFaces); this pass turns them into an ambient cube: for each of the six axes, the cosine weighted average of the light arriving
-// around it, (1 / pi) * sum(L * max(dot(dir, axis), 0) * solid angle). One thread group per probe, 64 threads, each adds up a slice of the 6144 texels, then a tree reduction.
+// around it, (1 / pi) * sum(L * max(dot(dir, axis), 0) * solid angle). One thread group per probe (all the probes of a frame in one dispatch), 64 threads, each adds up a slice of the 6144 texels, then a tree reduction.
 // Output (g_rwBuffers[outBuffer]): per probe 6 float4 (rgb, w = 1 once written; Forward.hlsl giAmbient reads them). Blends with the old value (temporal smoothing).
 #include "Compute.hlsli"
 
-struct GiPush // 40 bytes (render::Renderer GiPush)
+struct GiPush // 20 bytes (render::Renderer GiPush)
 {
-    uint4 facesA;    // g_textures index of the +X -X +Y -Y faces
-    uint2 facesB;    // +Z -Z
+    uint ring;       // g_ring index
+    uint table;      // byte offset in the ring: per probe of this frame 8 words (probe index, the +X -X +Y -Y +Z -Z face textures, 0)
     uint outBuffer;  // g_rwBuffers index of the probe buffer
-    uint probe;      // probe index
     float blend;     // weight of the new value (1 = replace)
     uint size;       // face size in texels
 };
@@ -20,21 +19,14 @@ static const float3 kUp[6] = {float3(0, 1, 0), float3(0, 1, 0), float3(0, 0, -1)
 
 groupshared float3 g_sum[64][6];
 
-uint faceTexture(uint f)
-{
-    switch (f) {
-    case 0: return pc.facesA.x;
-    case 1: return pc.facesA.y;
-    case 2: return pc.facesA.z;
-    case 3: return pc.facesA.w;
-    case 4: return pc.facesB.x;
-    default: return pc.facesB.y;
-    }
-}
-
 [numthreads(64, 1, 1)]
-void CSMain(uint tid : SV_GroupIndex)
+void CSMain(uint tid : SV_GroupIndex, uint3 group : SV_GroupID)
 {
+    ByteAddressBuffer ring = mkBuffer(pc.ring);
+    uint4 entryA = ring.Load4(pc.table + group.x * 32);
+    uint4 entryB = ring.Load4(pc.table + group.x * 32 + 16);
+    uint probe = entryA.x;
+    uint faces[6] = {entryA.y, entryA.z, entryA.w, entryB.x, entryB.y, entryB.z};
     float3 acc[6];
     [unroll] for (uint a = 0; a < 6; ++a)
         acc[a] = 0.0;
@@ -54,7 +46,7 @@ void CSMain(uint tid : SV_GroupIndex)
         float len2 = dot(dir, dir);
         float3 d = dir * rsqrt(len2);
         float solid = texel * texel / (len2 * sqrt(len2)); // texel area over (1 + x^2 + y^2)^1.5
-        float3 L = mkLoad2D(faceTexture(f), int2(p), 0).rgb;
+        float3 L = mkLoad2D(faces[f], int2(p), 0).rgb;
         L = any(isnan(L)) || any(isinf(L)) ? 0.0 : min(L, 32.0);
         [unroll] for (uint a = 0; a < 6; ++a)
             acc[a] += L * (max(dot(d, kForward[a]), 0.0) * solid * 0.3183099);
@@ -73,7 +65,7 @@ void CSMain(uint tid : SV_GroupIndex)
     }
     if (tid < 6)
     {
-        uint offset = pc.probe * 96 + tid * 16;
+        uint offset = probe * 96 + tid * 16;
         float3 value = g_sum[0][tid];
         float old = asfloat(mkRwLoad(pc.outBuffer, offset + 12));
         if (old > 0.5)

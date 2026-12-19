@@ -397,7 +397,7 @@ struct Shot {
     bool dof = false;             // 3D: Renderer::setDepthOfField(true, 7 m focus, 8 px)
     bool mblur = false;           // 3D: Renderer::setMotionBlur(true) with a camera that steps sideways every other frame
     bool volfog = false;          // 3D: Renderer::setVolumetricFog(true, 0.06 density)
-    bool gi = false;              // 3D: Renderer::setProbeGi(true) over the scene, every probe refreshed each frame
+    bool gi = false;              // 3D: Renderer::setProbeGi(true) over the scene, 16 probes per frame for 20 frames (all of them, then the bounces)
     u32 quality = 2;              // 3D: Renderer::setQualityLevel (the quality shots switch most opt-in features on and cut them down with this)
 };
 constexpr Shot kShots[] = {
@@ -802,7 +802,7 @@ int main(int argc, char** argv) {
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
         renderer.setQualityLevel(shot.quality);
-        renderer.setProbeGi(shot.gi, {0.0f, 1.5f, 0.0f}, {3.0f, 1.5f, 3.0f}, 256, 1.0f, 1.0f);
+        renderer.setProbeGi(shot.gi, {0.0f, 1.5f, 0.0f}, {3.0f, 1.5f, 3.0f}, 16, 1.0f, 1.0f);
         renderer.setVolumetricFog(shot.volfog, 0.06f, 0.6f, 40.0f, 0.0f, 0.3f, 1.0f);
         renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
@@ -814,7 +814,8 @@ int main(int argc, char** argv) {
         }
         renderer.setForwardPlus(forwardPlus);
         captured = {};
-        for (int frame = 0; frame < kFrames; ++frame) {
+        const int frames = shot.gi ? 20 : kFrames; // the probes refresh 16 per frame: 16 frames for all 256, then a few for the bounces
+        for (int frame = 0; frame < frames; ++frame) {
             pumpMessages(window);
             list.clear();
             fill(list, ids, shot);
@@ -822,7 +823,7 @@ int main(int argc, char** argv) {
             list.submit(renderer);
             renderer.beginOverlay();
             renderer.drawUi(ui.data(), static_cast<u32>(ui.size()));
-            if (frame + 1 == kFrames)
+            if (frame + 1 == frames)
                 renderer.requestCapture([](const Image& image, void* user) {
                     auto* c = static_cast<Captured*>(user);
                     c->image = image;

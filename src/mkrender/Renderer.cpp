@@ -451,6 +451,16 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc spriteDesc;
     mkrhi::Pipeline decalPipe; // shaders/Decal.hlsl (after opaque 3D, before sprites; far box faces, no depth test, reads the scene depth)
     mkrhi::PipelineDesc decalDesc;
+    // Quality level (setQualityLevel): 2 = every feature as set, 1 = Medium, 0 = Low. A frame runs with the opt-in features cut down (beginFrame saves what the setters
+    // stored and switches off what the level excludes, endFrame puts it back), so the setters keep their values and nothing else reads the level
+    u32 quality = 2;
+    struct QualitySaved {
+        bool taa, dof, motionBlur, volFog, ssao, gtao, contact, shafts;
+        ShadowSettings shadows;
+    } qualitySaved{};
+    bool qualityApplied = false;
+    void applyQuality();
+    void restoreQuality();
     // Volumetric fog (setVolumetricFog): the compute march (before the scene pass) writes the atlas, the apply draw blends it over the scene
     bool volFog = false, volFogDispatched = false;
     f32 volFogParams[8] = {0.02f, 0.5f, 60.0f, 0.0f, 0.15f, 0.0f, 1.0f, 0.0f};
@@ -1280,6 +1290,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
         m->retiredClusterBuffers.clear();
     }
     if (!m || !m->mainChain.scene || !m->device.beginFrame()) return false;
+    m->applyQuality(); // restored by endFrame
     mkrhi::CommandList& cmd = m->device.cmd();
 
     const Vec3 sky = lerp(p.fogColor, p.tintColor, std::clamp(p.tintAmount, 0.0f, 1.0f)); // the background gets the flash too
@@ -1378,6 +1389,36 @@ void Renderer::Impl::dispatchLightCull() {
     cmd.dispatch((fpGrid.tilesX + 7) / 8, (fpGrid.tilesY + 7) / 8, fpGrid.slices);
     cmd.bufferBarrier(clusterBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
 }
+
+// Medium: volumetric fog, depth of field and motion blur off, the hemisphere AO estimator instead of GTAO, hard sun and local shadow edges. Low also: TAA, ambient
+// occlusion, contact shadows and light shafts off, no local light shadows, half size shadow maps
+void Renderer::Impl::applyQuality() {
+    if (quality >= 2 || qualityApplied) return;
+    qualitySaved = {taa, dof, motionBlur, volFog, ssao, ssaoGtaoOn, contact, shafts, shadowSettings};
+    qualityApplied = true;
+    dof = motionBlur = volFog = false;
+    ssaoGtaoOn = false;
+    shadowSettings.sunSoftness = 0.0f;
+    if (quality == 0) {
+        taa = ssao = contact = shafts = false;
+        shadowSettings.localSlots = 0;
+        shadowSettings.size = std::max<u32>(512, shadowSettings.size / 2);
+    }
+}
+
+void Renderer::Impl::restoreQuality() {
+    if (!qualityApplied) return;
+    qualityApplied = false;
+    taa = qualitySaved.taa, dof = qualitySaved.dof, motionBlur = qualitySaved.motionBlur, volFog = qualitySaved.volFog;
+    ssao = qualitySaved.ssao, ssaoGtaoOn = qualitySaved.gtao, contact = qualitySaved.contact, shafts = qualitySaved.shafts;
+    shadowSettings = qualitySaved.shadows;
+}
+
+void Renderer::setQualityLevel(u32 level) {
+    if (m) m->quality = std::min<u32>(level, 2);
+}
+
+u32 Renderer::qualityLevel() const { return m ? m->quality : 2; }
 
 // Volumetric fog (shaders/Fog.hlsl CSMain): one thread per column of the fixed 160 x 90 grid, before the scene pass (a compute pass can't run inside it)
 void Renderer::Impl::dispatchFog() {
@@ -1739,7 +1780,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         u32 lightIndex = 0;
         for (const PointLight& l : frameLights)
         {
-            LightGpu g{{l.position.x, l.position.y, l.position.z}, std::max(l.range, 1e-3f), {l.color.x, l.color.y, l.color.z}, 0, {0.0f, -1.0f, 0.0f}, 0, slotOf[lightIndex], std::max(l.shadowSize, 0.0f), {0, 0}};
+            LightGpu g{{l.position.x, l.position.y, l.position.z}, std::max(l.range, 1e-3f), {l.color.x, l.color.y, l.color.z}, 0, {0.0f, -1.0f, 0.0f}, 0, slotOf[lightIndex], quality >= 2 ? std::max(l.shadowSize, 0.0f) : 0.0f, {0, 0}};
             ++lightIndex;
             if (l.outerAngle > 0.0f) {
                 const f32 outer = std::min(l.outerAngle, 1.55f), inner = std::clamp(l.innerAngle, 0.0f, outer);
@@ -3040,6 +3081,7 @@ void Renderer::endFrame() {
         fn(image, m->captureUser);
     }
     m->inFrame = false;
+    m->restoreQuality();
 }
 
 void Renderer::setVsync(bool enabled) {

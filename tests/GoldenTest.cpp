@@ -397,6 +397,7 @@ struct Shot {
     bool dof = false;             // 3D: Renderer::setDepthOfField(true, 7 m focus, 8 px)
     bool mblur = false;           // 3D: Renderer::setMotionBlur(true) with a camera that steps sideways every other frame
     bool volfog = false;          // 3D: Renderer::setVolumetricFog(true, 0.06 density)
+    u32 quality = 2;              // 3D: Renderer::setQualityLevel (the quality shots switch most opt-in features on and cut them down with this)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -429,6 +430,8 @@ constexpr Shot kShots[] = {
     {"dof", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, true},
     {"motion_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true},
     {"volumetric_fog", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, true},
+    {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, 0},
+    {"quality_medium", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, 1},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
@@ -792,6 +795,7 @@ int main(int argc, char** argv) {
         renderer.setTaa(shot.taa);
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
+        renderer.setQualityLevel(shot.quality);
         renderer.setVolumetricFog(shot.volfog, 0.06f, 0.6f, 40.0f, 0.0f, 0.3f, 1.0f);
         renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
@@ -862,6 +866,26 @@ int main(int argc, char** argv) {
             const bool active = renderer.forwardPlusActive();
             std::printf("%s %s: lit through the clusters\n", active ? "OK  " : "FAIL", shot.name);
             failures += active ? 0 : 1;
+        }
+        if ((std::strcmp(shot.name, "quality_low") == 0 || std::strcmp(shot.name, "quality_medium") == 0) && !litPbr.rgba.empty()) {
+            // The same scene with AO, GTAO, contact shadows, soft sun shadows, TAA, depth of field and fog all set. Low cuts every one of them: the image is lit_pbr again
+            // (the half size shadow maps move a few edge pixels); Medium keeps TAA, AO (the plain estimator) and contact shadows, so it differs from lit_pbr
+            const bool low = std::strcmp(shot.name, "quality_low") == 0;
+            const size_t n = std::min(captured.image.rgba.size(), litPbr.rgba.size());
+            size_t differ = 0;
+            double sumA = 0.0, sumB = 0.0;
+            for (size_t i = 0; i + 3 < n; i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                differ += std::abs(a - b) > 9 ? 1 : 0;
+                sumA += a, sumB += b;
+            }
+            const size_t pixels = n / 4;
+            const bool close = differ * 64 < pixels && std::abs(sumA - sumB) < 0.01 * sumB;
+            const bool ok = low ? close : (differ >= 200 && std::abs(sumA - sumB) < 0.2 * sumB);
+            std::printf("%s %s: %zu pixels differ from lit_pbr, mean %+.2f%% (expected %s)\n", ok ? "OK  " : "FAIL", shot.name, differ, 100.0 * (sumA - sumB) / std::max(sumB, 1.0),
+                        low ? "under 1/64 of the pixels and the mean within 1%" : "200 or more and the mean within 20%");
+            failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "volumetric_fog") == 0 && !litPbr.rgba.empty()) {
             // The lit_pbr scene with haze: most of the picture changes (the far floor and the sky fade toward the fog light), the near box in front changes little

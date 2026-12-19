@@ -443,6 +443,12 @@ public:
     // box per decal. Takes effect from the next frame's scene pass; drawDecals does nothing while it is off
     void setDecals(bool enabled);
     bool decalsSupported() const; // same condition as softParticlesSupported()
+    // Quality level for the player's graphics preset (the settings screen): 2 = High, every feature as set (the default: nothing changes), 1 = Medium, 0 = Low.
+    // The setters keep their values; each frame runs with the opt-in features cut down. Medium: volumetric fog, depth of field and motion blur off, the hemisphere
+    // ambient occlusion instead of GTAO, hard shadow edges (sun and local lights). Low also: TAA, ambient occlusion, contact shadows and light shafts off, no
+    // local light shadows, half size shadow maps. Cheap features of the art style (decals, outline, hatching, bloom, soft particles) stay at every level
+    void setQualityLevel(u32 level);
+    u32 qualityLevel() const;
     // Opt-in (off by default, no cost when off): volumetric fog (shaders/Fog.hlsl), a froxel volume of 160 x 90 columns and 32 exponential depth slices across the main
     // view (a fixed size, packed into one 2D atlas: the RHI has no 3D textures). A compute pass before the scene pass marches every column (density, the sun through its
     // shadow cascades with a Henyey-Greenstein phase, a sky ambient term, point and spot lights without their shadows); a fullscreen draw after the opaque 3D blends it over

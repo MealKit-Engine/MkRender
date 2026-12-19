@@ -25,6 +25,7 @@ static const uint kMaterialDissolve = 8u;
 static const uint kMaterialBlend = 16u;
 static const uint kMaterialDoubleSided = 32u;
 static const uint kMaterialTerrain = 64u;
+static const uint kMaterialGlow = 256u;
 
 struct Instance // 48 bytes (render::InstanceData)
 {
@@ -84,6 +85,7 @@ struct Material // 128 bytes (Renderer.cpp MaterialGpu)
     float3 dissolveColor;
     float dissolveEdge;
     float windStrength;
+    float3 glow;    // kMaterialGlow: depth, speed (pulses per second), flicker
 };
 
 struct PushConstants
@@ -162,6 +164,7 @@ Material loadMaterial(FrameConstants frame, uint index)
     m.dissolveColor = dissolve.xyz;
     m.dissolveEdge = dissolve.w;
     m.windStrength = asfloat(b.Load(o + 112));
+    m.glow = float3(asfloat(b.Load(o + 116)), asfloat(b.Load(o + 120)), asfloat(b.Load(o + 124)));
     return m;
 }
 
@@ -628,6 +631,27 @@ float fogTransmittance(FrameConstants f, float3 worldPos)
     return clear;
 }
 
+// Animated emissive (kMaterialGlow): a factor 0..1 on the emissive color. A sine pulse, or at flicker 1 value noise over 8 steps per pulse,
+// dipping by depth: 1 - depth at the lowest point. t is the view time (FrameParams::time: the shipping exe wraps it every 4096 s)
+float glowHash(int i)
+{
+    uint x = asuint(i);
+    x = (x ^ (x >> 16)) * 0x45d9f3bu;
+    x = (x ^ (x >> 16)) * 0x45d9f3bu;
+    x ^= x >> 16;
+    return float(x & 0xFFFFFFu) / 16777216.0;
+}
+
+float glowScale(float3 g, float t)
+{
+    float phase = t * g.y;
+    float wave = 0.5 + 0.5 * sin(6.2831853 * phase);
+    float steps = phase * 8.0;
+    float f = frac(steps);
+    float noise = lerp(glowHash((int)floor(steps)), glowHash((int)floor(steps) + 1), f * f * (3.0 - 2.0 * f));
+    return lerp(1.0, lerp(wave, noise, saturate(g.z)), saturate(g.x));
+}
+
 // Instance flash + fog + screen flash (shared by main and outline passes)
 float4 finishColor(FrameConstants frame, VSOutput input, float3 color)
 {
@@ -677,6 +701,8 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         roughness = clamp(mat.roughness * mr.g, 0.04, 1.0);
         metallic = saturate(mat.metallic * mr.b);
         emissive = mat.emissive * sampleTexture(mat.textures.w, input.uv, float4(1, 1, 1, 1)).rgb;
+        if (mat.features & kMaterialGlow)
+            emissive *= glowScale(mat.glow, frame.wind.w);
         albedo = input.albedo * base.rgb;
     }
 
@@ -847,6 +873,8 @@ float4 PSMagic(VSOutput input) : SV_Target
     float alpha = saturate(base.a + see * (0.05 + fres * 0.7 + bands * 0.15 + sparkle * 0.3));
     float3 albedo = input.albedo * base.rgb;
     float3 glow = mat.emissive * (0.12 + 0.55 * bands + 0.8 * sparkle + 1.4 * fres);
+    if (mat.features & kMaterialGlow)
+        glow *= glowScale(mat.glow, t);
     float3 color = albedo * (0.25 + 0.5 * ambientLight(frame, n)) * alpha + glow * (0.2 + 0.4 * see);
     float fogAmount = fogTransmittance(frame, p); // premultiplied: fog only dims what is added
     return float4(color * fogAmount, alpha * fogAmount);

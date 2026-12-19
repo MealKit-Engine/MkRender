@@ -144,7 +144,7 @@ struct MaterialGpu {
     f32 dissolveColor[3];
     f32 dissolveEdge;
     f32 windStrength;
-    f32 pad[3];
+    f32 glowDepth, glowSpeed, glowFlicker; // kMaterialGlow
 };
 static_assert(sizeof(MaterialGpu) == 128);
 
@@ -855,6 +855,9 @@ MaterialGpu toGpu(const MaterialData& d) {
     std::memcpy(g.dissolveColor, d.dissolveColor, sizeof(g.dissolveColor));
     g.dissolveEdge = d.dissolveEdge;
     g.windStrength = d.windStrength;
+    g.glowDepth = d.glowDepth;
+    g.glowSpeed = d.glowSpeed;
+    g.glowFlicker = d.glowFlicker;
     if (d.features & kMaterialTerrain) { // the style fields are unused by terrain: they carry the four layers' values (Forward.hlsl terrainSurface)
         std::memcpy(g.outlineColor, d.terrainTiling, sizeof(g.outlineColor));
         g.outlineWidth = d.terrainTiling[3];
@@ -862,7 +865,7 @@ MaterialGpu toGpu(const MaterialData& d) {
         g.rimStrength = d.terrainRoughness[3];
         std::memcpy(g.dissolveColor, d.terrainRules, sizeof(g.dissolveColor));
         g.dissolveEdge = d.terrainRules[3];
-        g.features &= ~(kMaterialOutline | kMaterialRim | kMaterialDissolve | kMaterialWind | kMaterialBlend);
+        g.features &= ~(kMaterialOutline | kMaterialRim | kMaterialDissolve | kMaterialWind | kMaterialBlend | kMaterialGlow);
     }
     return g;
 }

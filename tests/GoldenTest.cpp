@@ -164,6 +164,7 @@ Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFar) {
 struct SceneIds {
     MeshId quadOne = kNoMesh, quadTwo = kNoMesh, quadMixed = kNoMesh; // back faces: single-sided, double-sided, one mesh with both
     MeshId box = kNoMesh, ball = kNoMesh, metalBall = kNoMesh, toonBox = kNoMesh, glowBox = kNoMesh;
+    MeshId glowPulseBox = kNoMesh; // kMaterialGlow: pulse depth 1, one pulse per second
     u32 spriteTexture = 0, smallTexture = 0;
 };
 
@@ -207,6 +208,11 @@ SceneIds makeScene(Renderer& r) {
     glow.baseColor[0] = 0.2f, glow.baseColor[1] = 0.2f, glow.baseColor[2] = 0.2f;
     glow.emissive[0] = 6.0f, glow.emissive[1] = 2.0f, glow.emissive[2] = 0.5f; // over the bloom threshold
     const u16 glowId = static_cast<u16>(r.createMaterial(glow));
+    MaterialData pulse = glow;
+    pulse.features = kMaterialGlow;
+    pulse.glowDepth = 1.0f;
+    pulse.glowSpeed = 1.0f;
+    const u16 pulseId = static_cast<u16>(r.createMaterial(pulse));
     MaterialData twoSided = rough;
     twoSided.baseColor[0] = 0.9f, twoSided.baseColor[1] = 0.3f, twoSided.baseColor[2] = 0.3f;
     twoSided.features = kMaterialDoubleSided;
@@ -224,6 +230,7 @@ SceneIds makeScene(Renderer& r) {
     ids.metalBall = r.createMesh(sphereMesh(metalId));
     ids.toonBox = r.createMesh(boxMesh(toonId));
     ids.glowBox = r.createMesh(boxMesh(glowId));
+    ids.glowPulseBox = r.createMesh(boxMesh(pulseId));
     for (u32 size : {8u, 4u}) {
         const std::vector<u8> px = spritePixels(size);
         mkrhi::TextureInit init;
@@ -365,6 +372,7 @@ struct Shot {
     u32 extraLights = 0;          // 3D: this many small lights spread over the scene besides the two main ones
     bool coarse = false;          // clusters: 256 px tiles in one depth slice (each cluster holds nearly every light), the brute force reference
     bool decals = false;          // 3D: Renderer::setDecals(true) and decals on the floor and on the red box
+    f32 glowTime = -1.0f;         // 3D: a box with an animated emissive (kMaterialGlow) at this view time (seconds); negative = none
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -382,6 +390,8 @@ constexpr Shot kShots[] = {
     {"lit_clusters_200", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true, 200},                // = the next shot
     {"lit_clusters_200_coarse", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true, 200, true},
     {"decals", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, true},
+    {"glow_pulse_high", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, 0.25f}, // sine at its top
+    {"glow_pulse_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, 0.75f},  // and at its bottom
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -419,7 +429,7 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.lightCount = static_cast<u32>(lights.size());
     }
     f.debugView = shot.view;
-    f.time = 0.0f; // wind and anything time based stay still
+    f.time = shot.glowTime >= 0.0f ? shot.glowTime : 0.0f; // wind and anything time based stay still, except the pulse shots
     return f;
 }
 
@@ -428,6 +438,7 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     else if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);
+    if (shot.glowTime >= 0.0f) list.add(ids.glowPulseBox, {{1.9f, 0.4f, -0.2f}, rgba(255, 255, 255), {}, {0.6f, 0.6f, 0.6f}});
     if (shot.decals) {
         // a floor decal (its box reaches 0.5 m up and down through the floor top at y = 0), a tinted one turned on the red box's top and its side wall
         // (the wall must stay clean: the surface faces away from the decal's y axis), and one over the ball's edge and the floor
@@ -617,6 +628,7 @@ int main(int argc, char** argv) {
         bool done = false;
     } captured;
     int failures = 0;
+    Image pulseHigh; // glow_pulse_high's capture, compared with glow_pulse_low
     Image hardParticles; // particles_hard's capture, compared with particles_soft
     Image litPbr, litToon, litClusters, fine200; // lit_pbr / lit_toon / lit_clusters: the cluster shots must match the per-object picks
     // Pixels where a channel differs by more than 8 (the golden tolerance)
@@ -738,6 +750,14 @@ int main(int argc, char** argv) {
             const bool visible = off > static_cast<size_t>(kWidth) * kHeight / 20;
             std::printf("%s lit_clusters_many: %zu pixels differ from lit_clusters (expected more than 5%%)\n", visible ? "OK  " : "FAIL", off);
             failures += visible ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "glow_pulse_high") == 0) pulseHigh = captured.image;
+        if (std::strcmp(shot.name, "glow_pulse_low") == 0 && !pulseHigh.rgba.empty()) {
+            // Only the pulsing box changes between the two times: some pixels differ, and fewer than a tenth of the image
+            const size_t count = differing(pulseHigh, captured.image);
+            const bool changed = count >= 100 && count < static_cast<size_t>(kWidth) * kHeight / 10;
+            std::printf("%s glow_pulse_low: %zu pixels differ from glow_pulse_high (expected 100 up to a tenth of the image)\n", changed ? "OK  " : "FAIL", count);
+            failures += changed ? 0 : 1;
         }
         if (std::strcmp(shot.name, "particles_hard") == 0) hardParticles = captured.image;
         if (std::strcmp(shot.name, "particles_soft") == 0 && !hardParticles.rgba.empty()) {

@@ -393,6 +393,7 @@ struct Shot {
     u32 sss = 0;                  // 3D: a skin colored ball where the glow box goes, 1 = plain, 2 = with kMaterialSubsurface
     bool hatch = false;           // 3D: Renderer::setHatching(true) (with Toon lighting)
     bool sunSoft = false;         // 3D: ShadowSettings::sunSoftness 1.5 (soft sun shadow edges)
+    bool taa = false;             // 3D: Renderer::setTaa(true)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -421,6 +422,7 @@ constexpr Shot kShots[] = {
     {"point_shadow", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 5},
     {"point_shadow_soft", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 6},
     {"sun_shadow_soft", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, true},
+    {"taa", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, true},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
@@ -744,6 +746,10 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.taa && !renderer.taaSupported()) {
+            std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.ssao && !renderer.ambientOcclusionSupported()) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
@@ -763,6 +769,7 @@ int main(int argc, char** argv) {
         ShadowSettings shadows = renderer.shadows();
         shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;
         shadows.sunSoftness = shot.sunSoft ? 1.5f : 0.0f;
+        renderer.setTaa(shot.taa);
         renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
@@ -831,6 +838,21 @@ int main(int argc, char** argv) {
             const bool active = renderer.forwardPlusActive();
             std::printf("%s %s: lit through the clusters\n", active ? "OK  " : "FAIL", shot.name);
             failures += active ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "taa") == 0 && !litPbr.rgba.empty()) {
+            // The same scene as lit_pbr after four jittered frames: the edges get blended (some pixels differ), the picture doesn't drift (the average stays within 2%)
+            // and nothing smears across the frame (under a sixteenth of the pixels differ by more than 6)
+            size_t differ = 0;
+            double sumA = 0.0, sumB = 0.0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < litPbr.rgba.size(); i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                differ += std::abs(a - b) > 6 ? 1 : 0;
+                sumA += a, sumB += b;
+            }
+            const bool ok = differ >= 100 && differ < captured.image.rgba.size() / 64 && std::abs(sumA - sumB) < 0.02 * sumB;
+            std::printf("%s taa: %zu pixels differ from lit_pbr, mean %.2f%% (expected 100 up to a sixty-fourth of the image, mean within 2%%)\n", ok ? "OK  " : "FAIL", differ, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
+            failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "sun_shadow_soft") == 0 && !litPbr.rgba.empty()) {
             // The same scene as lit_pbr: the soft edges move some pixels in the penumbra, not most of the image

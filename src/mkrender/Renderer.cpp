@@ -45,6 +45,9 @@
 #include "g_PostVS.h"
 #include "g_SsaoAoPS.h"
 #include "g_SsaoBlurPS.h"
+#include "g_TaaResolvePS.h"
+#include "g_TaaVS.h"
+#include "g_TaaVelocityPS.h"
 #include "g_SsaoGtaoPS.h"
 #include "g_SsaoCompositePS.h"
 #include "g_SsaoVS.h"
@@ -291,6 +294,29 @@ struct ContactPush {
 };
 static_assert(sizeof(ContactPush) == 48);
 
+// shaders/Taa.hlsl TaaPush (push constants, 64 bytes)
+struct TaaPush {
+    u32 ring = 0;
+    u32 constOffset = 0;
+    u32 depthTexture = 0;
+    u32 current = 0;
+    f32 viewport[4] = {};
+    u32 textures[4] = {}; // history, velocity, frame constants offset, 0
+    f32 params[4] = {};   // feedback, history valid, target width, height
+};
+static_assert(sizeof(TaaPush) == 64);
+
+// Halton sequence (radical inverse in the given base), the sub-pixel jitter of the TAA
+static f32 halton(u32 index, u32 base) {
+    f32 result = 0.0f, f = 1.0f;
+    while (index > 0) {
+        f /= static_cast<f32>(base);
+        result += f * static_cast<f32>(index % base);
+        index /= base;
+    }
+    return result;
+}
+
 // shaders/Post.hlsl PostConstants (upload ring, 96 bytes)
 struct PostConstants {
     f32 exposure[4]; // exposure scale, bloom strength, vignette strength, vignette softness
@@ -380,6 +406,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc spriteDesc;
     mkrhi::Pipeline decalPipe; // shaders/Decal.hlsl (after opaque 3D, before sprites; far box faces, no depth test, reads the scene depth)
     mkrhi::PipelineDesc decalDesc;
+    mkrhi::Pipeline taaVelocity, taaResolve; // shaders/Taa.hlsl
+    mkrhi::PipelineDesc taaVelocityDesc, taaResolveDesc;
     mkrhi::Pipeline ssaoGtao;
     mkrhi::PipelineDesc ssaoGtaoDesc;
     mkrhi::Pipeline ssaoAo, ssaoBlur, ssaoComposite; // shaders/Ssao.hlsl (the first two draw into half resolution targets, the last multiplies into the scene)
@@ -453,6 +481,7 @@ struct Renderer::Impl {
     static constexpr u32 kBloomLevels = 5;
     struct PostChain {
         mkrhi::RenderTarget scene;
+        mkrhi::RenderTarget display; // the target post reads instead of scene when set (the TAA resolve output; main view, this frame only)
         mkrhi::RenderTarget bloom[kBloomLevels];
         u32 width = 0, height = 0;
         u32 bloomSize[kBloomLevels][2] = {};
@@ -499,6 +528,17 @@ struct Renderer::Impl {
     bool ssao = false; // setAmbientOcclusion: the scene pass keeps its depth for the occlusion passes
     f32 ssaoRadius = 0.6f, ssaoStrength = 1.0f;
     u32 ssaoSamples = 8;
+    // TAA (setTaa): jittered main view projection, velocity + resolve passes in resolveScene, a ping-pong history
+    bool taa = false;
+    f32 taaFeedback = 0.9f;
+    bool taaOn = false;           // this frame: enabled, supported, no dynamic resolution, no view mode (decided in writeFrameConstants)
+    f32 taaJitter[2] = {};
+    u32 taaFrame = 0;
+    bool taaHistoryValid = false;
+    Mat4 taaCurVP, taaPrevVP;     // unjittered
+    mkrhi::RenderTarget taaVel, taaOut[2];
+    u32 taaSize[2] = {};
+    u32 taaWrite = 0;             // the taaOut index written this frame (the other holds the history)
     bool ssaoGtaoOn = false; // setAmbientOcclusion gtao: the horizon based estimator instead of the hemisphere one
     mkrhi::RenderTarget ssaoTarget[2]; // half resolution of the main chain (created on first use, destroyed with the chain)
     u32 ssaoSize[2] = {};
@@ -512,7 +552,7 @@ struct Renderer::Impl {
     bool contact = false; // setContactShadows: the scene pass keeps its depth for the contact shadow pass
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
-    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact; }
+    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -631,6 +671,8 @@ struct Renderer::Impl {
             {"Decal.hlsl", &decalPipe, &decalDesc, "VSMain", "PSMain", ""},
             {"Ssao.hlsl", &ssaoAo, &ssaoAoDesc, "VSMain", "PSAo", ""},
             {"Ssao.hlsl", &ssaoGtao, &ssaoGtaoDesc, "VSMain", "PSGtao", ""},
+            {"Taa.hlsl", &taaVelocity, &taaVelocityDesc, "VSMain", "PSVelocity", ""},
+            {"Taa.hlsl", &taaResolve, &taaResolveDesc, "VSMain", "PSResolve", ""},
             {"Ssao.hlsl", &ssaoBlur, &ssaoBlurDesc, "VSMain", "PSBlur", ""},
             {"Ssao.hlsl", &ssaoComposite, &ssaoCompositeDesc, "VSMain", "PSComposite", ""},
             {"Shafts.hlsl", &shaftMarch, &shaftMarchDesc, "VSMain", "PSMarch", ""},
@@ -882,6 +924,14 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.ps = {g_ContactShadowsPS, sizeof(g_ContactShadowsPS)};
     m->contactDesc = ao;
     m->contactPipe = m->device.createPipeline(m->contactDesc);
+    ao = m->ssaoAoDesc; // TAA: two fullscreen draws into HDR targets
+    ao.vs = {g_TaaVS, sizeof(g_TaaVS)};
+    ao.ps = {g_TaaVelocityPS, sizeof(g_TaaVelocityPS)};
+    m->taaVelocityDesc = ao;
+    ao.ps = {g_TaaResolvePS, sizeof(g_TaaResolvePS)};
+    m->taaResolveDesc = ao;
+    m->taaVelocity = m->device.createPipeline(m->taaVelocityDesc);
+    m->taaResolve = m->device.createPipeline(m->taaResolveDesc);
     ao = m->ssaoAoDesc; // the half resolution march draws into an HDR target like the AO
     ao.vs = {g_ContactShadowsVS, sizeof(g_ContactShadowsVS)};
     ao.ps = {g_ContactShadowsHalfPS, sizeof(g_ContactShadowsHalfPS)};
@@ -1487,7 +1537,22 @@ void Renderer::Impl::planLocalShadows(const FrameParams& p, std::vector<u32>& sl
 
 void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool withShadows, bool mainView) {
     FrameConstants fc{};
-    std::memcpy(fc.viewProj, p.viewProj.m, sizeof(fc.viewProj));
+    Mat4 viewProj = p.viewProj; // the main view with TAA gets a sub-pixel shift of the projection (clip x += jx * w), the shadow passes and others none
+    if (mainView) {
+        taaOn = taa && withShadows && sceneScale >= 0.999f && debugView == DebugView::None && device.depthTextureIndex(mainChain.scene) != 0;
+        taaJitter[0] = taaJitter[1] = 0.0f;
+        if (taaOn) {
+            taaCurVP = p.viewProj;
+            const u32 index = taaFrame % 8 + 1;
+            taaJitter[0] = (halton(index, 2) - 0.5f) * 2.0f / std::max(1.0f, sceneViewport[2] * sceneScale);
+            taaJitter[1] = (halton(index, 3) - 0.5f) * 2.0f / std::max(1.0f, sceneViewport[3] * sceneScale);
+            for (u32 r = 0; r < 4; ++r) {
+                viewProj.m[r][0] += taaJitter[0] * viewProj.m[r][3];
+                viewProj.m[r][1] += taaJitter[1] * viewProj.m[r][3];
+            }
+        }
+    }
+    std::memcpy(fc.viewProj, viewProj.m, sizeof(fc.viewProj));
     const Vec3 sun = normalize(p.sunDirection);
     const f32 cameraPos[4] = {p.cameraPos.x, p.cameraPos.y, p.cameraPos.z, 0.0f};
     const f32 sunDir[4] = {sun.x, sun.y, sun.z, 0.0f};
@@ -1512,8 +1577,8 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     std::memcpy(&fc.style[1], &hatchSpacing, sizeof(f32));
     std::memcpy(&fc.style[2], &hatchStrength, sizeof(f32));
     std::memcpy(&fc.style[3], &hatchThreshold, sizeof(f32));
-    invert(&p.viewProj.m[0][0], fc.invViewProj);
-    linearDepthParams(p.viewProj.m, fc.depthParams);
+    invert(&viewProj.m[0][0], fc.invViewProj);
+    linearDepthParams(viewProj.m, fc.depthParams);
     const f32 heightFog[4] = {std::max(p.heightFogDensity, 0.0f), p.heightFogBase, std::max(p.heightFogFalloff, 1e-3f),
                               std::clamp(p.heightFogMaxOpacity, 0.0f, 1.0f)};
     std::memcpy(fc.heightFog, heightFog, sizeof(heightFog));
@@ -1757,6 +1822,10 @@ void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
     if (&chain == &mainChain) {
         for (mkrhi::RenderTarget& t : ssaoTarget) device.destroyRenderTarget(t), t = {};
         ssaoSize[0] = ssaoSize[1] = 0;
+        for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t), t = {};
+        device.destroyRenderTarget(taaVel), taaVel = {};
+        taaSize[0] = taaSize[1] = 0;
+        taaHistoryValid = false;
         device.destroyRenderTarget(shaftTarget), shaftTarget = {};
         shaftSize[0] = shaftSize[1] = 0;
     }
@@ -1905,7 +1974,7 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     push.ring = device.uploadBufferIndex();
     push.constOffset = static_cast<u32>(constOffset);
     std::memcpy(push.rect, region, sizeof(region));
-    const u32 sceneTexture = device.textureIndex(device.renderTargetTexture(chain.scene));
+    const u32 sceneTexture = device.textureIndex(device.renderTargetTexture(chain.display ? chain.display : chain.scene));
 
     if (bloomReady) { // dual filter: halve going down (the first step thresholds) and come back up with additive blend
         for (u32 i = 0; i < kBloomLevels; ++i) {
@@ -1962,7 +2031,69 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
 void Renderer::Impl::resolveScene() {
     if (!sceneBound || sceneResolved) return;
     sceneResolved = true;
-    device.cmd().endTarget(mainChain.scene);
+    mkrhi::CommandList& cmd = device.cmd();
+    mainChain.display = {};
+    const bool resolveTaa = taaOn && depthTarget && depthTarget.id == mainChain.scene.id && taaVelocity && taaResolve;
+    if (resolveTaa) { // the velocity pass reads the depth, so it runs inside the depth read like the AO
+        const u32 w = mainChain.width, h = mainChain.height;
+        if (!taaVel || taaSize[0] != w || taaSize[1] != h) {
+            device.destroyRenderTarget(taaVel);
+            for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t);
+            taaVel = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+            for (mkrhi::RenderTarget& t : taaOut) t = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+            taaSize[0] = w, taaSize[1] = h;
+            taaHistoryValid = false;
+        }
+    }
+    if (resolveTaa && taaVel && taaOut[0] && taaOut[1]) {
+        struct TaaConstants { f32 cur[16], prev[16]; } constants;
+        std::memcpy(constants.cur, taaCurVP.m, sizeof(constants.cur));
+        std::memcpy(constants.prev, taaHistoryValid ? taaPrevVP.m : taaCurVP.m, sizeof(constants.prev));
+        u64 constOffset = 0;
+        if (u8* cpu = device.allocUpload(sizeof(constants), kRingAlignment, &constOffset)) {
+            std::memcpy(cpu, &constants, sizeof(constants));
+            TaaPush push;
+            push.ring = device.uploadBufferIndex();
+            push.constOffset = static_cast<u32>(constOffset);
+            push.depthTexture = device.depthTextureIndex(mainChain.scene);
+            for (u32 i = 0; i < 4; ++i) push.viewport[i] = depthViewport[i];
+            push.textures[2] = static_cast<u32>(frameOffset);
+            push.params[0] = taaFeedback, push.params[1] = taaHistoryValid ? 1.0f : 0.0f;
+            push.params[2] = static_cast<f32>(mainChain.width), push.params[3] = static_cast<f32>(mainChain.height);
+            cmd.beginDepthRead(mainChain.scene);
+            cmd.beginTarget(taaVel, nullptr, 0.0f);
+            cmd.setViewport(0.0f, 0.0f, push.params[2], push.params[3]);
+            cmd.setPipeline(taaVelocity);
+            cmd.pushConstants(&push, sizeof(push));
+            cmd.draw(3, 1);
+            cmd.endTarget(taaVel);
+            cmd.endDepthRead(mainChain.scene);
+            cmd.endTarget(mainChain.scene);
+            const u32 write = taaWrite ^ 1u; // the history is what the last frame wrote (taaWrite)
+            push.current = device.textureIndex(device.renderTargetTexture(mainChain.scene));
+            push.textures[0] = device.textureIndex(device.renderTargetTexture(taaOut[taaWrite]));
+            push.textures[1] = device.textureIndex(device.renderTargetTexture(taaVel));
+            cmd.beginTarget(taaOut[write], nullptr, 0.0f);
+            cmd.setViewport(0.0f, 0.0f, push.params[2], push.params[3]);
+            cmd.setPipeline(taaResolve);
+            cmd.useTextures({push.current, push.textures[0], push.textures[1]});
+            cmd.pushConstants(&push, sizeof(push));
+            cmd.draw(3, 1);
+            cmd.endTarget(taaOut[write]);
+            stats.drawCalls += 2;
+            mainChain.display = taaOut[write];
+            taaWrite = write;
+            taaPrevVP = taaCurVP;
+            taaHistoryValid = true;
+            taaFrame++;
+        } else {
+            warnOverflow(sizeof(constants));
+            cmd.endTarget(mainChain.scene);
+        }
+    } else {
+        cmd.endTarget(mainChain.scene);
+        if (!taaOn) taaHistoryValid = false; // the history is stale once TAA was off for a frame
+    }
     PostParams post = sceneParams.post;
     if (debugView != DebugView::None) post.toneMapping = false; // view modes keep colors as is
     runPost(mainChain, post, sceneViewport, {}, true, sceneParams.time, sceneScale);
@@ -2233,6 +2364,16 @@ void Renderer::drawDecals(const Decal* decals, u32 count) {
     cmd.setPipeline(m->scenePipeline());
     m->stats.drawCalls += 1;
 }
+
+void Renderer::setTaa(bool enabled, f32 feedback) {
+    if (!m) return;
+    if (m->taa && !enabled) m->taaHistoryValid = false;
+    if (!m->taa && enabled) m->taaFrame = 0; // the same jitter sequence every time it is switched on
+    m->taa = enabled;
+    m->taaFeedback = std::clamp(feedback, 0.0f, 0.98f);
+}
+
+bool Renderer::taaSupported() const { return softParticlesSupported(); }
 
 void Renderer::setAmbientOcclusion(bool enabled, f32 radius, f32 strength, u32 samples, bool gtao) {
     if (!m) return;

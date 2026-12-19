@@ -443,6 +443,13 @@ public:
     // box per decal. Takes effect from the next frame's scene pass; drawDecals does nothing while it is off
     void setDecals(bool enabled);
     bool decalsSupported() const; // same condition as softParticlesSupported()
+    // Opt-in (off by default, no cost when off): temporal anti-aliasing (shaders/Taa.hlsl). The main view's projection is jittered by a sub-pixel Halton offset every
+    // frame, and at the end of the scene two fullscreen draws (a velocity pass from the depth, a resolve against a ping-pong history with a 3x3 color clamp) blend the
+    // frames. Much steadier edges, thin lines and specular shimmer than FXAA (which stays on in the uber pass: it is cheap and softens what is left). Needs the scene
+    // depth (taaSupported()); skipped while dynamic resolution scales the scene or a view mode is on. feedback (0..0.98) is the weight of the history: higher is smoother
+    // and ghosts more. The velocity covers camera motion only, so objects moving on their own trail slightly. About +0.3 ms at 720p. Takes effect from the next frame
+    void setTaa(bool enabled, f32 feedback = 0.9f);
+    bool taaSupported() const; // same condition as softParticlesSupported()
     // Opt-in (off by default, no cost when off): screen-space ambient occlusion (shaders/Ssao.hlsl). Keeps the scene pass's depth, then four fullscreen draws
     // (half resolution occlusion, two blurs, one multiply into the HDR scene) darken creases and contact points. radius is in world units, strength scales the
     // darkening (1 = default), samples (4-16) trades noise for GPU time: about 0.06 ms per sample at 720p on integrated graphics. Main view only (offscreen targets get none). Takes effect from the next frame's scene pass. Its GPU time counts in the opaque pass

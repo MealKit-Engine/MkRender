@@ -1513,6 +1513,14 @@ void Renderer::updateProbeGi() {
                             m->giCenter.y - m->giExtent.y + (static_cast<f32>(iy) + 0.5f) * spacing.y,
                             m->giCenter.z - m->giExtent.z + (static_cast<f32>(iz) + 0.5f) * spacing.z};
         table[n][0] = probe;
+        // The faces use the lights nearest to the probe only (a scene with hundreds of lights would make every face as expensive as the main view)
+        constexpr size_t kGiLights = 8;
+        std::vector<PointLight> nearLights = m->frameLights;
+        if (nearLights.size() > kGiLights) {
+            const auto reach = [&](const PointLight& l) { return length(l.position - position) - l.range; };
+            std::nth_element(nearLights.begin(), nearLights.begin() + kGiLights, nearLights.end(), [&](const PointLight& a, const PointLight& b) { return reach(a) < reach(b); });
+            nearLights.resize(kGiLights);
+        }
         for (u32 f = 0; f < 6; ++f) {
             mkrhi::RenderTarget& face = m->giFaces[n * 6 + f];
             if (!face) face = createRenderTarget(kGiFaceSize, kGiFaceSize); // the first frames (waits for the GPU)
@@ -1520,8 +1528,8 @@ void Renderer::updateProbeGi() {
             p.viewProj = lookAtLH(position, position + kGiForward[f], kGiUp[f]) * perspectiveReversedZ(1.57079633f, 1.0f, 0.05f, 200.0f);
             p.cameraPos = position;
             p.cameraForward = kGiForward[f];
-            p.lights = m->frameLights.data();
-            p.lightCount = static_cast<u32>(m->frameLights.size());
+            p.lights = nearLights.data();
+            p.lightCount = static_cast<u32>(nearLights.size());
             p.probes = nullptr;
             p.probeCount = 0;
             p.tintAmount = 0.0f;

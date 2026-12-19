@@ -143,6 +143,7 @@ public:
             else
                 renderer.addCulled(1);
         }
+        renderer.drawAmbientOcclusion(); // no-op while off
         if (!m_decals.empty()) renderer.drawDecals(m_decals.data(), static_cast<u32>(m_decals.size()));
         if (!m_sprites.empty()) submitSprites(renderer, frustum);
         if (!m_particles.empty()) renderer.drawParticles(m_particles.data(), static_cast<u32>(m_particles.size()));

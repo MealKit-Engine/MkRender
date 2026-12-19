@@ -38,6 +38,10 @@
 #include "g_BloomDownPS.h"
 #include "g_BloomUpPS.h"
 #include "g_PostVS.h"
+#include "g_SsaoAoPS.h"
+#include "g_SsaoBlurPS.h"
+#include "g_SsaoCompositePS.h"
+#include "g_SsaoVS.h"
 #include "g_UberPS.h"
 #include "g_UiPS.h"
 #include "g_UiVS.h"
@@ -227,6 +231,19 @@ struct PostPush {
     f32 scale[2] = {};
 };
 
+// shaders/Ssao.hlsl SsaoPush (push constants, 64 bytes)
+struct SsaoPush {
+    u32 ring = 0;
+    u32 frameOffset = 0;
+    u32 depthTexture = 0;
+    u32 source = 0;
+    f32 viewport[4] = {};
+    f32 params[4] = {}; // world radius, strength, bias, taps
+    f32 aoSize[2] = {};
+    f32 blurDir[2] = {};
+};
+static_assert(sizeof(SsaoPush) == 64);
+
 // shaders/Post.hlsl PostConstants (upload ring, 96 bytes)
 struct PostConstants {
     f32 exposure[4]; // exposure scale, bloom strength, vignette strength, vignette softness
@@ -316,6 +333,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc spriteDesc;
     mkrhi::Pipeline decalPipe; // shaders/Decal.hlsl (after opaque 3D, before sprites; far box faces, no depth test, reads the scene depth)
     mkrhi::PipelineDesc decalDesc;
+    mkrhi::Pipeline ssaoAo, ssaoBlur, ssaoComposite; // shaders/Ssao.hlsl (the first two draw into half resolution targets, the last multiplies into the scene)
+    mkrhi::PipelineDesc ssaoAoDesc, ssaoBlurDesc, ssaoCompositeDesc;
     mkrhi::Pipeline sky; // skybox (fullscreen triangle, before 3D without depth)
     mkrhi::PipelineDesc skyDesc;
     struct Environment {
@@ -407,7 +426,12 @@ struct Renderer::Impl {
     // Soft particles (opt-in, Renderer::setSoftParticles): the scene pass keeps its depth so the particle pass can read it
     bool softParticles = false;
     bool decals = false; // setDecals: the scene pass keeps its depth for the decal pass (like softParticles)
-    bool keepDepth() const { return softParticles || decals; }
+    bool ssao = false; // setAmbientOcclusion: the scene pass keeps its depth for the occlusion passes
+    f32 ssaoRadius = 0.6f, ssaoStrength = 1.0f;
+    u32 ssaoSamples = 8;
+    mkrhi::RenderTarget ssaoTarget[2]; // half resolution of the main chain (created on first use, destroyed with the chain)
+    u32 ssaoSize[2] = {};
+    bool keepDepth() const { return softParticles || decals || ssao; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -523,6 +547,9 @@ struct Renderer::Impl {
             {"Particle.hlsl", &particles, &particleDesc, "VSMain", "PSMain", ""},
             {"Sprite.hlsl", &sprites, &spriteDesc, "VSMain", "PSMain", ""},
             {"Decal.hlsl", &decalPipe, &decalDesc, "VSMain", "PSMain", ""},
+            {"Ssao.hlsl", &ssaoAo, &ssaoAoDesc, "VSMain", "PSAo", ""},
+            {"Ssao.hlsl", &ssaoBlur, &ssaoBlurDesc, "VSMain", "PSBlur", ""},
+            {"Ssao.hlsl", &ssaoComposite, &ssaoCompositeDesc, "VSMain", "PSComposite", ""},
             {"Ui.hlsl", &ui, &uiDesc, "VSMain", "PSMain", ""},
             {"Post.hlsl", &bloomDown, &bloomDownDesc, "VSMain", "PSBloomDown", ""},
             {"Post.hlsl", &bloomUp, &bloomUpDesc, "VSMain", "PSBloomUp", ""},
@@ -723,6 +750,25 @@ bool Renderer::init(const RendererDesc& desc) {
     decals.depthTest = false;
     m->decalDesc = decals;
     m->decalPipe = m->device.createPipeline(decals);
+    // Ambient occlusion: fullscreen triangle; the first two draw into HDR targets, the composite multiplies into the scene (black with alpha, premultiplied)
+    mkrhi::PipelineDesc ao = particles;
+    ao.vs = {g_SsaoVS, sizeof(g_SsaoVS)};
+    ao.cullBack = false;
+    ao.depthTest = false;
+    ao.depthWrite = false;
+    ao.premultipliedBlend = false;
+    ao.target = mkrhi::Target::Hdr;
+    ao.ps = {g_SsaoAoPS, sizeof(g_SsaoAoPS)};
+    m->ssaoAoDesc = ao;
+    ao.ps = {g_SsaoBlurPS, sizeof(g_SsaoBlurPS)};
+    m->ssaoBlurDesc = ao;
+    ao.target = mkrhi::Target::Scene;
+    ao.premultipliedBlend = true;
+    ao.ps = {g_SsaoCompositePS, sizeof(g_SsaoCompositePS)};
+    m->ssaoCompositeDesc = ao;
+    m->ssaoAo = m->device.createPipeline(m->ssaoAoDesc);
+    m->ssaoBlur = m->device.createPipeline(m->ssaoBlurDesc);
+    m->ssaoComposite = m->device.createPipeline(m->ssaoCompositeDesc);
     // Post: fullscreen triangle (no vertex buffer/depth). The bloom chain is HDR, the uber pass targets the back buffer/Ldr targets
     mkrhi::PipelineDesc post;
     post.vs = {g_PostVS, sizeof(g_PostVS)};
@@ -1450,6 +1496,10 @@ const PostOptions& Renderer::postOptions() const {
 void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
     device.destroyRenderTarget(chain.scene);
     for (mkrhi::RenderTarget& b : chain.bloom) device.destroyRenderTarget(b), b = {};
+    if (&chain == &mainChain) {
+        for (mkrhi::RenderTarget& t : ssaoTarget) device.destroyRenderTarget(t), t = {};
+        ssaoSize[0] = ssaoSize[1] = 0;
+    }
     chain.scene = device.createRenderTarget(width, height, mkrhi::TargetKind::Scene);
     chain.width = width;
     chain.height = height;
@@ -1886,6 +1936,65 @@ void Renderer::drawDecals(const Decal* decals, u32 count) {
     cmd.endDepthRead(m->depthTarget);
     cmd.setPipeline(m->scenePipeline());
     m->stats.drawCalls += 1;
+}
+
+void Renderer::setAmbientOcclusion(bool enabled, f32 radius, f32 strength, u32 samples) {
+    if (!m) return;
+    m->ssao = enabled;
+    m->ssaoRadius = std::clamp(radius, 0.05f, 10.0f);
+    m->ssaoStrength = std::clamp(strength, 0.0f, 4.0f);
+    m->ssaoSamples = std::clamp(samples, 4u, 16u);
+}
+
+bool Renderer::ambientOcclusionSupported() const { return softParticlesSupported(); }
+
+// Four fullscreen draws: occlusion at half resolution into target 0, a blur along x into 1, along y back into 0, then a multiply into the scene.
+// The depth is read-only from beginDepthRead until endDepthRead, so the half resolution passes (other targets) can sample it
+void Renderer::drawAmbientOcclusion() {
+    if (!m || !m->inFrame || !m->ssao || m->ssaoStrength <= 0.0f || !m->depthTarget || m->depthTarget.id != m->mainChain.scene.id) return;
+    m->ensureScene();
+    Impl::PostChain& chain = m->mainChain;
+    const u32 w = std::max(1u, chain.width >> 1), h = std::max(1u, chain.height >> 1);
+    if (!m->ssaoTarget[0]) { // created inside the frame like the bloom chain
+        for (mkrhi::RenderTarget& t : m->ssaoTarget) t = m->device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+        m->ssaoSize[0] = w, m->ssaoSize[1] = h;
+    }
+    if (!m->ssaoTarget[0] || !m->ssaoTarget[1]) return;
+    mkrhi::CommandList& cmd = m->device.cmd();
+    SsaoPush push;
+    push.ring = m->device.uploadBufferIndex();
+    push.frameOffset = static_cast<u32>(m->frameOffset);
+    push.depthTexture = m->device.depthTextureIndex(m->depthTarget);
+    for (u32 i = 0; i < 4; ++i) push.viewport[i] = m->depthViewport[i];
+    push.params[0] = m->ssaoRadius, push.params[1] = m->ssaoStrength, push.params[2] = 0.1f, push.params[3] = static_cast<f32>(m->ssaoSamples);
+    push.aoSize[0] = static_cast<f32>(m->ssaoSize[0]), push.aoSize[1] = static_cast<f32>(m->ssaoSize[1]);
+    const u32 texture[2] = {m->device.textureIndex(m->device.renderTargetTexture(m->ssaoTarget[0])),
+                            m->device.textureIndex(m->device.renderTargetTexture(m->ssaoTarget[1]))};
+
+    cmd.beginDepthRead(m->depthTarget);
+    const auto pass = [&](u32 target, mkrhi::Pipeline pipeline, u32 source, f32 dirX, f32 dirY) {
+        cmd.beginTarget(m->ssaoTarget[target], nullptr, 0.0f);
+        cmd.setViewport(0.0f, 0.0f, push.aoSize[0], push.aoSize[1]);
+        cmd.setPipeline(pipeline);
+        push.source = source;
+        push.blurDir[0] = dirX, push.blurDir[1] = dirY;
+        if (source) cmd.useTextures({source});
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.draw(3, 1);
+        cmd.endTarget(m->ssaoTarget[target]);
+    };
+    pass(0, m->ssaoAo, 0, 0.0f, 0.0f);
+    pass(1, m->ssaoBlur, texture[0], 1.0f, 0.0f);
+    pass(0, m->ssaoBlur, texture[1], 0.0f, 1.0f);
+    cmd.endDepthRead(m->depthTarget);
+    cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+    cmd.setPipeline(m->ssaoComposite);
+    push.source = texture[0];
+    cmd.useTextures({texture[0]});
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.draw(3, 1);
+    cmd.setPipeline(m->scenePipeline());
+    m->stats.drawCalls += 4;
 }
 
 bool Renderer::softParticlesSupported() const { return m && m->device.depthTextureIndex(m->mainChain.scene) != 0; }

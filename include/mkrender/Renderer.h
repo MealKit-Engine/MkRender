@@ -407,6 +407,11 @@ public:
     // box per decal. Takes effect from the next frame's scene pass; drawDecals does nothing while it is off
     void setDecals(bool enabled);
     bool decalsSupported() const; // same condition as softParticlesSupported()
+    // Opt-in (off by default, no cost when off): screen-space ambient occlusion (shaders/Ssao.hlsl). Keeps the scene pass's depth, then four fullscreen draws
+    // (half resolution occlusion, two blurs, one multiply into the HDR scene) darken creases and contact points. radius is in world units, strength scales the
+    // darkening (1 = default), samples (4-16) trades noise for GPU time: about 0.06 ms per sample at 720p on integrated graphics. Main view only (offscreen targets get none). Takes effect from the next frame's scene pass. Its GPU time counts in the opaque pass
+    void setAmbientOcclusion(bool enabled, f32 radius = 0.6f, f32 strength = 1.0f, u32 samples = 8);
+    bool ambientOcclusionSupported() const; // same condition as softParticlesSupported()
     // Opt-in (off by default; off costs a branch in the light loop): Forward+ (docs/DECISIONS.md 2026-12-17, notes/archive/FORWARD_PLUS_DESIGN_2026-12-17.md).
     // A compute pass before the scene pass lists the point lights that touch each cluster of the view (screen tiles × exponential depth slices) and
     // the pixel shader lights from its cluster's list instead of the 8 per-object picks, so a frame can have up to kMaxForwardPlusLights lights.
@@ -440,6 +445,8 @@ public:
     void drawSprites(const Sprite* sprites, u32 count);
     // Decals in draw order (DrawList::submit calls it after opaque 3D, before sprites): one draw call, GPU pass Vfx. Needs setDecals(true) from an earlier frame
     void drawDecals(const Decal* decals, u32 count);
+    // Ambient occlusion (DrawList::submit calls it after opaque 3D, before decals). Needs setAmbientOcclusion(true) from an earlier frame
+    void drawAmbientOcclusion();
     // Color grading LUT (render::loadCubeLut): rgb sRGB values of kLutSize³ cells (red changes fastest). The index is PostParams::lut.
     // Not deleted: the user (ModelCache) reuses the index for the same file
     u32 createLut(const f32* rgb);

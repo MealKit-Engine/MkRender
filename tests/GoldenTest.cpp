@@ -373,6 +373,7 @@ struct Shot {
     bool coarse = false;          // clusters: 256 px tiles in one depth slice (each cluster holds nearly every light), the brute force reference
     bool decals = false;          // 3D: Renderer::setDecals(true) and decals on the floor and on the red box
     f32 glowTime = -1.0f;         // 3D: a box with an animated emissive (kMaterialGlow) at this view time (seconds); negative = none
+    bool ssao = false;            // 3D: Renderer::setAmbientOcclusion(true)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -392,6 +393,7 @@ constexpr Shot kShots[] = {
     {"decals", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, true},
     {"glow_pulse_high", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, 0.25f}, // sine at its top
     {"glow_pulse_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, 0.75f},  // and at its bottom
+    {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -652,6 +654,10 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.ssao && !renderer.ambientOcclusionSupported()) {
+            std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.clusters && !renderer.forwardPlusSupported()) {
             std::printf("SKIP %s: this backend has no compute for Forward+\n", shot.name);
             continue;
@@ -659,6 +665,7 @@ int main(int argc, char** argv) {
         renderer.setLightingModel(shot.lighting);
         renderer.setSoftParticles(shot.soft);
         renderer.setDecals(shot.decals);
+        renderer.setAmbientOcclusion(shot.ssao);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
         if (shot.coarse) {
@@ -750,6 +757,13 @@ int main(int argc, char** argv) {
             const bool visible = off > static_cast<size_t>(kWidth) * kHeight / 20;
             std::printf("%s lit_clusters_many: %zu pixels differ from lit_clusters (expected more than 5%%)\n", visible ? "OK  " : "FAIL", off);
             failures += visible ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "ssao") == 0 && !litPbr.rgba.empty()) {
+            // The same scene as lit_pbr: the occlusion changes some pixels (contact shadows), not most of the image
+            const size_t count = differing(litPbr, captured.image);
+            const bool changed = count >= 1000 && count < static_cast<size_t>(kWidth) * kHeight / 3;
+            std::printf("%s ssao: %zu pixels differ from lit_pbr (expected 1000 up to a third of the image)\n", changed ? "OK  " : "FAIL", count);
+            failures += changed ? 0 : 1;
         }
         if (std::strcmp(shot.name, "glow_pulse_high") == 0) pulseHigh = captured.image;
         if (std::strcmp(shot.name, "glow_pulse_low") == 0 && !pulseHigh.rgba.empty()) {

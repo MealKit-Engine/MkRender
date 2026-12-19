@@ -45,6 +45,9 @@
 #include "g_PostVS.h"
 #include "g_SsaoAoPS.h"
 #include "g_SsaoBlurPS.h"
+#include "g_DofCocPS.h"
+#include "g_DofGatherPS.h"
+#include "g_DofVS.h"
 #include "g_TaaResolvePS.h"
 #include "g_TaaVS.h"
 #include "g_TaaVelocityPS.h"
@@ -306,6 +309,18 @@ struct TaaPush {
 };
 static_assert(sizeof(TaaPush) == 64);
 
+// shaders/Dof.hlsl DofPush (push constants, 64 bytes)
+struct DofPush {
+    u32 ring = 0;
+    u32 frameOffset = 0;
+    u32 depthTexture = 0;
+    u32 current = 0;
+    f32 viewport[4] = {};
+    u32 textures[4] = {}; // circle of confusion target, 0, 0, 0
+    f32 params[4] = {};   // focus distance, max blur px, sharp zone, 0
+};
+static_assert(sizeof(DofPush) == 64);
+
 // Halton sequence (radical inverse in the given base), the sub-pixel jitter of the TAA
 static f32 halton(u32 index, u32 base) {
     f32 result = 0.0f, f = 1.0f;
@@ -406,6 +421,8 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc spriteDesc;
     mkrhi::Pipeline decalPipe; // shaders/Decal.hlsl (after opaque 3D, before sprites; far box faces, no depth test, reads the scene depth)
     mkrhi::PipelineDesc decalDesc;
+    mkrhi::Pipeline dofCoc, dofGather; // shaders/Dof.hlsl
+    mkrhi::PipelineDesc dofCocDesc, dofGatherDesc;
     mkrhi::Pipeline taaVelocity, taaResolve; // shaders/Taa.hlsl
     mkrhi::PipelineDesc taaVelocityDesc, taaResolveDesc;
     mkrhi::Pipeline ssaoGtao;
@@ -529,6 +546,11 @@ struct Renderer::Impl {
     f32 ssaoRadius = 0.6f, ssaoStrength = 1.0f;
     u32 ssaoSamples = 8;
     // TAA (setTaa): jittered main view projection, velocity + resolve passes in resolveScene, a ping-pong history
+    // Depth of field (setDepthOfField): a circle of confusion target and a gathered output (both full size, made on first use)
+    bool dof = false;
+    f32 dofFocus = 6.0f, dofBlur = 6.0f, dofSharp = 0.15f;
+    mkrhi::RenderTarget dofCocTarget, dofOut;
+    u32 dofSize[2] = {};
     bool taa = false;
     f32 taaFeedback = 0.9f;
     bool taaOn = false;           // this frame: enabled, supported, no dynamic resolution, no view mode (decided in writeFrameConstants)
@@ -552,7 +574,7 @@ struct Renderer::Impl {
     bool contact = false; // setContactShadows: the scene pass keeps its depth for the contact shadow pass
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
-    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa; }
+    bool keepDepth() const { return softParticles || decals || ssao || shafts || edge || contact || taa || dof; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -671,6 +693,8 @@ struct Renderer::Impl {
             {"Decal.hlsl", &decalPipe, &decalDesc, "VSMain", "PSMain", ""},
             {"Ssao.hlsl", &ssaoAo, &ssaoAoDesc, "VSMain", "PSAo", ""},
             {"Ssao.hlsl", &ssaoGtao, &ssaoGtaoDesc, "VSMain", "PSGtao", ""},
+            {"Dof.hlsl", &dofCoc, &dofCocDesc, "VSMain", "PSCoc", ""},
+            {"Dof.hlsl", &dofGather, &dofGatherDesc, "VSMain", "PSGather", ""},
             {"Taa.hlsl", &taaVelocity, &taaVelocityDesc, "VSMain", "PSVelocity", ""},
             {"Taa.hlsl", &taaResolve, &taaResolveDesc, "VSMain", "PSResolve", ""},
             {"Ssao.hlsl", &ssaoBlur, &ssaoBlurDesc, "VSMain", "PSBlur", ""},
@@ -924,6 +948,14 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.ps = {g_ContactShadowsPS, sizeof(g_ContactShadowsPS)};
     m->contactDesc = ao;
     m->contactPipe = m->device.createPipeline(m->contactDesc);
+    ao = m->ssaoAoDesc; // depth of field: two fullscreen draws into HDR targets
+    ao.vs = {g_DofVS, sizeof(g_DofVS)};
+    ao.ps = {g_DofCocPS, sizeof(g_DofCocPS)};
+    m->dofCocDesc = ao;
+    ao.ps = {g_DofGatherPS, sizeof(g_DofGatherPS)};
+    m->dofGatherDesc = ao;
+    m->dofCoc = m->device.createPipeline(m->dofCocDesc);
+    m->dofGather = m->device.createPipeline(m->dofGatherDesc);
     ao = m->ssaoAoDesc; // TAA: two fullscreen draws into HDR targets
     ao.vs = {g_TaaVS, sizeof(g_TaaVS)};
     ao.ps = {g_TaaVelocityPS, sizeof(g_TaaVelocityPS)};
@@ -1822,6 +1854,9 @@ void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
     if (&chain == &mainChain) {
         for (mkrhi::RenderTarget& t : ssaoTarget) device.destroyRenderTarget(t), t = {};
         ssaoSize[0] = ssaoSize[1] = 0;
+        device.destroyRenderTarget(dofCocTarget), dofCocTarget = {};
+        device.destroyRenderTarget(dofOut), dofOut = {};
+        dofSize[0] = dofSize[1] = 0;
         for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t), t = {};
         device.destroyRenderTarget(taaVel), taaVel = {};
         taaSize[0] = taaSize[1] = 0;
@@ -2033,66 +2068,113 @@ void Renderer::Impl::resolveScene() {
     sceneResolved = true;
     mkrhi::CommandList& cmd = device.cmd();
     mainChain.display = {};
-    const bool resolveTaa = taaOn && depthTarget && depthTarget.id == mainChain.scene.id && taaVelocity && taaResolve;
-    if (resolveTaa) { // the velocity pass reads the depth, so it runs inside the depth read like the AO
-        const u32 w = mainChain.width, h = mainChain.height;
-        if (!taaVel || taaSize[0] != w || taaSize[1] != h) {
-            device.destroyRenderTarget(taaVel);
-            for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t);
-            taaVel = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
-            for (mkrhi::RenderTarget& t : taaOut) t = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
-            taaSize[0] = w, taaSize[1] = h;
-            taaHistoryValid = false;
-        }
+    const bool depthOk = depthTarget && depthTarget.id == mainChain.scene.id;
+    const u32 w = mainChain.width, h = mainChain.height;
+    // What the end of the scene does: TAA (velocity, then resolve) and depth of field (circle of confusion, then gather). The depth-reading passes of both run inside one
+    // depth read like the AO, the rest after the scene target is finished
+    bool resolveTaa = taaOn && depthOk && taaVelocity && taaResolve;
+    bool resolveDof = dof && depthOk && dofCoc && dofGather && sceneScale >= 0.999f && debugView == DebugView::None;
+    if (resolveTaa && (!taaVel || taaSize[0] != w || taaSize[1] != h)) {
+        device.destroyRenderTarget(taaVel);
+        for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t);
+        taaVel = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+        for (mkrhi::RenderTarget& t : taaOut) t = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+        taaSize[0] = w, taaSize[1] = h;
+        taaHistoryValid = false;
     }
-    if (resolveTaa && taaVel && taaOut[0] && taaOut[1]) {
+    if (resolveDof && (!dofCocTarget || dofSize[0] != w || dofSize[1] != h)) {
+        device.destroyRenderTarget(dofCocTarget);
+        device.destroyRenderTarget(dofOut);
+        dofCocTarget = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+        dofOut = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+        dofSize[0] = w, dofSize[1] = h;
+    }
+    resolveTaa = resolveTaa && taaVel && taaOut[0] && taaOut[1];
+    resolveDof = resolveDof && dofCocTarget && dofOut;
+    TaaPush taaPush;
+    bool taaReady = false;
+    if (resolveTaa) {
         struct TaaConstants { f32 cur[16], prev[16]; } constants;
         std::memcpy(constants.cur, taaCurVP.m, sizeof(constants.cur));
         std::memcpy(constants.prev, taaHistoryValid ? taaPrevVP.m : taaCurVP.m, sizeof(constants.prev));
         u64 constOffset = 0;
         if (u8* cpu = device.allocUpload(sizeof(constants), kRingAlignment, &constOffset)) {
             std::memcpy(cpu, &constants, sizeof(constants));
-            TaaPush push;
-            push.ring = device.uploadBufferIndex();
-            push.constOffset = static_cast<u32>(constOffset);
-            push.depthTexture = device.depthTextureIndex(mainChain.scene);
-            for (u32 i = 0; i < 4; ++i) push.viewport[i] = depthViewport[i];
-            push.textures[2] = static_cast<u32>(frameOffset);
-            push.params[0] = taaFeedback, push.params[1] = taaHistoryValid ? 1.0f : 0.0f;
-            push.params[2] = static_cast<f32>(mainChain.width), push.params[3] = static_cast<f32>(mainChain.height);
-            cmd.beginDepthRead(mainChain.scene);
-            cmd.beginTarget(taaVel, nullptr, 0.0f);
-            cmd.setViewport(0.0f, 0.0f, push.params[2], push.params[3]);
-            cmd.setPipeline(taaVelocity);
-            cmd.pushConstants(&push, sizeof(push));
-            cmd.draw(3, 1);
-            cmd.endTarget(taaVel);
-            cmd.endDepthRead(mainChain.scene);
-            cmd.endTarget(mainChain.scene);
-            const u32 write = taaWrite ^ 1u; // the history is what the last frame wrote (taaWrite)
-            push.current = device.textureIndex(device.renderTargetTexture(mainChain.scene));
-            push.textures[0] = device.textureIndex(device.renderTargetTexture(taaOut[taaWrite]));
-            push.textures[1] = device.textureIndex(device.renderTargetTexture(taaVel));
-            cmd.beginTarget(taaOut[write], nullptr, 0.0f);
-            cmd.setViewport(0.0f, 0.0f, push.params[2], push.params[3]);
-            cmd.setPipeline(taaResolve);
-            cmd.useTextures({push.current, push.textures[0], push.textures[1]});
-            cmd.pushConstants(&push, sizeof(push));
-            cmd.draw(3, 1);
-            cmd.endTarget(taaOut[write]);
-            stats.drawCalls += 2;
-            mainChain.display = taaOut[write];
-            taaWrite = write;
-            taaPrevVP = taaCurVP;
-            taaHistoryValid = true;
-            taaFrame++;
+            taaPush.ring = device.uploadBufferIndex();
+            taaPush.constOffset = static_cast<u32>(constOffset);
+            taaPush.depthTexture = device.depthTextureIndex(mainChain.scene);
+            for (u32 i = 0; i < 4; ++i) taaPush.viewport[i] = depthViewport[i];
+            taaPush.textures[2] = static_cast<u32>(frameOffset);
+            taaPush.params[0] = taaFeedback, taaPush.params[1] = taaHistoryValid ? 1.0f : 0.0f;
+            taaPush.params[2] = static_cast<f32>(w), taaPush.params[3] = static_cast<f32>(h);
+            taaReady = true;
         } else {
             warnOverflow(sizeof(constants));
-            cmd.endTarget(mainChain.scene);
         }
-    } else {
-        cmd.endTarget(mainChain.scene);
-        if (!taaOn) taaHistoryValid = false; // the history is stale once TAA was off for a frame
+    }
+    DofPush dofPush;
+    if (resolveDof) {
+        dofPush.ring = device.uploadBufferIndex();
+        dofPush.frameOffset = static_cast<u32>(frameOffset);
+        dofPush.depthTexture = device.depthTextureIndex(mainChain.scene);
+        for (u32 i = 0; i < 4; ++i) dofPush.viewport[i] = depthViewport[i];
+        dofPush.params[0] = dofFocus, dofPush.params[1] = dofBlur, dofPush.params[2] = dofSharp;
+    }
+    if (taaReady || resolveDof) {
+        cmd.beginDepthRead(mainChain.scene);
+        if (taaReady) {
+            cmd.beginTarget(taaVel, nullptr, 0.0f);
+            cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
+            cmd.setPipeline(taaVelocity);
+            cmd.pushConstants(&taaPush, sizeof(taaPush));
+            cmd.draw(3, 1);
+            cmd.endTarget(taaVel);
+        }
+        if (resolveDof) {
+            cmd.beginTarget(dofCocTarget, nullptr, 0.0f);
+            cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
+            cmd.setPipeline(dofCoc);
+            cmd.pushConstants(&dofPush, sizeof(dofPush));
+            cmd.draw(3, 1);
+            cmd.endTarget(dofCocTarget);
+        }
+        cmd.endDepthRead(mainChain.scene);
+        stats.drawCalls += (taaReady ? 1 : 0) + (resolveDof ? 1 : 0);
+    }
+    cmd.endTarget(mainChain.scene);
+    if (taaReady) {
+        const u32 write = taaWrite ^ 1u; // the history is what the last frame wrote (taaWrite)
+        taaPush.current = device.textureIndex(device.renderTargetTexture(mainChain.scene));
+        taaPush.textures[0] = device.textureIndex(device.renderTargetTexture(taaOut[taaWrite]));
+        taaPush.textures[1] = device.textureIndex(device.renderTargetTexture(taaVel));
+        cmd.beginTarget(taaOut[write], nullptr, 0.0f);
+        cmd.setViewport(0.0f, 0.0f, taaPush.params[2], taaPush.params[3]);
+        cmd.setPipeline(taaResolve);
+        cmd.useTextures({taaPush.current, taaPush.textures[0], taaPush.textures[1]});
+        cmd.pushConstants(&taaPush, sizeof(taaPush));
+        cmd.draw(3, 1);
+        cmd.endTarget(taaOut[write]);
+        stats.drawCalls += 1;
+        mainChain.display = taaOut[write];
+        taaWrite = write;
+        taaPrevVP = taaCurVP;
+        taaHistoryValid = true;
+        taaFrame++;
+    } else if (!taaOn) {
+        taaHistoryValid = false; // the history is stale once TAA was off for a frame
+    }
+    if (resolveDof) {
+        dofPush.current = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
+        dofPush.textures[0] = device.textureIndex(device.renderTargetTexture(dofCocTarget));
+        cmd.beginTarget(dofOut, nullptr, 0.0f);
+        cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
+        cmd.setPipeline(dofGather);
+        cmd.useTextures({dofPush.current, dofPush.textures[0]});
+        cmd.pushConstants(&dofPush, sizeof(dofPush));
+        cmd.draw(3, 1);
+        cmd.endTarget(dofOut);
+        stats.drawCalls += 1;
+        mainChain.display = dofOut;
     }
     PostParams post = sceneParams.post;
     if (debugView != DebugView::None) post.toneMapping = false; // view modes keep colors as is
@@ -2364,6 +2446,16 @@ void Renderer::drawDecals(const Decal* decals, u32 count) {
     cmd.setPipeline(m->scenePipeline());
     m->stats.drawCalls += 1;
 }
+
+void Renderer::setDepthOfField(bool enabled, f32 focusDistance, f32 maxBlurPx, f32 sharpZone) {
+    if (!m) return;
+    m->dof = enabled;
+    m->dofFocus = std::clamp(focusDistance, 0.1f, 10000.0f);
+    m->dofBlur = std::clamp(maxBlurPx, 1.0f, 24.0f);
+    m->dofSharp = std::clamp(sharpZone, 0.0f, 0.9f);
+}
+
+bool Renderer::depthOfFieldSupported() const { return softParticlesSupported(); }
 
 void Renderer::setTaa(bool enabled, f32 feedback) {
     if (!m) return;

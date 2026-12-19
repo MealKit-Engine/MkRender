@@ -443,6 +443,13 @@ public:
     // box per decal. Takes effect from the next frame's scene pass; drawDecals does nothing while it is off
     void setDecals(bool enabled);
     bool decalsSupported() const; // same condition as softParticlesSupported()
+    // Opt-in (off by default, no cost when off): depth of field (shaders/Dof.hlsl). Two fullscreen draws at the end of the main view's scene (a circle of confusion from the
+    // depth, then a 16 tap disc gather), before bloom, so highlights bloom after being blurred. focusDistance (meters) is sharp; blur grows behind it up to maxBlurPx pixels
+    // (at infinity) and in front of it up to the same; sharpZone (0..0.9) widens the sharp zone as a fraction of maxBlurPx. Pixels with no blur around cost two reads.
+    // Skipped while dynamic resolution scales the scene or a view mode is on. Needs the scene depth (depthOfFieldSupported()). About +0.5 ms at 720p with much blur. Takes
+    // effect from the next frame
+    void setDepthOfField(bool enabled, f32 focusDistance = 6.0f, f32 maxBlurPx = 6.0f, f32 sharpZone = 0.15f);
+    bool depthOfFieldSupported() const; // same condition as softParticlesSupported()
     // Opt-in (off by default, no cost when off): temporal anti-aliasing (shaders/Taa.hlsl). The main view's projection is jittered by a sub-pixel Halton offset every
     // frame, and at the end of the scene two fullscreen draws (a velocity pass from the depth, a resolve against a ping-pong history with a 3x3 color clamp) blend the
     // frames. Much steadier edges, thin lines and specular shimmer than FXAA (which stays on in the uber pass: it is cheap and softens what is left). Needs the scene

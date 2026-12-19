@@ -394,6 +394,7 @@ struct Shot {
     bool hatch = false;           // 3D: Renderer::setHatching(true) (with Toon lighting)
     bool sunSoft = false;         // 3D: ShadowSettings::sunSoftness 1.5 (soft sun shadow edges)
     bool taa = false;             // 3D: Renderer::setTaa(true)
+    bool dof = false;             // 3D: Renderer::setDepthOfField(true, 7 m focus, 8 px)
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -423,6 +424,7 @@ constexpr Shot kShots[] = {
     {"point_shadow_soft", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 6},
     {"sun_shadow_soft", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, true},
     {"taa", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, true},
+    {"dof", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, true},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
     {"contact_shadows", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, true},
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
@@ -746,6 +748,10 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+        if (shot.dof && !renderer.depthOfFieldSupported()) {
+            std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
+            continue;
+        }
         if (shot.taa && !renderer.taaSupported()) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
@@ -770,6 +776,7 @@ int main(int argc, char** argv) {
         shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;
         shadows.sunSoftness = shot.sunSoft ? 1.5f : 0.0f;
         renderer.setTaa(shot.taa);
+        renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
         forwardPlus.enabled = shot.clusters;
@@ -838,6 +845,26 @@ int main(int argc, char** argv) {
             const bool active = renderer.forwardPlusActive();
             std::printf("%s %s: lit through the clusters\n", active ? "OK  " : "FAIL", shot.name);
             failures += active ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "dof") == 0 && !litPbr.rgba.empty()) {
+            // The same scene as lit_pbr with the focus on the sphere: the near box and the far floor blur (a part of the image changes), the sphere at the focus stays
+            // (its middle changes little), and the picture doesn't drift (the average stays within 3%)
+            size_t differ = 0, sphereDiffer = 0, sphereTotal = 0;
+            double sumA = 0.0, sumB = 0.0;
+            for (u32 y = 0; y < kHeight; ++y)
+                for (u32 x = 0; x < kWidth; ++x) {
+                    const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4;
+                    if (i + 3 >= captured.image.rgba.size() || i + 3 >= litPbr.rgba.size()) continue;
+                    const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                    const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                    const bool changed = std::abs(a - b) > 6;
+                    differ += changed ? 1 : 0;
+                    if (x >= 312 && x < 328 && y >= 152 && y < 168) sphereTotal++, sphereDiffer += changed ? 1 : 0;
+                    sumA += a, sumB += b;
+                }
+            const bool ok = differ >= 2000 && differ < captured.image.rgba.size() / 8 && sphereDiffer * 3 < sphereTotal && std::abs(sumA - sumB) < 0.03 * sumB;
+            std::printf("%s dof: %zu pixels differ from lit_pbr, %zu of %zu in the sphere's middle, mean %.2f%% (expected 2000 up to an eighth, under a third at the focus, mean within 3%%)\n", ok ? "OK  " : "FAIL", differ, sphereDiffer, sphereTotal, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
+            failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "taa") == 0 && !litPbr.rgba.empty()) {
             // The same scene as lit_pbr after four jittered frames: the edges get blended (some pixels differ), the picture doesn't drift (the average stays within 2%)

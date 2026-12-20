@@ -13,8 +13,8 @@
 
 #if MKRENDER_DEBUG_VIEWS
 #include "g_ForwardDebugPS.h"
-#include "g_LightCullCS.h"
 #endif
+#include "g_LightCullCS.h"
 #include "g_ForwardMagicPS.h"
 #include "g_ForwardPbrPS.h"
 #include "g_ForwardToonPS.h"

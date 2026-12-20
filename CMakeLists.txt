@@ -108,6 +108,7 @@ if(MKRHI_BACKEND STREQUAL "Vulkan")
     target_compile_definitions(mkrhi PRIVATE VK_NO_PROTOTYPES $<$<BOOL:${WIN32}>:VK_USE_PLATFORM_WIN32_KHR> $<$<BOOL:${ANDROID}>:VK_USE_PLATFORM_ANDROID_KHR> $<$<BOOL:${APPLE}>:VK_USE_PLATFORM_METAL_EXT>)
 elseif(MKRHI_BACKEND STREQUAL "DX12")
     target_include_directories(mkrhi SYSTEM PRIVATE ${MKRHI_DX12_INCLUDE_DIRS})
+    target_link_libraries(mkrhi PUBLIC d3d12 dxgi dxguid)
 elseif(MKRHI_BACKEND STREQUAL "WebGPU" AND EMSCRIPTEN)
     # JSPI: blocking waits (adapter/device requests, readbacks, frame pacing) suspend the program instead of the browser thread
     # (Chrome 137+, Firefox 139+). Executables linking mkrhi get these options
@@ -115,8 +116,6 @@ elseif(MKRHI_BACKEND STREQUAL "WebGPU" AND EMSCRIPTEN)
     target_link_options(mkrhi PUBLIC --use-port=emdawnwebgpu -sJSPI -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=1MB)
 elseif(MKRHI_BACKEND STREQUAL "WebGPU")
     target_link_libraries(mkrhi PRIVATE dawn::webgpu_dawn)
-else()
-    target_link_libraries(mkrhi PUBLIC d3d12 dxgi dxguid)
 endif()
 # Usage requirements only (not linked): an ImGui or Tracy OBJECT library linked here would put its objects in mkrhi a second time
 foreach(t ${MKRHI_IMGUI_TARGET} ${MKRHI_TRACY_TARGET})

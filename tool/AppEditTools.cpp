@@ -56,7 +56,7 @@ void App::viewportInput() {
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 mouse = io.MousePos;
     const bool inside = mouse.x >= m_uiX && mouse.y >= m_uiY && mouse.x < m_uiX + m_uiW && mouse.y < m_uiY + m_uiH;
-    const bool free = inside && !io.WantCaptureMouse;
+    const bool free = inside && !io.WantCaptureMouse && !m_shot; // a regression shot keeps its camera whatever the mouse does
     if (m_pixelInspect && m_pixelAutoX >= 0 && !m_shot) { // --pixel
         const f32 scale = ImGui::GetIO().DisplayFramebufferScale.x;
         samplePixel(static_cast<f32>(m_pixelAutoX) / scale, static_cast<f32>(m_pixelAutoY) / scale, false);

@@ -343,7 +343,7 @@ void App::drawMenu() {
             if (m_coedit.lan()) status += std::string(" / ") + tr("Room token") + " " + m_coedit.token();
             if (m_coedit.reconnecting()) status += std::string(" / ") + tr("connecting again...");
             ImGui::TextDisabled("   %s", status.c_str());
-            if (!m_coeditNotice.empty() && m_time < m_coeditNoticeUntil) ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.35f, 1.0f), "  %s", m_coeditNotice.c_str());
+            if (!m_coeditNotice.empty() && m_time < m_coeditNoticeUntil) ImGui::TextColored(mkkit::warning(), "  %s", m_coeditNotice.c_str());
         }
         ImGui::TextDisabled("   %s  |  %s", mkrhi::backendName(), m_renderer->adapterName());
         drawLanguageButton();
@@ -435,7 +435,7 @@ void App::drawTreeNode(const Entity& e) {
     if (const auto badge = m_badges.find(e.id); badge != m_badges.end()) {
         if (rowHovered) ImGui::SetTooltip("%s", badge->second.text.c_str());
         ImGui::SameLine();
-        ImGui::TextColored(badge->second.error ? ImVec4(1.0f, 0.42f, 0.38f, 1.0f) : ImVec4(1.0f, 0.68f, 0.25f, 1.0f), "!");
+        ImGui::TextColored(badge->second.error ? mkkit::danger() : mkkit::warning(), "!");
         ImGui::SetItemTooltip("%s", badge->second.text.c_str());
     }
     ImGui::SameLine();

@@ -24,12 +24,12 @@ bool App::init(void* sdlWindow, Renderer& renderer) {
 
 void App::shutdown() {}
 
-void App::log(const std::string& line) {
+void App::post(const std::string& line, const std::string& notice) {
     SDL_Log("%s", line.c_str());
     m_log.push_back(line);
     while (m_log.size() > 300) m_log.pop_front();
     m_notices.clearSucceeded();
-    m_notices.add(line, line.rfind("Cannot", 0) == 0);
+    m_notices.add(notice, line.rfind("Cannot", 0) == 0);
 }
 
 std::string App::title() const {
@@ -60,7 +60,7 @@ void App::setLightingModel(LightingModel model) {
 bool App::openProject(const std::string& dir) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(pathOf(dir) / "mealkit.project", ec)) {
-        log("Not a MealKit project (no mealkit.project): " + dir);
+        say(trn("Not a MealKit project (no mealkit.project): %s"), dir.c_str());
         return false;
     }
     m_project = utf8Of(std::filesystem::absolute(pathOf(dir), ec).lexically_normal());
@@ -74,7 +74,7 @@ bool App::openProject(const std::string& dir) {
         m_pivot = {0.0f, 0.0f, 0.0f};
         m_distance = 12.0f;
     }
-    log("Project " + m_project + (m_view2d ? " (2D)" : ""));
+    say(trn("Project %s%s"), m_project.c_str(), m_view2d ? " (2D)" : "");
     const std::string main = projectSetting("scene");
     if (!main.empty()) return loadScenePath(m_assets.resolve(main));
     const std::vector<std::string> scenes = m_assets.files(".scene");
@@ -112,7 +112,7 @@ bool App::openFile(const std::string& path) {
         frameSelected();
         return true;
     }
-    log("Cannot open " + path + ": not a .scene, .gltf or .glb file");
+    say(trn("Cannot open %s: not a .scene, .gltf or .glb file"), path.c_str());
     return false;
 }
 
@@ -122,7 +122,7 @@ bool App::loadScenePath(const std::string& path) {
     std::string error;
     std::vector<std::string> warnings;
     if (!loadScene(path, scene, error, &warnings)) {
-        log("Cannot open " + path + ": " + error);
+        say(trn("Cannot open %s: %s"), path.c_str(), error.c_str());
         return false;
     }
     m_scene = std::move(scene);
@@ -139,7 +139,7 @@ bool App::loadScenePath(const std::string& path) {
     m_autosaveAt = m_time + m_autosaveMinutes * 60.0;
     loadViewState();
     addRecent(path);
-    log("Opened " + path + " (" + std::to_string(m_scene.entities.size()) + " objects)");
+    say(trn("Opened %s (%u objects)"), path.c_str(), static_cast<unsigned>(m_scene.entities.size()));
     for (const std::string& w : warnings) log("  " + w);
     // Look at everything drawn
     Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
@@ -181,17 +181,17 @@ bool App::save() {
     }
     std::string error;
     if (!saveScene(m_path, m_scene, error)) {
-        log("Cannot save " + m_path + ": " + error);
+        say(trn("Cannot save %s: %s"), m_path.c_str(), error.c_str());
         return false;
     }
-    if (!m_assets.saveEdits(error)) log("Cannot save painted files: " + error);
+    if (!m_assets.saveEdits(error)) say(trn("Cannot save painted files: %s"), error.c_str());
     m_savedText = writeScene(m_scene);
     m_fileTime = fileTime(m_path);
     m_externalChange = false;
     m_autosaveAt = m_time + m_autosaveMinutes * 60.0;
     addRecent(m_path);
     saveViewState();
-    log("Saved " + m_path);
+    say(trn("Saved %s"), m_path.c_str());
     return true;
 }
 
@@ -226,10 +226,10 @@ void App::reloadKinds() {
         m_kindsLoaded = true;
         size_t game = 0;
         for (const KindInfo& k : kinds()) game += k.game ? 1 : 0;
-        log("Object kinds: " + std::to_string(kinds().size()) + " (" + std::to_string(game) + " from the game) from " + path);
+        say(trn("Object kinds: %u (%u from the game) from %s"), static_cast<unsigned>(kinds().size()), static_cast<unsigned>(game), path.c_str());
         return;
     }
-    if (!error.empty()) log("Object kinds: " + error);
+    if (!error.empty()) say(trn("Object kinds: %s"), error.c_str());
     resetKinds();
     m_kindsLoaded = false;
 }
@@ -240,7 +240,7 @@ void App::checkExternalChange() {
     const auto t = fileTime(m_path);
     if (t == m_fileTime || t == std::filesystem::file_time_type{}) return;
     if (!dirty()) {
-        log("Reloaded (changed on disk)");
+        say(trn("Reloaded (changed on disk)"));
         reloadFromDisk();
     } else {
         m_externalChange = true;
@@ -647,7 +647,7 @@ void App::autosave() {
     std::filesystem::create_directories(pathOf(path).parent_path(), ec);
     std::string error;
     if (saveScene(path, m_scene, error)) m_notices.add(trf("Autosaved to %s", path.c_str()));
-    else log("Autosave failed: " + error);
+    else say(trn("Autosave failed: %s"), error.c_str());
 }
 
 void App::reparent(u32 id, u32 parent) {

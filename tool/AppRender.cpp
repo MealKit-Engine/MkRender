@@ -39,7 +39,7 @@ void App::pollLink() {
         m_linkDirty = jsonValue(r.body, "dirty") == "true";
         break;
     }
-    if (m_linkFound != was) log(m_linkFound ? "MealKit editor found (pid " + std::to_string(m_editor.pid) + "): F5 plays the saved scene there" : "MealKit editor link lost");
+    if (m_linkFound != was) say(m_linkFound ? trn("MealKit editor found (pid %u): F5 plays the saved scene there") : trn("MealKit editor link lost"), static_cast<unsigned>(m_editor.pid));
     if (m_linkFound && linkPlayWhenReady && m_linkGame) {
         linkPlayWhenReady = false;
         linkPlay(false);
@@ -48,7 +48,7 @@ void App::pollLink() {
 
 bool App::linkPost(const char* path, const std::string& body) {
     if (!m_linkFound) {
-        log("No MealKit editor is running for this project (open the project in the editor)");
+        say(trn("No MealKit editor is running for this project (open the project in the editor)"));
         return false;
     }
     const mkcontract::live::HttpResult r = mkcontract::live::request(m_editor, "POST", path, body, 2000);
@@ -63,7 +63,7 @@ bool App::linkPost(const char* path, const std::string& body) {
 
 void App::linkPlay(bool fromHere) {
     if (m_path.empty()) {
-        log("Save the scene into the project first: the editor plays the saved file");
+        say(trn("Save the scene into the project first: the editor plays the saved file"));
         return;
     }
     if (dirty() && !save()) return;
@@ -74,11 +74,11 @@ void App::linkPlay(bool fromHere) {
         body += "&from=1&x=" + floatText(eye.x) + "&y=" + floatText(eye.y) + "&z=" + floatText(eye.z) + "&yaw=" + floatText(m_yaw) +
                 "&spawn=" + std::to_string(m_selected);
     }
-    if (linkPost("scene/play", body)) log(std::string("Editor plays ") + file + (fromHere ? " from this camera" : ""));
+    if (linkPost("scene/play", body)) say(fromHere ? trn("Editor plays %s from this camera") : trn("Editor plays %s"), std::string(file).c_str());
 }
 
 void App::linkStop() {
-    if (linkPost("scene/stop", "")) log("Editor: stop");
+    if (linkPost("scene/stop", "")) say(trn("Editor: stop"));
 }
 
 void App::linkLook(u32 cameraId, const std::string& cutscene) {
@@ -86,7 +86,8 @@ void App::linkLook(u32 cameraId, const std::string& cutscene) {
     if (dirty() && !save()) return;
     std::string body = "file=" + mkcontract::live::urlEncode(m_assets.relative(m_path));
     body += cutscene.empty() ? "&camera=" + std::to_string(cameraId) : "&cutscene=" + mkcontract::live::urlEncode(cutscene);
-    if (linkPost("scene/look", body)) log(cutscene.empty() ? "Editor looks through camera " + std::to_string(cameraId) : "Editor previews cutscene " + cutscene);
+    if (linkPost("scene/look", body)) if (cutscene.empty()) say(trn("Editor looks through camera %u"), static_cast<unsigned>(cameraId));
+        else say(trn("Editor previews cutscene %s"), cutscene.c_str());
 }
 
 void App::drawLinkMenu() {
@@ -110,7 +111,7 @@ void App::drawLinkMenu() {
     ImGui::SameLine();
     if (iconButton(kIconPlay, tr("Preview cutscene")) && m_cutsceneName[0] && m_linkFound) linkLook(0, m_cutsceneName);
     if (ImGui::MenuItem(tr("End preview"), nullptr, false, m_linkFound && m_linkMode != "play")) linkStop();
-    ImGui::TextDisabled(tr("The editor plays and previews the saved scene file; MkRender saves first."));
+    ImGui::SetItemTooltip(tr("The editor plays and previews the saved scene file; MkRender saves first."));
     ImGui::EndMenu();
 }
 
@@ -121,13 +122,13 @@ void App::bakeProbes(u32 onlyId) {
     m_probeFace = 0;
     m_probeCapturePending = false;
     if (m_project.empty()) {
-        log("Open a project first: probes are written to its assets/probes");
+        say(trn("Open a project first: probes are written to its assets/probes"));
         return;
     }
     for (const Entity& e : m_scene.entities)
         if (e.is(kKindProbe) && (!onlyId || e.id == onlyId)) m_probeQueue.push_back(e.id);
-    if (m_probeQueue.empty()) log("No reflection probes to bake");
-    else log("Baking " + std::to_string(m_probeQueue.size()) + " reflection probe(s)");
+    if (m_probeQueue.empty()) say(trn("No reflection probes to bake"));
+    else say(trn("Baking %u reflection probe(s)"), static_cast<unsigned>(m_probeQueue.size()));
     m_bakeStart = m_time;
 }
 
@@ -170,12 +171,12 @@ void App::finishProbeFace() {
     std::ofstream out(pathOf(file), std::ios::binary | std::ios::trunc);
     const std::string bytes = probeFileBytes(probe);
     if (!out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()))) {
-        log("Cannot write " + file);
+        say(trn("Cannot write %s"), file.c_str());
         return;
     }
     out.close();
     if (e->field("bake") != rel) m_edit.setField(e->id, "bake", rel);
-    log("Baked reflection probe " + rel + " (" + std::to_string(probe.size) + ", " + std::to_string(probe.mips) + " mips)");
+    say(trn("Baked reflection probe %s (%u, %u mips)"), rel.c_str(), static_cast<unsigned>(probe.size), static_cast<unsigned>(probe.mips));
 }
 
 void App::finishGradingCapture() {
@@ -194,7 +195,8 @@ void App::finishGradingCapture() {
                                                 : nullptr;
     const bool ok = surface && SDL_SavePNG(surface, png.c_str());
     SDL_DestroySurface(surface);
-    log(ok ? "Grading capture saved: " + png + " (grade it with " + cube + ", export a .cube to assets/lut)" : "Cannot write " + png);
+    if (ok) say(trn("Grading capture saved: %s (grade it with %s, export a .cube to assets/lut)"), png.c_str(), cube.c_str());
+    else say(trn("Cannot write %s"), png.c_str());
 }
 
 void App::renderOffscreen() {

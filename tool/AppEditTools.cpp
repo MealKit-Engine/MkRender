@@ -471,7 +471,8 @@ void App::drawTilemapInspector(Entity& e) {
         const int index = r * g.columns + c;
         tileRect(index, a, b);
         dl->AddRect(a, b, IM_COL32(90, 200, 255, 230), 0.0f, 0, 1.5f);
-        ImGui::SetTooltip(tr("Tile %d (column %d, row %d), %s"), index, c + 1, r + 1, solid.count(index) ? tr("solid") : tr("not solid"));
+        ImGui::SetTooltip("%s\n%s", trf("Tile %d (column %d, row %d), %s", index, c + 1, r + 1, solid.count(index) ? tr("solid") : tr("not solid")).c_str(),
+                          tr("Click a tile to paint with it. Right click marks it solid (red): solid tiles collide in the game."));
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             m_tile = index;
             m_tileOn = true;
@@ -481,7 +482,6 @@ void App::drawTilemapInspector(Entity& e) {
             e.setField("solid", formatSolidTiles(solid));
         }
     }
-    ImGui::TextDisabled(tr("Click a tile to paint with it. Right click marks it solid (red): solid tiles collide in the game."));
 }
 
 void App::prepareSheet() {

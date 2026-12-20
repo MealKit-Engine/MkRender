@@ -167,7 +167,7 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         Scene prefab;
         std::string error;
         if (!loadPrefab(m_assets.resolve(path), prefab, error)) {
-            log("Cannot place " + path + ": " + error);
+            say(trn("Cannot place %s: %s"), path.c_str(), error.c_str());
             return;
         }
         Scene placed; // the copies with their new ids, then created one by one
@@ -181,7 +181,7 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         createGroup(placed.entities);
         m_selection = roots;
         m_selected = roots.empty() ? 0 : roots.back();
-        log("Placed prefab " + path + " (" + std::to_string(prefab.entities.size()) + " objects)");
+        say(trn("Placed prefab %s (%u objects)"), path.c_str(), static_cast<unsigned>(prefab.entities.size()));
         return;
     }
     const std::string name = utf8Of(pathOf(path).stem());
@@ -214,8 +214,8 @@ void App::findUses(const std::string& path) {
         if (used) m_selection.push_back(e.id);
     }
     m_selected = m_selection.empty() ? 0 : m_selection.back();
-    if (m_scene.environment.hdri == path || m_scene.environment.postValue("lut") == path) log(path + ": used by the scene environment");
-    log(path + ": " + std::to_string(m_selection.size()) + " objects in this scene use it (selected)");
+    if (m_scene.environment.hdri == path || m_scene.environment.postValue("lut") == path) say(trn("%s: used by the scene environment"), path.c_str());
+    say(trn("%s: %u objects in this scene use it (selected)"), path.c_str(), static_cast<unsigned>(m_selection.size()));
 }
 
 void App::savePrefab(const std::string& name) {
@@ -227,7 +227,7 @@ void App::savePrefab(const std::string& name) {
     std::ofstream out(path, std::ios::binary);
     out << text;
     out.close();
-    log(out ? "Saved prefab " + utf8Of(path) : "Cannot write " + utf8Of(path));
+    say(out ? trn("Saved prefab %s") : trn("Cannot write %s"), utf8Of(path).c_str());
 }
 
 void App::drawAssets() {

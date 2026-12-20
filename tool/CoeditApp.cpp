@@ -118,7 +118,8 @@ bool App::coeditHost(unsigned port, bool lan, const std::string& token) {
     m_edit.reset();
     m_brushBase.clear();
     m_coedit.attach(m_edit);
-    log(std::string("Co-edit: hosting on ") + (lan ? "port " : "127.0.0.1:") + std::to_string(m_coedit.port()) + (lan ? ", room token " + m_coedit.token() : std::string()));
+    if (lan) say(trn("Co-edit: hosting on port %u, room token %s"), static_cast<unsigned>(m_coedit.port()), m_coedit.token().c_str());
+    else say(trn("Co-edit: hosting on 127.0.0.1:%u"), static_cast<unsigned>(m_coedit.port()));
     return true;
 }
 
@@ -148,7 +149,7 @@ bool App::coeditJoin(const std::string& address, const std::string& token) {
     m_selected = 0;
     m_selection.clear();
     m_coedit.attach(m_edit);
-    log("Co-edit: joined " + address + " (" + std::to_string(m_scene.entities.size()) + " objects)");
+    say(trn("Co-edit: joined %s (%u objects)"), address.c_str(), static_cast<unsigned>(m_scene.entities.size()));
     return true;
 }
 
@@ -157,7 +158,7 @@ void App::coeditLeave() {
     m_coedit.stop();
     m_edit.reset();
     m_brushBase.clear(); // unconfirmed changes stay in the scene; the steps of the session do not carry over
-    log("Co-edit: left the session");
+    say(trn("Co-edit: left the session"));
 }
 
 void App::coeditFrame() {

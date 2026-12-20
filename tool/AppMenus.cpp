@@ -214,9 +214,9 @@ void App::drawMenu() {
                     std::string error;
                     if (loadScene(backup, scene, error, nullptr)) {
                         m_edit.replace(scene);
-                        log("Recovered " + backup + " (not saved yet)");
+                        say(trn("Recovered %s (not saved yet)"), backup.c_str());
                     } else {
-                        log("Cannot read " + backup + ": " + error);
+                        say(trn("Cannot read %s: %s"), backup.c_str(), error.c_str());
                     }
                 }
                 ImGui::SetItemTooltip(tr("Replace the scene with its last autosave (build/editor/autosave); undo goes back"));
@@ -244,13 +244,15 @@ void App::drawMenu() {
                 static const char* axes[] = {"X", "Y", "Z"};
                 for (int a = 0; a < 3; ++a) {
                     if (ImGui::MenuItem(trf("Align min %s", axes[a]).c_str())) alignSelection(a, 0);
+                    ImGui::SetItemTooltip(tr("Aligns to the last selected object"));
                     if (ImGui::MenuItem(trf("Align center %s", axes[a]).c_str())) alignSelection(a, 1);
+                    ImGui::SetItemTooltip(tr("Aligns to the last selected object"));
                     if (ImGui::MenuItem(trf("Align max %s", axes[a]).c_str())) alignSelection(a, 2);
+                    ImGui::SetItemTooltip(tr("Aligns to the last selected object"));
                 }
                 ImGui::Separator();
                 for (int a = 0; a < 3; ++a)
                     if (ImGui::MenuItem(trf("Distribute %s", axes[a]).c_str(), nullptr, false, m_selection.size() >= 3)) distributeSelection(a);
-                ImGui::TextDisabled(tr("Aligns to the last selected object"));
                 ImGui::EndMenu();
             }
             c.menuItem("Drop to floor");
@@ -357,7 +359,7 @@ void App::drawMenu() {
         if (io.KeyCtrl) {
             b = {true, cameraEye(), m_yaw, -m_pitch};
             saveViewState();
-            log("Camera bookmark " + std::to_string(digit) + " saved");
+            say(trn("Camera bookmark %d saved"), static_cast<int>(digit));
         } else if (b.set) {
             m_yaw = b.yaw;
             m_pitch = std::clamp(-b.pitch, -1.55f, 1.55f);
@@ -619,7 +621,7 @@ void App::drawLanguageButton() {
     const mkkit::LanguagePick pick = mkkit::languageButton(iconFont, tr("Language"));
     if (pick == mkkit::LanguagePick::None) return;
     languageOverride.clear();
-    if (pick == mkkit::LanguagePick::NotSaved) log("Cannot save the language to " + mkcontract::userPath(mkcontract::kEditorSettings));
+    if (pick == mkkit::LanguagePick::NotSaved) say(trn("Cannot save the language to %s"), mkcontract::userPath(mkcontract::kEditorSettings).c_str());
 }
 
 std::string App::panelTitle(const char* glyph, const char* name) const {

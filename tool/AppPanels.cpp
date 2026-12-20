@@ -258,6 +258,7 @@ void App::drawInspector() {
             m_eulerFor = ImGui::IsItemActive() ? e.id : 0;
             row(tr("Scale"));
             ImGui::DragFloat3("##scale", &e.scale.x, 0.02f, 0.0f, 0.0f, "%.3f");
+            if (e.is(kKindTerrain)) ImGui::SetItemTooltip(tr("The heightmap fills the object's box (scale)."));
 
             form::section(tr("Look"));
             const KindInfo* info = findKind(e.kind);
@@ -309,7 +310,6 @@ void App::drawInspector() {
                     ImGui::SetItemTooltip(tr("The anim field (\"<clip> [offset seconds]\"), played in a loop like in the game view"));
                 }
             }
-            if (e.is(kKindTerrain)) ImGui::TextDisabled(tr("The heightmap fills the object's box (scale)."));
             if (e.is(kKindProbe)) {
                 ImGui::BeginDisabled(bakingProbes() || m_project.empty());
                 if (ImGui::Button(tr("Bake this probe"))) bakeProbes(e.id);
@@ -333,7 +333,7 @@ void App::writeCompose(const std::string& text) {
     out << text;
     out.close();
     if (!out) {
-        log("Cannot write " + path);
+        say(trn("Cannot write %s"), path.c_str());
         return;
     }
     m_compose = text;
@@ -377,7 +377,7 @@ void App::drawComposeSetting(const std::string& kind, const ComposeUse& use, con
             f32 number = 0.0f;
             const bool numeric = field.type == "int" || field.type == "uint" || field.type == "float" || field.type == "seconds";
             if (!numeric || parseFloat(m_composeEdit, number)) apply(m_composeEdit);
-            else log("Not a number: " + m_composeEdit);
+            else say(trn("Not a number: %s"), m_composeEdit.c_str());
             m_composeEditId.clear();
         }
     }
@@ -445,9 +445,6 @@ void App::drawComposition() {
     if (const ImGuiWindow* inspector = ImGui::FindWindowByName("###Inspector"); inspector && inspector->DockId)
         ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
     if (ImGui::Begin(panelTitle(kIconTree, "Composition").c_str())) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("%s", tr("Saved to assets/game.compose at once. Takes effect at the next play."));
-        ImGui::PopStyleColor();
         if (m_systems.empty())
             ImGui::TextWrapped("%s", tr("No list of the game's systems yet: open the project in the MealKit editor once, or run <game>_headless --write-kinds."));
         ImGui::BeginDisabled(m_composeUndo.empty());
@@ -456,6 +453,7 @@ void App::drawComposition() {
             m_composeUndo.pop_back();
             writeCompose(previous);
         }
+        ImGui::SetItemTooltip(tr("Saved to assets/game.compose at once. Takes effect at the next play."));
         ImGui::EndDisabled();
         const std::vector<ComposeKind> composed = composeKinds(m_compose); // a copy: edits below rewrite the text
         const auto info = [this](const std::string& name) -> const SystemInfo* {
@@ -559,7 +557,7 @@ void App::drawEnvironment() {
             row(tr("Rotation"));
             ImGui::DragFloat("##hdrir", &env.hdriRotation, 0.5f, -360.0f, 360.0f, tr("%.1f deg"));
             if (!m_environmentId) ImGui::TextDisabled(tr("Not loaded (see the log): the sky/ground colors are shown."));
-            else ImGui::TextDisabled(tr("Baked once into build/cache/environments (the engine reads the same file)."));
+            else ImGui::SetItemTooltip(tr("Baked once into build/cache/environments (the engine reads the same file)."));
         }
         form::section(tr("Reflection probes"));
         u32 probes = 0, baked = 0;

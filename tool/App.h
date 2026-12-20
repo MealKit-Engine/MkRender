@@ -5,6 +5,7 @@
 #include "ComposeFile.h"
 #include "SceneEdit.h"
 #include "SceneFile.h"
+#include "Strings.h"
 
 #include "mkrender/DrawList.h"
 #include "mkrender/Renderer.h"
@@ -59,7 +60,13 @@ public:
     void setEditCheck(bool on) { m_edit.setCheck(on); }       // --check-edits: compare the scene with the recorded edit ops every frame (on in debug builds)
     void setPixelInspect(i32 x, i32 y) { m_pixelInspect = true, m_pixelAutoX = x, m_pixelAutoY = y; } // --pixel x,y: reads that window pixel every frame
     std::string title() const;
-    void log(const std::string& line);
+    void log(const std::string& line) { post(line, line); }
+    // What just happened, in both forms: the log keeps the English line, the notice is in the UI language (english is a trn() text)
+    template <class... Args>
+    void say(const char* english, Args... args) {
+        post(mkkit::format(english, args...), trf(english, args...));
+    }
+    void post(const std::string& line, const std::string& notice);
     void saveScreenshot(const std::string& path, bool withUi);
     void requestQuit();
     bool canQuit() const { return m_quitConfirmed; }

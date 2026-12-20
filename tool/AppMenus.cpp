@@ -370,18 +370,18 @@ void App::drawSaveDialog() {
     if (m_pendingAction != Pending::None && !ImGui::IsPopupOpen("###unsaved") && dirty()) ImGui::OpenPopup("###unsaved");
     if (!ImGui::BeginPopupModal((std::string(tr("Unsaved changes")) + "###unsaved").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::Text(tr("%s has unsaved changes."), m_path.empty() ? tr("The new scene") : utf8Of(pathOf(m_path).filename()).c_str());
-    if (ImGui::Button(tr("Save"))) {
+    if (mkkit::actionButton(kIconSave, tr("Save"), {.primary = true, .iconFont = iconFont})) {
         if (save()) runPending();
         else m_pendingAction = Pending::None;
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Don't save"))) {
+    if (mkkit::actionButton(kIconDiscard, tr("Don't save"), {.iconFont = iconFont})) {
         runPending();
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel"))) {
+    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont})) {
         m_pendingAction = Pending::None;
         ImGui::CloseCurrentPopup();
     }

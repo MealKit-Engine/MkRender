@@ -497,7 +497,7 @@ void App::drawCoeditPopup() {
     if (host && m_coeditLan) ImGui::TextDisabled("%s", tr("A token is made for the session: tell it to the others. The firewall may ask to allow this program."));
     const bool valid = m_coeditText[0] != 0;
     ImGui::BeginDisabled(!valid);
-    if (ImGui::Button(host ? tr("Host") : tr("Join")) || (enter && valid)) {
+    if (mkkit::actionButton(kIconConnect, host ? tr("Host") : tr("Join"), {.primary = true, .iconFont = iconFont}) || (enter && valid)) {
         if (host) coeditHost(static_cast<unsigned>(std::atoi(m_coeditText)), m_coeditLan);
         else coeditJoin(m_coeditText, m_coeditToken);
         m_coeditAsk = 0;
@@ -505,7 +505,7 @@ void App::drawCoeditPopup() {
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel"))) {
+    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont})) {
         m_coeditAsk = 0;
         ImGui::CloseCurrentPopup();
     }

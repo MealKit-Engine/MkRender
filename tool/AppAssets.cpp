@@ -245,13 +245,13 @@ void App::drawAssets() {
         const bool enter = ImGui::InputText(tr("Name"), m_prefabName, sizeof(m_prefabName), ImGuiInputTextFlags_EnterReturnsTrue);
         const bool valid = m_prefabName[0] && !std::strpbrk(m_prefabName, "\\/:*?\"<>|");
         ImGui::BeginDisabled(!valid);
-        if (ImGui::Button(tr("Save")) || (enter && valid)) {
+        if (mkkit::actionButton(kIconSave, tr("Save"), {.primary = true, .iconFont = iconFont}) || (enter && valid)) {
             savePrefab(m_prefabName);
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+        if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont})) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     m_assetsFocused = false;

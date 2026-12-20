@@ -492,7 +492,7 @@ void App::drawCoeditPopup() {
     ImGui::TextUnformatted(host ? tr("Others on this computer join with 127.0.0.1:<port>.") : tr("The host's address and port."));
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     const bool enter = ImGui::InputText(host ? tr("Port") : tr("Address:port"), m_coeditText, sizeof(m_coeditText), ImGuiInputTextFlags_EnterReturnsTrue);
-    if (host) ImGui::Checkbox(tr("Let other computers join (LAN)"), &m_coeditLan);
+    if (host) checkbox(tr("Let other computers join (LAN)"), &m_coeditLan);
     else ImGui::InputText(tr("Room token"), m_coeditToken, sizeof(m_coeditToken));
     if (host && m_coeditLan) ImGui::TextDisabled("%s", tr("A token is made for the session: tell it to the others. The firewall may ask to allow this program."));
     const bool valid = m_coeditText[0] != 0;

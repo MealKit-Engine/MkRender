@@ -272,6 +272,7 @@ int main(int argc, char** argv) {
     mkrender::tool::App app;
     g_app = &app;
     app.iconFont = fonts.icons;
+    app.languageOverride = common.lang; // before init: it loads the language
     app.init(window, renderer);
     app.buildCommands(common.frames == 0 && goldenShots.empty() ? prefDir : std::string());
     app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
@@ -307,7 +308,6 @@ int main(int argc, char** argv) {
     if (gradingCapture) app.requestGradingCapture();
     app.linkPlayWhenReady = editorPlay;
     app.focusWindow = focusWindow;
-    app.languageOverride = common.lang;
 
     // --render-golden: "name scene x y z yaw pitch [pbr|toon|unlit]" lines (MealKit engine/tests/golden/shots.txt), scenes relative to the project's assets
     struct Shot {

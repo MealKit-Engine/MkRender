@@ -206,8 +206,8 @@ void App::drawInspector() {
     if (ImGui::Begin(panelTitle(kIconInspector, "Inspector").c_str())) {
         Entity* found = m_scene.find(m_selected);
         if (!found) {
-            ImGui::TextDisabled(tr("Select an object in the hierarchy or the viewport."));
             ImGui::TextDisabled(tr("%zu objects in the scene"), m_scene.entities.size());
+            mkkit::emptyState(tr("Select an object in the hierarchy or the viewport."));
         } else {
             Entity e = *found; // the widgets edit this copy; update() turns what changed into edit ops
             const Entity base = e;

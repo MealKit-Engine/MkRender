@@ -13,6 +13,7 @@ namespace mkrender {
 struct BoundingSphere {
     Vec3 center;
     f32 radius = 0.0f;
+    f32 margin = 0.0f; // world meters added after scaling: how far a surface shader may move vertices
 };
 
 // Center of the vertex box + distance to the farthest vertex (not a minimal sphere, but computed in one pass)

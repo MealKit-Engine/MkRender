@@ -21,6 +21,12 @@ class DrawList;
 enum class LightingModel : u8 { Pbr, Toon, Unlit };
 inline constexpr u32 kLightingModelCount = 3;
 inline constexpr u32 kSurfaceParamFloats = 16; // Renderer::setMaterialSurfaceParams
+// The vertex variants of a surface shader with surfOffset (Forward.hlsl compiled with MK_SURFACE_VERTEX=<max meters>):
+// [0] static meshes, [1] skinned (SKINNED=1). main = VSMain (also shadows), outline = VSOutline, velocity = VSVelocity
+struct SurfaceVertexCode {
+    mkrhi::ShaderCode main[2], outline[2], velocity[2];
+    f32 maxOffset = 0.0f; // the file's //@vertex value: culling spheres grow by it
+};
 
 // Instance data copied to the GPU as is (64 bytes, identical to the HLSL Instance struct).
 // The last 16 bytes are the transform of the previous frame, for the velocity of things that move on their own (TAA, motion blur): leave them out and the
@@ -427,9 +433,9 @@ public:
     void updateMaterial(u32 index, const MaterialData& material);
     // Project surface shaders (shaders/Surface.hlsli). ps = the Forward.hlsl PSMain variant of each lighting model, compiled with
     // the project's surf() and MK_SURFACE (cmake mkrender_surface_shader). The bytes are copied. 0 = failed
-    u32 createSurfaceShader(const mkrhi::ShaderCode (&ps)[kLightingModelCount]);
+    u32 createSurfaceShader(const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex = nullptr);
     // Hot reload: new bytecode for an existing id. false = a pipeline couldn't be built (the old one stays)
-    bool updateSurfaceShader(u32 surface, const mkrhi::ShaderCode (&ps)[kLightingModelCount]);
+    bool updateSurfaceShader(u32 surface, const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex = nullptr);
     // Draws a material with a surface shader (0 = back to the built-in). Ignored for terrain and blended (water, magic) materials
     void setMaterialSurface(u32 material, u32 surface);
     // The values a surface shader reads as input.params (MK_SURFACE_PARAMS, shaders/Surface.hlsli): 4 float4 per material

@@ -36,11 +36,12 @@ std::string unescape(const std::string& s) {
 const std::vector<Kind>& kinds() {
     static const std::vector<Kind> all = {
         {"output", "Surface", "Output",
-         {{"albedo", 3, ""}, {"roughness", 1, ""}, {"metallic", 1, ""}, {"emissive", 3, ""}, {"normal", 3, ""}}, {}},
+         {{"albedo", 3, ""}, {"roughness", 1, ""}, {"metallic", 1, ""}, {"emissive", 3, ""}, {"normal", 3, ""}, {"offset", 3, ""}}, {}, false, false, 1}, // value[0]: the most "offset" moves (m)
 
         {"uv", "UV", "Input", {}, {{"uv", 2, ""}}},
         {"ground", "World XZ", "Input", {}, {{"xz", 2, ""}}},
         {"position", "World position", "Input", {}, {{"position", 3, ""}}},
+        {"normal", "World normal", "Input", {}, {{"normal", 3, ""}}},
         {"time", "Time", "Input", {}, {{"seconds", 1, ""}}},
         {"view", "View direction", "Input", {}, {{"direction", 3, ""}}},
         {"base", "Material", "Input", {}, {{"albedo", 3, ""}, {"roughness", 1, ""}, {"metallic", 1, ""}, {"emissive", 3, ""}, {"normal", 3, ""}}},
@@ -97,7 +98,7 @@ int Graph::add(const std::string& kind, float x, float y) {
     n.x = x;
     n.y = y;
     if (k->named) n.name = k->texture ? "map" + std::to_string(n.id) : "value" + std::to_string(n.id);
-    for (int i = 0; i < k->values; ++i) n.value[i] = 1.0f;
+    for (int i = 0; i < k->values; ++i) n.value[i] = kind == "output" ? kDefaultOffset : 1.0f;
     if (kind == "custom") n.value[0] = 3.0f, n.code = "a * b";
     for (const Pin& p : k->in) n.in.push_back(p.number);
     nodes[n.id] = n;
@@ -220,6 +221,7 @@ bool load(const std::string& text, Graph& out, std::string& error) {
             if (!k) return fail("unknown node kind '" + n.kind + "'");
             if (id <= 0 || out.nodes.count(id)) return fail("node number used twice");
             for (const Pin& p : k->in) n.in.push_back(p.number);
+            if (n.kind == "output") n.value[0] = kDefaultOffset; // files from before the offset have no value line
             out.nodes[id] = n;
             continue;
         }
@@ -305,6 +307,18 @@ bool filePrelude(const std::string& source, const PreviewTexture& texture, std::
     return true;
 }
 
+float vertexMax(const std::string& source) {
+    std::istringstream lines(source);
+    for (std::string line; std::getline(lines, line);) {
+        const size_t at = line.find_first_not_of(" \t");
+        if (at == std::string::npos || line.compare(at, 10, "//@vertex ") != 0) continue;
+        std::istringstream words(line.substr(at + 10));
+        float most = 0.0f;
+        return words >> most && most > 0.0f && most <= 100.0f ? most : 0.0f;
+    }
+    return 0.0f;
+}
+
 ShaderCounts countShader(const std::string& listing) {
     ShaderCounts out;
     std::istringstream lines(listing);
@@ -341,6 +355,7 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
     std::map<std::string, std::string> params;   // name → its //@param line
     std::string body, functions; // functions: the custom nodes', before surf()
     std::set<int> done;
+    bool vertex = false; // building surfOffset: the same nodes, as far as a vertex can compute them
 
     const auto convert = [&error](const Value& v, int width, std::string& result) {
         static const char* const kParts[] = {"", ".x", ".xy", ".xyz"};
@@ -363,7 +378,7 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
         // What feeds each input, converted to the node's width
         std::vector<const Value*> fed(k.in.size(), nullptr);
         for (const Link& l : graph.links) {
-            if (l.to != id) continue;
+            if (l.to != id || (n.kind == "output" && l.in == kOffsetPin)) continue; // the offset is built on its own
             if (!visit(l.from)) return false;
             fed[static_cast<size_t>(l.in)] = &values.at({l.from, l.out});
         }
@@ -429,6 +444,11 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
             }
         }
 
+        if (vertex && (n.kind == "view" || n.kind == "base" || n.kind == "fresnel" || k.texture)) {
+            error = label + "cannot feed the offset (it is only known per pixel)";
+            return false;
+        }
+
         const std::string v = "n" + std::to_string(id);
         const auto emit = [&](int pin, int width, const std::string& expr) {
             const std::string var = pin ? v + "_" + std::to_string(pin) : v;
@@ -441,6 +461,7 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
         else if (key == "ground") emit(0, 2, "input.worldPos.xz");
         else if (key == "position") emit(0, 3, "input.worldPos");
         else if (key == "time") emit(0, 1, "input.time");
+        else if (key == "normal") emit(0, 3, vertex ? "input.normal" : "input.base.normal");
         else if (key == "view") emit(0, 3, "input.viewDir");
         else if (key == "base") {
             emit(0, 3, "input.base.albedo");
@@ -522,8 +543,9 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
                 passed += a[i] + ", ";
             }
             const std::string body_ = n.code.find("return") == std::string::npos ? "return " + n.code + ";" : n.code;
-            functions += type(width) + " mkCustom" + std::to_string(id) + "(" + declared + "SurfaceInput input)\n{\n    { // its own scope: the code may name a variable like an input\n" + body_ + "\n    }\n}\n\n";
-            emit(0, width, "mkCustom" + std::to_string(id) + "(" + passed + "input)");
+            const std::string function = "mkCustom" + std::to_string(id) + (vertex ? "Vertex" : "");
+            functions += type(width) + " " + function + "(" + declared + (vertex ? "VertexInput" : "SurfaceInput") + " input)\n{\n    { // its own scope: the code may name a variable like an input\n" + body_ + "\n    }\n}\n\n";
+            emit(0, width, function + "(" + passed + "input)");
         }
         done.insert(id);
         return true;
@@ -580,10 +602,33 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
                "    }\n";
     }
 
+    // surfOffset: the nodes feeding "offset", emitted again for the vertex shader (not in a node's cost)
+    std::string moved;
+    const Node& surface = graph.nodes.at(output);
+    for (const Link& l : graph.links) {
+        if (costNode || l.to != output || l.in != kOffsetPin) continue;
+        const std::string pixelBody = std::move(body);
+        body.clear();
+        values.clear();
+        done.clear();
+        vertex = true;
+        if (!visit(l.from)) return false;
+        std::string result;
+        if (!convert(values.at({l.from, l.out}), 3, result)) {
+            error = "Surface offset: " + error;
+            return false;
+        }
+        const float most = surface.value[0] > 0.0f ? surface.value[0] : kDefaultOffset;
+        std::string still; // the node previews stay where they are
+        if (preview && slots) still = "    if (input.params.pick > 0.5) return float3(0.0, 0.0, 0.0);\n";
+        moved = "\n//@vertex " + number(most) + "\nfloat3 surfOffset(VertexInput input)\n{\n" + still + body + "    return " + result + ";\n}\n";
+        body = pixelBody;
+    }
+
     out = generatedMarker(name) + "\n#include \"SurfaceLib.hlsli\"\n\n";
     for (const auto& [param, line] : params)
         if (!preview) out += line + "\n";
-    out += "\n" + functions + "Surface surf(SurfaceInput input)\n{\n" + head + "    Surface s = input.base;\n" + body + shows + "    return s;\n}\n";
+    out += "\n" + functions + "Surface surf(SurfaceInput input)\n{\n" + head + "    Surface s = input.base;\n" + body + shows + "    return s;\n}\n" + moved;
     return true;
 }
 

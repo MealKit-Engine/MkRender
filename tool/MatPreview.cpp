@@ -50,6 +50,32 @@ const fs::path& workFolder() {
 
 } // namespace
 
+namespace {
+// A flat square with enough vertices for surfOffset to bend
+MeshData makeGrid(f32 half, u32 cells, u16 material) {
+    MeshData mesh = makePlane(half, material); // for the winding and the vertex layout
+    const Vertex corner = mesh.vertices[0];
+    const bool flipped = mesh.indices[1] == 1;
+    mesh.vertices.clear();
+    mesh.indices.clear();
+    for (u32 z = 0; z <= cells; ++z)
+        for (u32 x = 0; x <= cells; ++x) {
+            const f32 u = static_cast<f32>(x) / static_cast<f32>(cells), w = static_cast<f32>(z) / static_cast<f32>(cells);
+            Vertex v = corner;
+            v.position = {(u * 2.0f - 1.0f) * half, 0.0f, (w * 2.0f - 1.0f) * half};
+            v.uv = packHalf2(u, w);
+            mesh.vertices.push_back(v);
+        }
+    for (u32 z = 0; z < cells; ++z)
+        for (u32 x = 0; x < cells; ++x) {
+            const u32 a = z * (cells + 1) + x, b = a + 1, c = a + cells + 2, d = a + cells + 1;
+            const u32 quad[6] = {a, flipped ? b : c, flipped ? c : b, a, flipped ? c : d, flipped ? d : c};
+            mesh.indices.insert(mesh.indices.end(), quad, quad + 6);
+        }
+    return mesh;
+}
+} // namespace
+
 bool MatPreview::available() {
 #if defined(MATGRAPH_DXC) && !defined(MKRHI_WEBGPU)
     std::error_code ec;
@@ -67,14 +93,18 @@ MatPreview::~MatPreview() {
     }
 }
 
-std::vector<u8> compileSurface(const std::string& source, const std::string& name, u32 model, std::string& log, std::string* listing) {
+namespace {
+// Forward.hlsl after the surface source. maxOffset > 0: with surfOffset
+std::vector<u8> compileForward(const std::string& source, const std::string& name, const char* profile, const char* entry, const std::string& define,
+                               float maxOffset, std::string& log, std::string* listing) {
     std::error_code ec;
     const fs::path& folder = workFolder();
     fs::create_directories(folder, ec);
     const std::string wrapper = (folder / (name + ".hlsl")).string(), out = (folder / (name + ".bin")).string();
-    std::ofstream(wrapper, std::ios::binary) << source << "#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n";
-    const std::string dxc = dxcPath(), include = shaderDir().string(), define = "LIGHTING_MODEL=" + std::to_string(model);
-    std::vector<std::string> words = {dxc, "-nologo", "-T", "ps_6_6", "-E", "PSMain"};
+    std::ofstream(wrapper, std::ios::binary) << source << "#define MK_SURFACE 1\n"
+        << (maxOffset > 0.0f ? "#define MK_SURFACE_VERTEX " + std::to_string(maxOffset) + "\n" : std::string()) << "#include \"Forward.hlsl\"\n";
+    const std::string dxc = dxcPath(), include = shaderDir().string();
+    std::vector<std::string> words = {dxc, "-nologo", "-T", profile, "-E", entry};
 #ifdef MATGRAPH_DXC_FLAGS
     const std::string flags = MATGRAPH_DXC_FLAGS;
     for (size_t at = 0; at < flags.size();) {
@@ -82,8 +112,11 @@ std::vector<u8> compileSurface(const std::string& source, const std::string& nam
         if (end > at) words.push_back(flags.substr(at, end - at));
         at = end + 1;
     }
+    // SPIR-V renames every entry point to VSMain/PSMain, which the Vulkan backend builds pipelines with
+    if (flags.find("-spirv") != std::string::npos && profile[0] == 'v') words.push_back("-fspv-entrypoint-name=VSMain");
 #endif
-    for (const std::string& w : {std::string("-D"), define, std::string("-I"), include, std::string("-Fo"), out, wrapper}) words.push_back(w);
+    if (!define.empty()) words.insert(words.end(), {"-D", define});
+    for (const std::string& w : {std::string("-I"), include, std::string("-Fo"), out, wrapper}) words.push_back(w);
 if (listing) words.insert(words.end() - 1, {"-Fc", (folder / (name + ".txt")).string()});
     std::vector<const char*> args;
     for (const std::string& w : words) args.push_back(w.c_str());
@@ -116,12 +149,25 @@ if (listing) words.insert(words.end() - 1, {"-Fc", (folder / (name + ".txt")).st
     return bytes;
 }
 
-// On the thread: touches only m_bytes and m_log, then m_done
-void MatPreview::compile(std::string source) {
+} // namespace
+
+std::vector<u8> compileSurface(const std::string& source, const std::string& name, u32 model, std::string& log, std::string* listing) {
+    return compileForward(source, name, "ps_6_6", "PSMain", "LIGHTING_MODEL=" + std::to_string(model), 0.0f, log, listing);
+}
+
+// On the thread: touches only m_bytes, m_moved and m_log, then m_done
+void MatPreview::compile(std::string source, float maxOffset) {
     for (u32 model = 0; model < kLightingModelCount; ++model) {
         m_bytes[model] = compileSurface(source, "preview", model, m_log);
         if (m_bytes[model].empty()) break;
     }
+    const char* const entries[3] = {"VSMain", "VSOutline", "VSVelocity"}; // the order of SurfaceVertexCode
+    for (u32 i = 0; i < 3; ++i) {
+        m_moved[i].clear();
+        if (maxOffset > 0.0f && !m_bytes[kLightingModelCount - 1].empty())
+            m_moved[i] = compileForward(source, "preview", "vs_6_6", entries[i], {}, maxOffset, m_log, nullptr);
+    }
+    m_maxOffset = maxOffset;
     m_done = true;
 }
 
@@ -129,7 +175,7 @@ void MatPreview::begin(Renderer& renderer, const std::string& subject) {
     if (!m_material) {
         m_material = renderer.createMaterial(MaterialData{});
         m_sphere = renderer.createMesh(makeSphere(1.0f, 64, 32, static_cast<u16>(m_material)));
-        m_plane = renderer.createMesh(makePlane(1.4f, static_cast<u16>(m_material)));
+        m_plane = renderer.createMesh(makeGrid(1.4f, 64, static_cast<u16>(m_material)));
         m_target = renderer.createRenderTarget(kSize, kSize);
     }
     // Something else is on screen now: not the last one's picture while it compiles, or if it never does
@@ -149,11 +195,21 @@ void MatPreview::begin(Renderer& renderer, const std::string& subject) {
         code[i] = {m_bytes[i].data(), m_bytes[i].size()};
         ok = ok && !m_bytes[i].empty();
     }
+    // The preview draws no skinned mesh: the static vertex shaders stand in for the skinned ones
+    SurfaceVertexCode moved;
+    moved.maxOffset = m_maxOffset;
+    for (u32 skin = 0; skin < 2; ++skin) {
+        moved.main[skin] = {m_moved[0].data(), m_moved[0].size()};
+        moved.outline[skin] = {m_moved[1].data(), m_moved[1].size()};
+        moved.velocity[skin] = {m_moved[2].data(), m_moved[2].size()};
+    }
+    ok = ok && (m_maxOffset <= 0.0f || (!m_moved[0].empty() && !m_moved[1].empty() && !m_moved[2].empty()));
+    const SurfaceVertexCode* vertex = m_maxOffset > 0.0f ? &moved : nullptr;
     if (ok && !m_surface) {
-        m_surface = renderer.createSurfaceShader(code);
+        m_surface = renderer.createSurfaceShader(code, vertex);
         ok = m_surface != 0;
     } else if (ok)
-        ok = renderer.updateSurfaceShader(m_surface, code);
+        ok = renderer.updateSurfaceShader(m_surface, code, vertex);
     if (ok) {
         renderer.setMaterialSurface(m_material, m_surface);
         m_slots = m_compiling;
@@ -170,12 +226,12 @@ void MatPreview::begin(Renderer& renderer, const std::string& subject) {
     m_error = ok ? std::string() : at == std::string::npos ? m_log : m_log.substr(from, m_log.find('\n', at) - from);
 }
 
-void MatPreview::start(std::string source, std::vector<matgraph::PreviewSlot> slots) {
+void MatPreview::start(std::string source, float maxOffset, std::vector<matgraph::PreviewSlot> slots) {
     if (m_thread.joinable() || source == m_requested) return;
     m_requested = source;
     m_compiling = std::move(slots);
     m_log.clear();
-    m_thread = std::thread(&MatPreview::compile, this, std::move(source));
+    m_thread = std::thread(&MatPreview::compile, this, std::move(source), maxOffset);
 }
 
 void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time) {
@@ -188,7 +244,7 @@ void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Grap
     std::string code, error;
     std::vector<matgraph::PreviewSlot> slots;
     if (matgraph::generate(graph, "preview", code, error, &texture, &slots))
-        start(std::string(kParams) + "#include \"Surface.hlsli\"\n" + code, std::move(slots));
+        start(std::string(kParams) + "#include \"Surface.hlsli\"\n" + code, matgraph::vertexMax(code), std::move(slots));
     frame(time);
 }
 
@@ -208,7 +264,8 @@ void MatPreview::updateFile(Renderer& renderer, Assets& assets, const std::strin
     std::replace(include.begin(), include.end(), '\\', '/');
     if (!matgraph::filePrelude(text, texture, prelude, error)) m_error = error;
     else
-        start("// " + std::to_string(written) + "\n" + prelude + "#include \"Surface.hlsli\"\n#include \"" + include + "\"\n", {});
+        start("// " + std::to_string(written) + "\n" + prelude + "#include \"Surface.hlsli\"\n#include \"" + include + "\"\n",
+              matgraph::vertexMax(text), {});
     frame(time);
 }
 

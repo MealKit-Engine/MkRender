@@ -196,6 +196,10 @@ const char* const kLightingDefines[kLightingModelCount] = {"LIGHTING_MODEL=0", "
 // Toon ramp texture width. Project images are resampled (down or up) to this width with nearest pixels: step edges don't blur
 constexpr u32 kToonRampWidth = 256;
 
+constexpr u32 kAllSurfaces = 0xFFFFFFFFu; // = Forward.hlsl
+// A material flag the renderer sets itself (not in Mesh.h, which a host may replace): its surface shader moves vertices
+constexpr u32 kMaterialSurfaceVertex = 128u;
+
 struct ForwardPush {
     u32 ring = 0;
     u32 frameOffset = 0;
@@ -204,7 +208,7 @@ struct ForwardPush {
     u32 lightOffset = 0; // ring offset of the per-instance picks (InstancePicks, 12 bytes) (read only when the frame has lights or probes)
     u32 paletteOffset = 0; // skinned meshes: ring offset of the palette (48 bytes per joint)
     u32 highlight = 0;   // material table index + 1 to tint (Forward.hlsl PSMain), 0 = none
-    u32 surface = 0; // Forward.hlsl pc.surface
+    u32 surface = 0; // Forward.hlsl pc.surface (kAllSurfaces in debug views)
     f32 boxCenter[4] = {}; // mesh draws: quantization box (GpuVertex position = center + snorm * extent)
     f32 boxExtent[4] = {};
 };
@@ -476,6 +480,12 @@ struct SurfaceShader {
     std::vector<u8> code[kLightingModelCount]; // the pipeline descs point here
     mkrhi::PipelineDesc desc[2][2][kLightingModelCount]; // [skinned][two sided][lighting]
     mkrhi::Pipeline pipeline[2][2][kLightingModelCount];
+    // With surfOffset: the other passes need its vertex shader too ([skinned]; normal = the SSR pass, static meshes only)
+    bool vertex = false;
+    f32 maxOffset = 0.0f;
+    std::vector<u8> vsCode[3][2]; // main, outline, velocity
+    mkrhi::PipelineDesc outlineDesc[2], shadowDesc[2], velocityDesc[2], normalDesc;
+    mkrhi::Pipeline outline[2], shadow[2], velocity[2], normal;
 };
 
 struct Renderer::Impl {
@@ -754,6 +764,7 @@ struct Renderer::Impl {
     bool debugViews = false; // RendererDesc::debugViews: view mode pipelines exist
     std::vector<GpuMesh> meshes;
     std::vector<u32> surfaceIds; // drawMesh scratch
+    std::vector<u32> movedIds;   // drawMoved scratch
     std::vector<MaterialGpu> materials; // 0 = default white. Written to the upload ring every frame
     std::vector<mkrhi::Texture> textures;
     mkrhi::Texture toonRamp; // kToonRampWidth × 1, contents changed by setToonRamp
@@ -932,28 +943,85 @@ struct Renderer::Impl {
                : debugView == DebugView::None     ? forward[static_cast<u32>(lighting)]
                                                   : forward[0]; // view modes use colors independent of lighting (inside the PBR shader)
     }
-    bool buildSurface(SurfaceShader& s, const mkrhi::ShaderCode (&ps)[kLightingModelCount], bool create) {
-        std::vector<u8> code[kLightingModelCount];
-        for (u32 i = 0; i < kLightingModelCount; ++i) {
-            if (!ps[i].data || !ps[i].size) return false;
-            const u8* bytes = static_cast<const u8*>(ps[i].data);
-            code[i].assign(bytes, bytes + ps[i].size);
-        }
+    bool buildSurface(SurfaceShader& s, const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex, bool create) {
+        const auto copy = [](const mkrhi::ShaderCode& from, std::vector<u8>& to) {
+            if (!from.data || !from.size) return false;
+            const u8* bytes = static_cast<const u8*>(from.data);
+            to.assign(bytes, bytes + from.size);
+            return true;
+        };
+        std::vector<u8> code[kLightingModelCount], vs[3][2];
+        for (u32 i = 0; i < kLightingModelCount; ++i)
+            if (!copy(ps[i], code[i])) return false;
+        for (u32 skin = 0; vertex && skin < 2; ++skin)
+            if (!copy(vertex->main[skin], vs[0][skin]) || !copy(vertex->outline[skin], vs[1][skin]) || !copy(vertex->velocity[skin], vs[2][skin]))
+                return false;
         bool ok = true;
+        const auto make = [this, &ok, create](mkrhi::Pipeline& pipeline, const mkrhi::PipelineDesc& d) {
+            if (create || !pipeline) ok &= static_cast<bool>(pipeline = device.createPipeline(d));
+            else ok &= device.recreatePipeline(pipeline, d);
+        };
+        const auto shader = [](const std::vector<u8>& v) { return mkrhi::ShaderCode{v.data(), v.size()}; };
         for (u32 i = 0; i < kLightingModelCount; ++i) {
             const mkrhi::PipelineDesc* base[2][2] = {{&forwardDesc[i], &forwardTwoDesc[i]}, {&forwardSkinDesc[i], &forwardTwoSkinDesc[i]}};
             for (u32 skin = 0; skin < 2; ++skin) {
                 for (u32 two = 0; two < 2; ++two) {
                     mkrhi::PipelineDesc d = *base[skin][two];
-                    d.ps = {code[i].data(), code[i].size()};
-                    if (create) ok &= static_cast<bool>(s.pipeline[skin][two][i] = device.createPipeline(d));
-                    else ok &= device.recreatePipeline(s.pipeline[skin][two][i], d);
+                    d.ps = shader(code[i]);
+                    if (vertex) d.vs = shader(vs[0][skin]);
+                    make(s.pipeline[skin][two][i], d);
                     s.desc[skin][two][i] = d;
                 }
             }
-            s.code[i] = std::move(code[i]); // moving keeps the buffer the desc points at
         }
+        if (vertex) {
+            const mkrhi::PipelineDesc* outlineBase[2] = {&outlineDesc, &outlineSkinDesc};
+            const mkrhi::PipelineDesc* shadowBase[2] = {&shadowDesc, &shadowSkinDesc};
+            const mkrhi::PipelineDesc* velocityBase[2] = {&velObjDesc, &velObjSkinDesc};
+            for (u32 skin = 0; skin < 2; ++skin) {
+                s.outlineDesc[skin] = *outlineBase[skin], s.outlineDesc[skin].vs = shader(vs[1][skin]);
+                s.shadowDesc[skin] = *shadowBase[skin], s.shadowDesc[skin].vs = shader(vs[0][skin]);
+                s.velocityDesc[skin] = *velocityBase[skin], s.velocityDesc[skin].vs = shader(vs[2][skin]);
+                make(s.outline[skin], s.outlineDesc[skin]);
+                make(s.shadow[skin], s.shadowDesc[skin]);
+                make(s.velocity[skin], s.velocityDesc[skin]);
+            }
+            s.normalDesc = ssrNormalDesc, s.normalDesc.vs = shader(vs[0][0]);
+            make(s.normal, s.normalDesc);
+        }
+        // Moving keeps the buffers the descs point at
+        for (u32 i = 0; i < kLightingModelCount; ++i) s.code[i] = std::move(code[i]);
+        for (u32 k = 0; k < 3; ++k)
+            for (u32 skin = 0; skin < 2; ++skin) s.vsCode[k][skin] = std::move(vs[k][skin]);
+        s.vertex = vertex && ok;
+        s.maxOffset = s.vertex ? std::max(vertex->maxOffset, 0.0f) : 0.0f;
+        sunShadowKey = localShadowKey = 0; // cached shadow maps may show the old shape
         return ok;
+    }
+    bool surfaceMoves(u32 id) const { return id && id <= surfaces.size() && surfaces[id - 1]->vertex; }
+    // The material flag that makes the other draws leave a moving surface's materials to it
+    void flagSurfaceVertex(MaterialGpu& mat) const {
+        mat.features = surfaceMoves(mat.features >> 16) ? mat.features | kMaterialSurfaceVertex : mat.features & ~kMaterialSurfaceVertex;
+    }
+    // Once more per vertex moving surface in the mesh, for one pass; false = the mesh has none (the pipeline is unchanged)
+    template <class PipelineOf> bool drawMoved(const GpuMesh& mesh, ForwardPush push, u32 count, PipelineOf&& pipelineOf) {
+        if (surfaces.empty()) return false;
+        movedIds.clear();
+        for (u16 i : mesh.materials) {
+            const u32 id = materials[i].features >> 16;
+            if (surfaceMoves(id) && std::find(movedIds.begin(), movedIds.end(), id) == movedIds.end()) movedIds.push_back(id);
+        }
+        mkrhi::CommandList& cmd = device.cmd();
+        for (u32 id : movedIds) {
+            push.surface = id;
+            cmd.setPipeline(pipelineOf(*surfaces[id - 1]));
+            cmd.pushConstants(&push, sizeof(push));
+            cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
+            cmd.setIndexBuffer(mesh.indexBuffer);
+            cmd.drawIndexed(mesh.indexCount, count);
+            stats.drawCalls += 1;
+        }
+        return !movedIds.empty();
     }
     void drawMesh(MeshId meshId, const InstanceData* instances, u32 count, u32 paletteOffset); // drawInstances·drawSkinned
 
@@ -1349,10 +1417,10 @@ MaterialGpu toGpu(const MaterialData& d) {
 }
 } // namespace
 
-u32 Renderer::createSurfaceShader(const mkrhi::ShaderCode (&ps)[kLightingModelCount]) {
+u32 Renderer::createSurfaceShader(const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex) {
     if (!m || m->surfaces.size() >= 0xFFFF) return 0;
     auto s = std::make_unique<SurfaceShader>();
-    if (!m->buildSurface(*s, ps, true)) {
+    if (!m->buildSurface(*s, ps, vertex, true)) {
         MKRHI_WARN("createSurfaceShader: pipeline creation failed");
         return 0;
     }
@@ -1360,9 +1428,11 @@ u32 Renderer::createSurfaceShader(const mkrhi::ShaderCode (&ps)[kLightingModelCo
     return static_cast<u32>(m->surfaces.size());
 }
 
-bool Renderer::updateSurfaceShader(u32 surface, const mkrhi::ShaderCode (&ps)[kLightingModelCount]) {
+bool Renderer::updateSurfaceShader(u32 surface, const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex) {
     if (!m || surface == 0 || surface > m->surfaces.size()) return false;
-    return m->buildSurface(*m->surfaces[surface - 1], ps, false);
+    const bool ok = m->buildSurface(*m->surfaces[surface - 1], ps, vertex, false);
+    for (auto& mat : m->materials) m->flagSurfaceVertex(mat); // a saved file may have gained or lost surfOffset
+    return ok;
 }
 
 void Renderer::setMaterialSurface(u32 material, u32 surface) {
@@ -1370,6 +1440,7 @@ void Renderer::setMaterialSurface(u32 material, u32 surface) {
     u32& features = m->materials[material].features;
     if (features & (kMaterialTerrain | kMaterialBlend)) return;
     features = (features & 0xFFFFu) | (surface << 16);
+    m->flagSurfaceVertex(m->materials[material]);
 }
 
 void Renderer::setMaterialSurfaceParams(u32 material, const f32 (&values)[kSurfaceParamFloats]) {
@@ -1395,6 +1466,7 @@ void Renderer::updateMaterial(u32 index, const MaterialData& d) {
     m->materials[index] = toGpu(d);
     std::memcpy(m->materials[index].surfaceParams, old.surfaceParams, sizeof(old.surfaceParams));
     if (!(m->materials[index].features & (kMaterialTerrain | kMaterialBlend))) m->materials[index].features |= surface;
+    m->flagSurfaceVertex(m->materials[index]);
     m->waterMaterials |= (m->materials[index].features & kMaterialWater) != 0;
     for (GpuMesh& mesh : m->meshes) {
         if (std::find(mesh.materials.begin(), mesh.materials.end(), index) == mesh.materials.end()) continue;
@@ -1494,6 +1566,14 @@ bool Renderer::beginFrame(const FrameParams& p) {
     m->giList = nullptr;
     m->overlayBegun = false;
     m->applyQuality(); // restored by endFrame
+    if (!m->surfaces.empty()) // materials, meshes and shaders change at any time: the margins are recomputed here, before culling
+        for (GpuMesh& mesh : m->meshes) {
+            mesh.bounds.margin = 0.0f;
+            for (u16 i : mesh.materials) {
+                const u32 id = m->materials[i].features >> 16;
+                if (m->surfaceMoves(id)) mesh.bounds.margin = std::max(mesh.bounds.margin, m->surfaces[id - 1]->maxOffset);
+            }
+        }
     mkrhi::CommandList& cmd = m->device.cmd();
 
     const Vec3 sky = lerp(p.fogColor, p.tintColor, std::clamp(p.tintAmount, 0.0f, 1.0f)); // the background gets the flash too
@@ -1888,7 +1968,7 @@ void Renderer::drawShadows(const DrawList& list) {
         }
         base = hashBytes(base, m->materials.data(), m->materials.size() * sizeof(MaterialGpu));
         for (const MaterialGpu& mat : m->materials)
-            if (mat.features & kMaterialWind) {
+            if (mat.features & (kMaterialWind | kMaterialSurfaceVertex)) { // both move with time
                 base = hashBytes(base, m->lastWind, sizeof(m->lastWind));
                 break;
             }
@@ -1936,6 +2016,8 @@ void Renderer::drawShadows(const DrawList& list) {
             cmd.setIndexBuffer(gm.indexBuffer);
             cmd.drawIndexed(gm.indexCount, static_cast<u32>(visible.size()));
             m->stats.drawCalls += 1;
+            if (m->drawMoved(gm, push, static_cast<u32>(visible.size()), [](const SurfaceShader& s) { return s.shadow[0]; }))
+                cmd.setPipeline(m->shadowPipeline);
         }
         // Skinned meshes: upload the palette per character, one at a time
         bool skinBound = false;
@@ -1946,7 +2028,7 @@ void Renderer::drawShadows(const DrawList& list) {
             const Vec3 s = inst.scale;
             const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)}) * DrawList::kSkinnedBoundsScale;
             const Vec3 center = inst.position + rotate(inst.rotation, Vec3{gm.bounds.center.x * s.x, gm.bounds.center.y * s.y, gm.bounds.center.z * s.z});
-            if (!frustum.sphereVisible(center, gm.bounds.radius * scale)) continue;
+            if (!frustum.sphereVisible(center, gm.bounds.radius * scale + gm.bounds.margin)) continue;
             const u64 paletteBytes = static_cast<u64>(std::min(item.boneCount, 64u)) * sizeof(BoneMatrix);
             u64 paletteOffset = 0, instanceOffset = 0;
             u8* palette = m->device.allocUpload(paletteBytes, kRingAlignment, &paletteOffset);
@@ -1966,6 +2048,7 @@ void Renderer::drawShadows(const DrawList& list) {
             cmd.setIndexBuffer(gm.indexBuffer);
             cmd.drawIndexed(gm.indexCount, 1);
             m->stats.drawCalls += 1;
+            if (m->drawMoved(gm, push, 1, [](const SurfaceShader& s) { return s.shadow[1]; })) cmd.setPipeline(m->shadowSkin);
         }
         if (skinBound) cmd.setPipeline(m->shadowPipeline);
     };
@@ -2671,6 +2754,7 @@ void Renderer::Impl::resolveScene() {
                 cmd.setIndexBuffer(mesh.indexBuffer);
                 cmd.drawIndexed(mesh.indexCount, d.count);
                 stats.drawCalls += 1;
+                if (drawMoved(mesh, push, d.count, [](const SurfaceShader& s) { return s.normal; })) cmd.setPipeline(ssrNormal);
             }
             cmd.endTarget(ssrNormalT);
             cmd.beginTarget(ssrHitT, nullptr, 0.0f);
@@ -2707,6 +2791,8 @@ void Renderer::Impl::resolveScene() {
                     cmd.setIndexBuffer(mesh.indexBuffer);
                     cmd.drawIndexed(mesh.indexCount, d.count);
                     stats.drawCalls += 1;
+                    if (drawMoved(mesh, push, d.count, [&](const SurfaceShader& s) { return s.velocity[mesh.skinned]; }))
+                        cmd.setPipeline(mesh.skinned ? velObjSkin : velObj);
                 }
             }
             cmd.endTarget(taaVel);
@@ -2993,6 +3079,7 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
                      static_cast<u32>(debugView), static_cast<u32>(lightOffset)};
     push.paletteOffset = paletteOffset;
     push.highlight = highlight;
+    if (debugView != DebugView::None) push.surface = kAllSurfaces; // surface shaders are off: draw their meshes where they stand
     mesh.setBox(push);
     const bool magicDrawn = mesh.blend && debugView == DebugView::None;
     const bool twoSided = mesh.doubleSided && !magicDrawn && debugView == DebugView::None;
@@ -3033,8 +3120,9 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
         cmd.setPipeline(mesh.skinned ? outlineSkin : outline);
         cmd.pushConstants(&push, sizeof(push));
         cmd.drawIndexed(mesh.indexCount, count);
-        cmd.setPipeline(scenePipeline());
         stats.drawCalls += 1;
+        drawMoved(mesh, push, count, [&](const SurfaceShader& s) { return s.outline[mesh.skinned]; });
+        cmd.setPipeline(scenePipeline());
     } else if (mesh.skinned || magicDrawn || twoSided || surfaceDrawn) {
         cmd.setPipeline(scenePipeline());
     }

@@ -18,6 +18,8 @@
 #define DEBUG_VIEWS 0 // 1: the view modes that exist only in builds with the debug UI (g_ForwardDebugPS)
 #endif
 
+static const uint kMaterialSurfaceVertex = 128u; // its surface shader moves vertices: only that shader's vertex variants draw it
+static const uint kAllSurfaces = 0xFFFFFFFFu;     // pc.surface in debug views: draw everything where it stands
 static const uint kMaterialOutline = 1u; // render::kMaterial* (Renderer.h)
 static const uint kMaterialWind = 2u;
 static const uint kMaterialRim = 4u;
@@ -275,6 +277,33 @@ float3 waterWave(float2 xz, float t, float amp, float wavelength, float speed)
     return r;
 }
 
+// Draws of a surface shader that moves vertices keep only its materials; every other draw drops those materials
+bool surfaceHidden(uint features)
+{
+#ifdef MK_SURFACE_VERTEX
+    return (features >> 16) != pc.surface;
+#else
+    return (features & kMaterialSurfaceVertex) != 0 && pc.surface != kAllSurfaces;
+#endif
+}
+
+#ifdef MK_SURFACE_VERTEX // the file's "//@vertex <max meters>"
+float3 surfaceOffset(VSInput input, Instance inst, Material mat, FrameConstants frame, float3 world, float3 normal)
+{
+    VertexInput v;
+    v.worldPos = world;
+    v.objectPos = inst.position;
+    v.normal = normalize(normal);
+    v.uv = input.uv;
+    v.color = input.color;
+    v.time = frame.wind.w;
+    v.params = mkSurfaceParams(mat.surfaceParams);
+    float3 offset = surfOffset(v);
+    float len = length(offset);
+    return len > float(MK_SURFACE_VERTEX) ? offset * (float(MK_SURFACE_VERTEX) / len) : offset;
+}
+#endif
+
 VSOutput transformVertex(VSInput input, bool outline)
 {
     Instance inst = loadInstance(input.instanceId);
@@ -311,6 +340,9 @@ VSOutput transformVertex(VSInput input, bool outline)
         world.y += w.x;
         normal = float3(-w.y, 1.0, -w.z);
     }
+#ifdef MK_SURFACE_VERTEX
+    world += surfaceOffset(input, inst, mat, frame, world, normal);
+#endif
     if (outline)
         world += normalize(normal) * mat.outlineWidth;
 
@@ -318,6 +350,8 @@ VSOutput transformVertex(VSInput input, bool outline)
     o.position = mul(float4(world, 1.0), frame.viewProj);
     if (outline && !(mat.features & kMaterialOutline))
         o.position = float4(0.0, 0.0, 0.0, 0.0); // the rasterizer discards zero-area triangles
+    if (surfaceHidden(mat.features))
+        o.position = float4(0.0, 0.0, 0.0, 0.0);
     o.worldPos = world;
     o.localPos = local;
     o.normal = normal;
@@ -366,6 +400,10 @@ float3 skinPoint(VSInput input, float3 p, uint paletteOffset)
     }
     return mul(skin, float4(p, 1.0));
 }
+float3 skinDirection(VSInput input, float3 d, uint paletteOffset)
+{
+    return skinPoint(input, d, paletteOffset) - skinPoint(input, float3(0.0, 0.0, 0.0), paletteOffset);
+}
 #endif
 
 // Skinned meshes (SKINNED=1): pc.paletteOffset is this frame's palette and pc.highlight last frame's. An instance without kInstancePrev moves only by its animation
@@ -383,6 +421,17 @@ VelocityOut VSVelocity(VSInput input)
     float3 world = rotateByQuat(inst.rotation, local * inst.scale) + inst.position;
     float3 prevWorld = hasPrev ? rotateByQuat(unpackPrevRotation(inst.prevRotation), prevLocal * inst.scale) + inst.prevPosition
                                : rotateByQuat(inst.rotation, prevLocal * inst.scale) + inst.position;
+    Material mat = loadMaterial(frame, input.material.x);
+#ifdef MK_SURFACE_VERTEX
+    // Both frames with this frame's time: the velocity is the object's movement, not the shader's own
+    float3 localNormal = decodeOctahedral(input.normal);
+#if SKINNED
+    localNormal = skinDirection(input, localNormal, pc.paletteOffset);
+#endif
+    float3 normal = rotateByQuat(inst.rotation, localNormal / inst.scale);
+    prevWorld += surfaceOffset(input, inst, mat, frame, prevWorld, normal);
+    world += surfaceOffset(input, inst, mat, frame, world, normal);
+#endif
     ByteAddressBuffer b = mkBuffer(pc.ring);
     uint c = pc.lightOffset;
     float4x4 cur = float4x4(loadFloat4(b, c), loadFloat4(b, c + 16), loadFloat4(b, c + 32), loadFloat4(b, c + 48));
@@ -391,6 +440,8 @@ VelocityOut VSVelocity(VSInput input)
     o.position = mul(float4(world, 1.0), frame.viewProj);
     o.cur = mul(float4(world, 1.0), cur);
     o.prev = mul(float4(prevWorld, 1.0), prev);
+    if (surfaceHidden(mat.features))
+        o.position = float4(0.0, 0.0, 0.0, 0.0);
     return o;
 }
 

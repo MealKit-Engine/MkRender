@@ -12,6 +12,15 @@
 #include "g_Stripes_Pbr.h"
 #include "g_Stripes_Toon.h"
 #include "g_Stripes_Unlit.h"
+#include "g_Waves_OutlineSkinVS.h"
+#include "g_Waves_OutlineVS.h"
+#include "g_Waves_Pbr.h"
+#include "g_Waves_SkinVS.h"
+#include "g_Waves_Toon.h"
+#include "g_Waves_Unlit.h"
+#include "g_Waves_VS.h"
+#include "g_Waves_VelocitySkinVS.h"
+#include "g_Waves_VelocityVS.h"
 
 #include <algorithm>
 #include <cmath>
@@ -450,6 +459,7 @@ constexpr Shot kShots[] = {
     {"lit_toon", LightingModel::Toon, false},
     {"lit_unlit", LightingModel::Unlit, false},
     {"surface", LightingModel::Pbr, false}, // lit_pbr with a project surface shader on the rough material (tests/surfaces)
+    {"surface_vertex", LightingModel::Pbr, false}, // a surface shader with surfOffset: moved meshes and their shadows
     {"sprites", LightingModel::Unlit, true},
     {"sprite_effects", LightingModel::Unlit, true, DebugView{}, true},
     {"particles_hard", LightingModel::Pbr, false, DebugView{}, false, true, false},
@@ -786,6 +796,20 @@ int main(int argc, char** argv) {
         std::printf("FAIL mkrender_golden: createSurfaceShader\n");
         return 1;
     }
+    const mkrhi::ShaderCode wavesPs[kLightingModelCount] = {{g_Waves_Pbr, sizeof(g_Waves_Pbr)}, {g_Waves_Toon, sizeof(g_Waves_Toon)}, {g_Waves_Unlit, sizeof(g_Waves_Unlit)}};
+    SurfaceVertexCode wavesVs;
+    wavesVs.main[0] = {g_Waves_VS, sizeof(g_Waves_VS)};
+    wavesVs.main[1] = {g_Waves_SkinVS, sizeof(g_Waves_SkinVS)};
+    wavesVs.outline[0] = {g_Waves_OutlineVS, sizeof(g_Waves_OutlineVS)};
+    wavesVs.outline[1] = {g_Waves_OutlineSkinVS, sizeof(g_Waves_OutlineSkinVS)};
+    wavesVs.velocity[0] = {g_Waves_VelocityVS, sizeof(g_Waves_VelocityVS)};
+    wavesVs.velocity[1] = {g_Waves_VelocitySkinVS, sizeof(g_Waves_VelocitySkinVS)};
+    wavesVs.maxOffset = 0.6f;
+    const u32 waves = renderer.createSurfaceShader(wavesPs, &wavesVs);
+    if (!waves) {
+        std::printf("FAIL mkrender_golden: createSurfaceShader with a vertex function\n");
+        return 1;
+    }
     const std::vector<UiQuad> ui = uiQuads();
     const std::filesystem::path goldenDir = MKRENDER_GOLDEN_DIR, outDir = std::filesystem::current_path() / "golden";
 
@@ -876,7 +900,7 @@ int main(int argc, char** argv) {
         renderer.setEdgeOutline(shot.outline);
         renderer.setContactShadows(shot.contact, 0.8f, 1.0f);
         renderer.setHatching(shot.hatch);
-        renderer.setMaterialSurface(ids.roughMaterial, std::strcmp(shot.name, "surface") == 0 ? stripes : 0);
+        renderer.setMaterialSurface(ids.roughMaterial, std::strcmp(shot.name, "surface") == 0 ? stripes : std::strcmp(shot.name, "surface_vertex") == 0 ? waves : 0);
         ShadowSettings shadows = renderer.shadows();
         shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;
         shadows.sunSoftness = shot.sunSoft ? 1.5f : 0.0f;

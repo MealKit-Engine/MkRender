@@ -26,6 +26,8 @@ struct Kind {
     int values = 0;       // numbers typed on the node (constant, parameter default)
 };
 
+inline constexpr int kOffsetPin = 5;          // the output's "offset": vertex movement in world meters
+inline constexpr float kDefaultOffset = 0.5f; // the output's value[0]: the most it moves
 const std::vector<Kind>& kinds();
 const Kind* findKind(const std::string& key);
 
@@ -71,6 +73,8 @@ struct PreviewSlot {
 // the shader can show; the caller declares SurfaceParams { float pick; }
 bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview = nullptr,
               std::vector<PreviewSlot>* slots = nullptr, int costNode = 0); // costNode: only that node and what feeds it
+// The meters of the file's "//@vertex <max>" line (it has surfOffset); 0 = none
+float vertexMax(const std::string& source);
 // Instructions and texture samples in DXC's listing (the same count as module-render SurfaceParams.cpp countShader)
 struct ShaderCounts {
     int instructions = 0, samples = 0;

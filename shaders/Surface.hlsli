@@ -26,6 +26,22 @@ SurfaceParams mkSurfaceParams(float4 values[4])
 }
 #endif
 
+// Vertex movement, optional: a line "//@vertex <max meters>" in the file, and
+//     float3 surfOffset(VertexInput input)
+// returns how far to move the vertex in world space (cut to that length, so culling knows how far it can go). The lighting
+// normal stays the mesh's: set surf()'s normal where the movement should show in the shading. Textures can't be sampled here
+// with sampleParam (no screen derivatives in a vertex shader)
+struct VertexInput
+{
+    float3 worldPos;  // before the offset
+    float3 objectPos; // the object's origin (for a phase per object)
+    float3 normal;    // world space, unit length
+    float2 uv;
+    float4 color; // vertex color as stored (glTF COLOR_0)
+    float time;   // view seconds, as in SurfaceInput
+    SurfaceParams params;
+};
+
 struct SurfaceInput
 {
     float2 uv;

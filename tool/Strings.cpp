@@ -362,6 +362,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"World position", "월드 위치"},
     {"Time", "시간"},
     {"View direction", "시선 방향"},
+    {"World normal", "월드 노멀"},
+    {"max m", "최대 m"},
     {"Material", "머티리얼"},
     {"Number", "숫자"},
     {"Number parameter", "숫자 매개변수"},

@@ -224,7 +224,7 @@ void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
         int width_ = std::clamp(static_cast<int>(n.value[0]), 1, 3) - 1;
         if (ImGui::Button(width_ == 0 ? "float" : width_ == 1 ? "float2" : "float3", ImVec2(width, 0))) n.value[0] = static_cast<float>((width_ + 1) % 3 + 1);
         ImGui::SetItemTooltip("%s", tr("What the code returns (click to change)"));
-    } else if (k.values == 1) ImGui::DragFloat("##value", &n.value[0], 0.01f);
+    } else if (k.values == 1 && n.kind != "output") ImGui::DragFloat("##value", &n.value[0], 0.01f);
     if (k.values == 3) ImGui::ColorEdit3("##color", n.value, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
     ImGui::PopItemWidth();
     for (size_t i = 0; i < k.in.size(); ++i) {
@@ -239,6 +239,11 @@ void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
             ImGui::SetNextItemWidth(width * 0.5f);
             ImGui::DragFloat("##in", &n.in[i], 0.01f);
             ImGui::PopID();
+        }
+        // The most the offset moves, in meters: culling keeps the object by it (the engine clamps to it)
+        if (fed && n.kind == "output" && pin == matgraph::kOffsetPin) {
+            ImGui::SetNextItemWidth(width * 0.75f);
+            ImGui::DragFloat(tr("max m"), &n.value[0], 0.01f, 0.01f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         }
         ImNodes::EndInputAttribute();
     }

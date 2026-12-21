@@ -57,6 +57,28 @@ int main(int argc, char** argv) {
     CHECK(number && slots.size() == 1 && slots[0].node == lone && slots[0].sphere);
     CHECK(shown.find("if (pick == 1)") != std::string::npos);
 
+    // The offset output: surfOffset with the declared maximum, the nodes emitted for the vertex shader
+    Graph wave = newGraph();
+    const int ground = wave.add("ground", 0, 0), sine = wave.add("sine", 0, 0), up = wave.add("normal", 0, 0), moving = wave.add("multiply", 0, 0);
+    CHECK(wave.connect({ground, 0, sine, 0}) && wave.connect({up, 0, moving, 0}) && wave.connect({sine, 0, moving, 1}));
+    CHECK(wave.connect({moving, 0, 1, kOffsetPin}));
+    std::string waved;
+    CHECK(!generate(wave, "a", waved, error) && error.find("cannot combine") != std::string::npos); // float3 * float2
+    const int place = wave.add("position", 0, 0), x = wave.add("split", 0, 0), height = wave.add("combine", 0, 0);
+    CHECK(wave.connect({place, 0, x, 0}) && wave.connect({x, 0, sine, 0}));
+    CHECK(wave.connect({sine, 0, height, 1}) && wave.connect({height, 0, 1, kOffsetPin}));
+    wave.nodes[1].value[0] = 1.5f;
+    CHECK(generate(wave, "a", waved, error));
+    CHECK(waved.find("//@vertex 1.5") != std::string::npos && waved.find("float3 surfOffset(VertexInput input)") != std::string::npos);
+    CHECK(vertexMax(waved) == 1.5f && vertexMax("Surface surf();") == 0.0f);
+    Graph kept;
+    CHECK(load(save(wave), kept, error) && kept.nodes[1].value[0] == 1.5f);
+    const int rim = wave.add("fresnel", 0, 0);
+    CHECK(wave.connect({rim, 0, 1, kOffsetPin}));
+    CHECK(!generate(wave, "a", waved, error) && error.find("per pixel") != std::string::npos);
+    CHECK(wave.connect({up, 0, 1, kOffsetPin}) && generate(wave, "a", waved, error));
+    CHECK(waved.find("= input.normal;") != std::string::npos);
+
     // A custom node: its code becomes a function, and survives the file with its lines
     Graph own = newGraph();
     const int custom = own.add("custom", 0, 0), coords = own.add("uv", 0, 0);

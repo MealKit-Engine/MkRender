@@ -42,7 +42,7 @@ void cullInstances(const Renderer& renderer, const std::vector<std::vector<Insta
             const Vec3 s = inst.scale;
             const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
             const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
-            const f32 radius = b.radius * scale;
+            const f32 radius = b.radius * scale + b.margin;
             const bool big = minRatio <= 0.0f || radius * radius > minRatio * minRatio * lengthSq(c - eye);
             out.inside[i] = big && frustum.sphereVisible(c, radius) ? 1 : 0;
         }
@@ -161,7 +161,7 @@ public:
             const Vec3 s = inst.scale;
             const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
             const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
-            if (frustum.sphereVisible(c, b.radius * scale * kSkinnedBoundsScale))
+            if (frustum.sphereVisible(c, b.radius * scale * kSkinnedBoundsScale + b.margin))
                 renderer.drawSkinned(item.mesh, inst, bones(item), item.boneCount, item.prevFirstBone != ~0u ? m_bones.data() + item.prevFirstBone : nullptr);
             else
                 renderer.addCulled(1);

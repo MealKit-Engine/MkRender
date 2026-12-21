@@ -36,9 +36,9 @@ public:
     void draw(Renderer& renderer, f32 side); // the image and the shape picker
 
 private:
-    void compile(std::string source);
+    void compile(std::string source, float maxOffset);
     void begin(Renderer& renderer, const std::string& subject); // the meshes, what is shown, a finished compile
-    void start(std::string source, std::vector<matgraph::PreviewSlot> slots);
+    void start(std::string source, float maxOffset, std::vector<matgraph::PreviewSlot> slots);
     void frame(f64 time);
     std::string m_subject; // the graph or file on screen
     bool m_file = false;
@@ -54,6 +54,8 @@ private:
     std::thread m_thread;
     std::atomic<bool> m_done{false};
     std::vector<u8> m_bytes[kLightingModelCount]; // the thread's result
+    std::vector<u8> m_moved[3];                   // with surfOffset: main, outline, velocity vertex shaders
+    float m_maxOffset = 0.0f;                     // 0 = the compiled file moves nothing
     std::string m_log;                            // its first error line
     std::string m_requested, m_error;
     u32 m_surface = 0, m_material = 0;

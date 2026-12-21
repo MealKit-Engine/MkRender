@@ -43,7 +43,7 @@ struct Instance // 64 bytes (render::InstanceData)
     uint prevRotation; // 10:10:10 snorm xyz (render::packRotation)
 };
 
-struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
+struct FrameConstants // 848 bytes (Renderer.cpp FrameConstants)
 {
     float4x4 viewProj;
     float4 cameraPos;
@@ -75,6 +75,8 @@ struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
     float4 giSpacing;     // xyz = distance between probes
     uint4 giGrid;         // x = probe buffer (g_buffers index + 1, 0 = off), yzw = probes along x, y, z
     float4 shadowOrigin;  // xyz = the camera the cascades were planned for (the main view's, also in the probe faces)
+    uint4 water;          // x = water ripple table ring offset, y = count (32-byte entries: position xyz, age, strength, 3 spare)
+    float4 waterView;     // the view's viewport in scene target pixels x, y, width, height
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
@@ -155,6 +157,8 @@ FrameConstants loadFrame()
     f.giSpacing = loadFloat4(b, o + 768);
     f.giGrid = b.Load4(o + 784);
     f.shadowOrigin = loadFloat4(b, o + 800);
+    f.water = b.Load4(o + 816);
+    f.waterView = loadFloat4(b, o + 832);
     return f;
 }
 
@@ -1308,6 +1312,123 @@ float2 waterDetail(Material mat, float2 uv)
     return waterNoiseSlope(uv * 5.0);
 }
 
+// Splash and wake rings (render::Ripple): each grows from its point and fades over kRippleLife seconds. Returns the slope (dh/dx, dh/dz); crest: 0..1 on a ring
+static const float kRippleSpeed = 1.1, kRippleLife = 2.2;
+float2 waterRipples(FrameConstants frame, float3 p, out float crest)
+{
+    float2 slope = 0.0;
+    crest = 0.0;
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    for (uint i = 0; i < frame.water.y; ++i)
+    {
+        uint o = frame.water.x + i * 32;
+        float4 r = loadFloat4(b, o); // position xyz, age
+        float strength = asfloat(b.Load(o + 16));
+        if (abs(p.y - r.y) > 1.0 || r.w >= kRippleLife)
+            continue;
+        float2 d = p.xz - r.xz;
+        float dist = length(d);
+        float x = dist - r.w * kRippleSpeed - 0.1;
+        float env = exp(-x * x * 14.0) * (1.0 - r.w / kRippleLife) * strength / (1.0 + dist);
+        float s, c;
+        sincos(x * 17.0, s, c);
+        slope += d / max(dist, 1e-3) * (env * s);
+        crest = max(crest, env * saturate(c));
+    }
+    return slope;
+}
+
+// The pixel where world point q would be, relative to where p is (both in front of the camera)
+float2 waterScreenOffset(FrameConstants frame, float3 p, float3 q)
+{
+    float4 a = mul(float4(p, 1.0), frame.viewProj), b = mul(float4(q, 1.0), frame.viewProj);
+    if (a.w <= 1e-3 || b.w <= 1e-3)
+        return 0.0;
+    return (b.xy / b.w - a.xy / a.w) * float2(0.5, -0.5) * frame.waterView.zw;
+}
+
+// The scene copy at a pixel position (bilinear by hand: the copy's size isn't needed), kept inside the view's viewport
+float3 waterSceneColor(FrameConstants frame, float2 pixel)
+{
+    uint index = pc.highlight - 1;
+    float2 q = clamp(pixel, frame.waterView.xy + 0.5, frame.waterView.xy + frame.waterView.zw - 0.5) - 0.5;
+    int2 i = int2(floor(q));
+    float2 f = q - floor(q);
+    float3 top = lerp(mkLoad2D(index, i, 0).rgb, mkLoad2D(index, i + int2(1, 0), 0).rgb, f.x);
+    float3 bottom = lerp(mkLoad2D(index, i + int2(0, 1), 0).rgb, mkLoad2D(index, i + int2(1, 1), 0).rgb, f.x);
+    return lerp(top, bottom, f.y);
+}
+
+// How far (view depth, meters) world point q is behind what the screen shows at its pixel (negative: in front of it, or the sky); p is this pixel's point
+static const float kWaterOffScreen = -1e9;
+float waterBehind(FrameConstants frame, float2 origin, float3 p, float3 q, out float2 pixel)
+{
+    float4 clip = mul(float4(q, 1.0), frame.viewProj);
+    pixel = origin + waterScreenOffset(frame, p, q);
+    if (clip.w <= 1e-3 || any(pixel < frame.waterView.xy) || any(pixel >= frame.waterView.xy + frame.waterView.zw))
+        return kWaterOffScreen;
+    float sceneZ = mkLoad2D(pc.debugView, int2(pixel), 0).r;
+    return sceneZ > 0.0 ? waterLinearDepth(frame.depthParams, clip.z / clip.w) - waterLinearDepth(frame.depthParams, sceneZ) : -1.0;
+}
+
+// From under the surface: inside Snell's window (about 49 degrees from straight up) the sky and what stands above, outside it the water's own color.
+// v: toward the camera (pointing down), n: the wave normal (pointing up)
+float4 waterUnderside(FrameConstants frame, Material mat, VSOutput input, float3 v, float3 n)
+{
+    const float3 p = input.worldPos;
+    float3 deep = mat.outlineColor * input.albedo * (ambientAt(frame, p, float3(0.0, 1.0, 0.0)) + frame.sunColor.rgb * 0.25);
+    float3 color = deep;
+    if (pc.highlight != 0 && pc.debugView != 0) // total internal reflection mirrors the pool: a short march of the reflected ray over the scene depth
+    {
+        float3 r = reflect(-v, -n);
+        float previous = 0.0;
+        for (uint i = 1; i <= 12; ++i)
+        {
+            float along = 0.05 * float(i) * float(i); // fine steps near the surface, 7.2 m at the end
+            float2 pixel;
+            float behind = waterBehind(frame, input.position.xy, p, p + r * along, pixel);
+            if (behind == kWaterOffScreen)
+                break;
+            if (behind > 0.0) // crossed what is on screen: halve the last step to find where
+            {
+                float near = previous, far = along;
+                [unroll] for (uint k = 0; k < 5; ++k)
+                {
+                    float middle = 0.5 * (near + far);
+                    float2 at;
+                    float d = waterBehind(frame, input.position.xy, p, p + r * middle, at);
+                    if (d > 0.0) { far = middle; behind = d; pixel = at; }
+                    else near = middle;
+                }
+                if (behind < 0.5) // not a ray that only passes behind something in front
+                {
+                    float2 inside = (pixel - frame.waterView.xy) / frame.waterView.zw; // fades out toward the screen's edges, past which there is nothing to mirror
+                    float fade = saturate(min(min(inside.x, inside.y), min(1.0 - inside.x, 1.0 - inside.y)) * 8.0);
+                    color = lerp(deep, waterSceneColor(frame, pixel), 0.45 * fade);
+                }
+                break;
+            }
+            previous = along;
+        }
+    }
+    float3 t = refract(-v, -n, 1.333); // water to air; zero = total internal reflection
+    if (dot(t, t) > 0.0)
+    {
+        t = normalize(t);
+        float3 above = hasReflection(frame, input.probe) ? reflection(frame, t, 0.05, input.probe)
+                                                         : lerp(frame.groundColor.rgb, frame.skyColor.rgb, saturate(t.y * 0.5 + 0.5));
+        if (pc.highlight != 0 && pc.debugView != 0) // geometry above the water (the copy's sky is the underwater fog color: keep the sky then)
+        {
+            float2 shifted = input.position.xy + n.xz * 24.0;
+            if (mkLoad2D(pc.debugView, int2(input.position.xy), 0).r > 0.0)
+                above = waterSceneColor(frame, shifted);
+        }
+        float fres = 0.02 + 0.98 * pow(1.0 - saturate(t.y), 5.0);
+        color = lerp(above, color, fres);
+    }
+    return float4(lerp(frame.fogColor.rgb, color, fogTransmittance(frame, p)), 1.0);
+}
+
 float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
 {
     const float3 p = input.worldPos;
@@ -1324,7 +1445,12 @@ float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
     float2 detail = waterDetail(mat, uv + float2(0.8, 0.6) * (t * flow)) + waterDetail(mat, uv * 1.73 + float2(-0.6, 0.8) * (t * flow * 1.3) + 0.37);
     float3 nb = normalize(input.normal);
     float3 n = normalize(float3(nb.x + detail.x * 0.5 * mat.normalScale * saturate(1.2 - dist / 120.0), nb.y, nb.z + detail.y * 0.5 * mat.normalScale * saturate(1.2 - dist / 120.0)));
-    if (dot(n, v) < 0.0) // seen from under the surface or at a grazing wave back: keep the reflection above the horizon
+    float crest = 0.0;
+    float2 ripple = waterRipples(frame, p, crest);
+    n = normalize(n - float3(ripple.x, 0.0, ripple.y));
+    if (v.y < 0.0) // the camera is below this point of the surface
+        return waterUnderside(frame, mat, input, v, n);
+    if (dot(n, v) < 0.0) // a grazing wave back: keep the reflection above the horizon
         n = normalize(n + v * (0.05 - dot(n, v)));
 
     // Water depth under this pixel: the scene depth behind it, along the view ray, down to the bed (vertical distance). Without depth: a fixed mid depth, no foam
@@ -1380,12 +1506,23 @@ float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
         float nz = 0.6 * valueNoise(float3(p.xz * 2.3 + float2(0.7, 0.4) * t * 0.15, t * 0.25)) + 0.4 * valueNoise(float3(p.xz * 6.1 - float2(0.3, 0.6) * t * 0.2, t * 0.4));
         foam = saturate((shore * lap - (1.0 - nz) * 0.55) * 3.0) * foamStrength;
     }
+    foam = max(foam, saturate(crest * 0.9)); // a light line on a ripple's crest
     float3 foamColor = float3(0.92, 0.95, 0.95) * (light * 0.8 + 0.12); // a faint floor so the shoreline still reads on a night map
 
     // Premultiplied: the body is weighted by its opacity, the reflection, glint and foam are added on top
     float3 color = body * alpha + refl + glint + foamColor * foam;
     float outAlpha = saturate(max(alpha + fres * reflStrength * (1.0 - alpha) + (spec > 0.5 ? 0.3 : 0.0), foam));
     float fogAmount = fogTransmittance(frame, p);
+    // Refraction: what is behind the surface comes from the scene copy, shifted by how much the waves bend the view ray compared with flat water
+    // (flat water isn't shifted, so nothing slides at the edges). Without depth or a copy the blend does the see-through
+    if (pc.highlight != 0 && hasDepth)
+    {
+        float3 bend = refract(-v, n, 0.75) - refract(-v, float3(0.0, 1.0, 0.0), 0.75);
+        float2 shifted = input.position.xy + waterScreenOffset(frame, p, p + bend * min(waterDepth, 1.5));
+        if (mkLoad2D(pc.debugView, int2(shifted), 0).r >= input.position.z) // something in front of the water there
+            shifted = input.position.xy;
+        return float4(color * fogAmount + waterSceneColor(frame, shifted) * (1.0 - outAlpha * fogAmount), 1.0);
+    }
     return float4(color * fogAmount, outAlpha * fogAmount);
 }
 

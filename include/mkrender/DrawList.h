@@ -150,10 +150,8 @@ public:
             if (a.dist2 != b.dist2) return a.rank == 2 ? a.dist2 > b.dist2 : a.dist2 < b.dist2;
             return a.mesh < b.mesh;
         });
-        for (const Order& o : m_order) {
-            const auto& visible = m_cull.visible[o.mesh];
-            renderer.drawInstances(static_cast<MeshId>(o.mesh), visible.data(), static_cast<u32>(visible.size()));
-        }
+        size_t translucent = 0; // the first translucent bucket in m_order (rank 2)
+        for (; translucent < m_order.size() && m_order[translucent].rank < 2; ++translucent) drawBucket(renderer, m_order[translucent].mesh);
         if (probeFace) return; // the probe faces see the static scene: no skinned meshes, sprites, particles or screen space passes
         for (const SkinnedItem& item : m_skinned) {
             const BoundingSphere b = renderer.meshBounds(item.mesh);
@@ -173,6 +171,8 @@ public:
         renderer.drawEdgeOutline();      // likewise
         if (!m_distortions.empty()) renderer.drawDistortions(m_distortions.data(), static_cast<u32>(m_distortions.size()));
         if (!m_decals.empty()) renderer.drawDecals(m_decals.data(), static_cast<u32>(m_decals.size()));
+        // Translucent meshes last: they don't write depth, so characters drawn after them would show on top of water they are under
+        for (size_t i = translucent; i < m_order.size(); ++i) drawBucket(renderer, m_order[i].mesh);
         if (!m_sprites.empty()) submitSprites(renderer, frustum);
         if (!m_particles.empty()) renderer.drawParticles(m_particles.data(), static_cast<u32>(m_particles.size()));
     }
@@ -181,6 +181,10 @@ public:
     const std::vector<std::vector<InstanceData>>& buckets() const { return m_buckets; }
 
 private:
+    void drawBucket(Renderer& renderer, u32 mesh) const {
+        const auto& visible = m_cull.visible[mesh];
+        renderer.drawInstances(static_cast<MeshId>(mesh), visible.data(), static_cast<u32>(visible.size()));
+    }
     // Visible sprites by layer, then farthest first along the view (stable: equal ones keep their add order)
     void submitSprites(Renderer& renderer, const Frustum& frustum) const {
         const Vec3 eye = renderer.cameraPos();

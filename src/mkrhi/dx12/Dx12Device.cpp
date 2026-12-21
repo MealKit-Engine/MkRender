@@ -1289,6 +1289,21 @@ void CommandList::endDepthRead(RenderTarget target) {
     m->list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
 }
 
+void CommandList::copySceneColor(RenderTarget scene, RenderTarget copy) {
+    Device::Impl* m = m_device->impl();
+    const Device::Impl::TargetEntry& t = m->targets[scene.id - 1];
+    if (!t.dsvHeap) return;
+    ID3D12Resource* from = m->textures[t.texture - 1].resource.Get();
+    ID3D12Resource* to = m->textures[m->targets[copy.id - 1].texture - 1].resource.Get();
+    const D3D12_RESOURCE_BARRIER begin[2] = {transition(from, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                                             transition(to, toD3d(TextureState::ShaderRead), D3D12_RESOURCE_STATE_COPY_DEST)};
+    m->list->ResourceBarrier(2, begin);
+    m->list->CopyResource(to, from);
+    const D3D12_RESOURCE_BARRIER end[2] = {transition(from, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET),
+                                           transition(to, D3D12_RESOURCE_STATE_COPY_DEST, toD3d(TextureState::ShaderRead))};
+    m->list->ResourceBarrier(2, end); // the render targets stay bound
+}
+
 void CommandList::endTarget(RenderTarget target) {
     Device::Impl* m = m_device->impl();
     const Device::Impl::TargetEntry& t = m->targets[target.id - 1];

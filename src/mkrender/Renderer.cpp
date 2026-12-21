@@ -110,8 +110,10 @@ struct FrameConstants {
     f32 giSpacing[4];     // distance between probes xyz, 0
     u32 giGrid[4];        // probe buffer (g_buffers index + 1, 0 = off), probes along x, y, z
     f32 shadowOrigin[4];  // the camera the sun shadow cascades were planned for (cascade selection: forward distance from here), 0. The probe faces use the main view's
+    u32 water[4];         // water ripple table ring offset, count, 0, 0
+    f32 waterView[4];     // the view's viewport in scene target pixels x, y, width, height (water refraction)
 };
-static_assert(sizeof(FrameConstants) == 816);
+static_assert(sizeof(FrameConstants) == 848);
 
 // Push constants of shaders/LightCull.hlsl (CullPush)
 struct CullPush {
@@ -657,6 +659,7 @@ struct Renderer::Impl {
         mkrhi::RenderTarget scene;
         mkrhi::RenderTarget display; // the target post reads instead of scene when set (the TAA resolve output; main view, this frame only)
         mkrhi::RenderTarget bloom[kBloomLevels];
+        mkrhi::RenderTarget refraction; // the scene color as it was before a water draw (made when water is first drawn in this chain)
         u32 width = 0, height = 0;
         u32 bloomSize[kBloomLevels][2] = {};
         f32 exposureScale = 1.0f; // the last runPost: what pixelInspect reports
@@ -740,6 +743,8 @@ struct Renderer::Impl {
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
     f32 sceneViewport[4] = {};
+    PostChain* sceneChain = nullptr; // the chain whose scene target is being drawn
+    f32 viewRect[4] = {};            // the viewport of the next writeFrameConstants' view in scene target pixels (FrameConstants::waterView)
     bool sceneSky = false;
     FrameParams sceneParams; // environment seen by drawSky (pointer fields aren't used)
     void ensureScene();
@@ -1848,6 +1853,7 @@ void Renderer::Impl::ensureScene() {
     if (volFog && fogCs && fogApply && volFogParams[0] > 0.0f) dispatchFog();
     beginPass(GpuPass::Opaque);
     cmd.beginTarget(mainChain.scene, sceneClear, 0.0f, keepDepth()); // HDR scene target, reversed-Z: far is 0
+    sceneChain = &mainChain;
     depthTarget = keepDepth() && device.depthTextureIndex(mainChain.scene) ? mainChain.scene : mkrhi::RenderTarget{};
     depthViewport[0] = sceneViewport[0] * sceneScale;
     depthViewport[1] = sceneViewport[1] * sceneScale;
@@ -2184,6 +2190,33 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     std::memcpy(&fc.style[3], &hatchThreshold, sizeof(f32));
     invert(&viewProj.m[0][0], fc.invViewProj);
     linearDepthParams(viewProj.m, fc.depthParams);
+    // The view direction (water depth, cluster slices); computeCascades writes the same value, but only with shadows on
+    const Vec3 ahead = normalize(transformPoint(fc.invViewProj, {0.0f, 0.0f, 1.0f}) - p.cameraPos); // center of the near plane (reversed-Z)
+    const f32 viewForward[4] = {ahead.x, ahead.y, ahead.z, 0.0f};
+    std::memcpy(fc.shadowForward, viewForward, sizeof(viewForward));
+    if (mainView)
+        for (u32 i = 0; i < 4; ++i) viewRect[i] = i < 2 ? sceneViewport[i] * sceneScale : std::max(1.0f, sceneViewport[i] * sceneScale);
+    std::memcpy(fc.waterView, viewRect, sizeof(viewRect));
+    if (waterMaterials && p.ripples && p.rippleCount) {
+        struct RippleGpu {
+            f32 position[3], age, strength, spare[3];
+        };
+        static_assert(sizeof(RippleGpu) == 32);
+        RippleGpu table[kMaxRipplesPerFrame] = {};
+        const u32 count = std::min(p.rippleCount, kMaxRipplesPerFrame);
+        for (u32 i = 0; i < count; ++i) {
+            const Ripple& r = p.ripples[i];
+            table[i] = {{r.position.x, r.position.y, r.position.z}, std::max(r.age, 0.0f), std::max(r.strength, 0.0f), {}};
+        }
+        u64 rippleOffset = 0;
+        if (u8* dst = device.allocUpload(count * sizeof(RippleGpu), kRingAlignment, &rippleOffset)) {
+            std::memcpy(dst, table, count * sizeof(RippleGpu));
+            fc.water[0] = static_cast<u32>(rippleOffset);
+            fc.water[1] = count;
+        } else {
+            warnOverflow(count * sizeof(RippleGpu));
+        }
+    }
     const f32 heightFog[4] = {std::max(p.heightFogDensity, 0.0f), p.heightFogBase, std::max(p.heightFogFalloff, 1e-3f),
                               std::clamp(p.heightFogMaxOpacity, 0.0f, 1.0f)};
     std::memcpy(fc.heightFog, heightFog, sizeof(heightFog));
@@ -2291,9 +2324,6 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         const u32 maxPer = std::clamp(forwardPlus.maxPerCluster, 4u, 256u);
         if (ensureClusterBuffer(static_cast<u64>(grid.count()) * clusterStride(maxPer) * 4)) {
             // The cull pass and the pixel shader both measure depth along this direction. computeCascades writes the same value, but only with shadows on
-            const Vec3 ahead = normalize(transformPoint(fc.invViewProj, {0.0f, 0.0f, 1.0f}) - p.cameraPos); // center of the near plane (reversed-Z)
-            const f32 forward[4] = {ahead.x, ahead.y, ahead.z, 0.0f};
-            std::memcpy(fc.shadowForward, forward, sizeof(forward));
             fc.cluster[0] = device.bufferIndex(clusterBuffer) + 1;
             fc.cluster[1] = grid.tilesX;
             fc.cluster[2] = grid.tilesY;
@@ -2441,6 +2471,7 @@ const PostOptions& Renderer::postOptions() const {
 
 void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
     device.destroyRenderTarget(chain.scene);
+    device.destroyRenderTarget(chain.refraction), chain.refraction = {};
     for (mkrhi::RenderTarget& b : chain.bloom) device.destroyRenderTarget(b), b = {};
     if (&chain == &mainChain) {
         for (mkrhi::RenderTarget& t : ssaoTarget) device.destroyRenderTarget(t), t = {};
@@ -2912,6 +2943,9 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     m->debugView = DebugView::None;
     m->highlight = p.highlightMaterial == kNoHighlight ? 0 : p.highlightMaterial + 1;
     m->lighting = lighting;
+    m->viewRect[0] = m->viewRect[1] = 0.0f;
+    m->viewRect[2] = static_cast<f32>(chain.width);
+    m->viewRect[3] = static_cast<f32>(chain.height);
     m->writeFrameConstants(p, &m->frameOffset, false); // offscreen without shadows (lookdev, reflection probe baking)
     m->frustum = Frustum::fromViewProj(p.viewProj);
     m->cameraPos = p.cameraPos;
@@ -2920,6 +2954,7 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     const Vec3 sky = p.fogColor;
     const f32 clear[4] = {sky.x, sky.y, sky.z, 1.0f};
     cmd.beginTarget(chain.scene, clear, 0.0f, m->keepDepth());
+    m->sceneChain = &chain;
     m->depthTarget = m->keepDepth() && m->device.depthTextureIndex(chain.scene) ? chain.scene : mkrhi::RenderTarget{};
     m->depthViewport[0] = m->depthViewport[1] = 0.0f;
     m->depthViewport[2] = static_cast<f32>(chain.width);
@@ -3083,9 +3118,15 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
     mesh.setBox(push);
     const bool magicDrawn = mesh.blend && debugView == DebugView::None;
     const bool twoSided = mesh.doubleSided && !magicDrawn && debugView == DebugView::None;
-    // Water: the scene depth is bound read-only for this draw (like the soft particles) so the shader can color by water depth and draw shoreline foam
+    // Water: the scene depth is bound read-only for this draw (like the soft particles) so the shader can color by water depth and draw shoreline foam,
+    // and the scene as it is now is copied first for it to refract (the draws are far to near, so each water mesh sees the ones behind it)
     const bool waterDepth = magicDrawn && mesh.water && depthTarget && device.depthTextureIndex(depthTarget) != 0;
     if (waterDepth) {
+        if (sceneChain && !sceneChain->refraction) sceneChain->refraction = device.createRenderTarget(sceneChain->width, sceneChain->height, mkrhi::TargetKind::Hdr);
+        if (sceneChain && sceneChain->refraction) {
+            cmd.copySceneColor(depthTarget, sceneChain->refraction);
+            push.highlight = device.textureIndex(device.renderTargetTexture(sceneChain->refraction)) + 1; // Forward.hlsl waterShade (no look dev highlight on water)
+        }
         cmd.beginDepthRead(depthTarget);
         cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
         push.debugView = device.depthTextureIndex(depthTarget); // Forward.hlsl waterShade: depth texture (debugView is None for this draw)

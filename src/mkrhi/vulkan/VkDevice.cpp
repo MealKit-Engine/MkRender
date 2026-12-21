@@ -1866,6 +1866,26 @@ void CommandList::endDepthRead(RenderTarget target) {
     m->bound = Device::Impl::Bound::Target;
 }
 
+void CommandList::copySceneColor(RenderTarget scene, RenderTarget copy) {
+    Device::Impl* m = m_device->impl();
+    const Device::Impl::TargetEntry& t = m->targets[scene.id - 1];
+    if (!t.depthImage) return;
+    m->endRendering();
+    VkCommandBuffer list = m->current();
+    const VkImage from = m->textures[t.texture - 1].image, to = m->textures[m->targets[copy.id - 1].texture - 1].image;
+    imageBarrier(list, from, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    imageBarrier(list, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy region{};
+    region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.extent = {t.width, t.height, 1};
+    vkCmdCopyImage(list, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    imageBarrier(list, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    imageBarrier(list, from, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    m->beginPass(m->renderPass(t.format, kDepthFormat, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE),
+                 m->textures[t.texture - 1].view, t.depthView, t.width, t.height, nullptr, 0.0f);
+    m->bound = Device::Impl::Bound::Target;
+}
+
 void CommandList::endTarget(RenderTarget target) {
     Device::Impl* m = m_device->impl();
     m->endRendering();

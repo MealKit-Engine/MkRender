@@ -453,6 +453,7 @@ struct Shot {
     bool ssr = false;             // 3D: Renderer::setScreenSpaceReflections(true): the floor and the glossy boxes show what is on screen
     bool shadowCache = false;     // 3D: Renderer::setShadowCache(true): the same picture as lit_pbr, with atlas draws skipped
     bool water = false;           // 3D: a kMaterialWater sheet (vertex waves, detail normals, depth color, foam where the boxes and balls pierce it) over the floor
+    u32 waterCase = 0;            // with water: 1 = ripples on the sheet, 2 = the camera below the sheet, looking up
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -493,6 +494,8 @@ constexpr Shot kShots[] = {
     {"ssr", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, true},
     {"shadow_cache", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, true},
     {"water", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true},
+    {"water_ripples", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true, 1},
+    {"water_under", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true, 2},
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"skin_mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, 2},
     {"skin_mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, 2},
@@ -566,6 +569,20 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         lights = {spot};
         f.lights = lights.data();
         f.lightCount = 1;
+    }
+    if (shot.waterCase == 1) {
+        static const Ripple ripples[] = {{{-1.6f, 0.6f, -1.6f}, 0.5f, 1.0f}, {{1.2f, 0.6f, -2.2f}, 1.0f, 1.0f}, {{2.6f, 0.6f, 0.8f}, 0.25f, 0.6f}};
+        f.ripples = ripples;
+        f.rippleCount = 3;
+    }
+    if (shot.waterCase == 2) { // under the sheet (y = 0.6) and over the floor, looking up toward the boxes
+        const Vec3 eye{2.6f, 0.15f, -3.6f}, target{0.3f, 2.1f, 0.0f};
+        const f32 aspect2 = static_cast<f32>(kWidth) / static_cast<f32>(kHeight);
+        f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(70.0f * kPi / 180.0f, aspect2, 0.05f, 200.0f);
+        f.cameraPos = eye;
+        f.cameraForward = normalize(target - eye);
+        f.fogColor = {0.01f, 0.09f, 0.12f};
+        f.fogDensity = 0.12f;
     }
     f.debugView = shot.view;
     f.time = shot.glowTime >= 0.0f ? shot.glowTime : shot.water ? 3.0f : 0.0f; // wind and anything time based stay still, except the pulse shots

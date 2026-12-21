@@ -172,6 +172,15 @@ struct Distortion {
 };
 inline constexpr u32 kMaxDistortionsPerFrame = 16;
 
+// A splash or wake ring on water (kMaterialWater sheets within 1 m of position.y): it grows from position and fades out in 2.2 seconds. View only,
+// the waves' normal alone moves. Give them in FrameParams every frame while they live; beyond kMaxRipplesPerFrame, from the front
+struct Ripple {
+    Vec3 position;
+    f32 age = 0.0f;      // seconds since it started
+    f32 strength = 1.0f; // 1 = a clear splash, about 0.3 = a swimmer's wake
+};
+inline constexpr u32 kMaxRipplesPerFrame = 32;
+
 // Screen area (pixels) to draw 3D in. Whole window if width is 0.
 struct Viewport {
     f32 x = 0.0f, y = 0.0f, width = 0.0f, height = 0.0f;
@@ -316,6 +325,9 @@ struct FrameParams {
     // Point lights (caller's memory, read during the frame). Beyond kMaxPointLights, from the front
     const PointLight* lights = nullptr;
     u32 lightCount = 0;
+    // Water ripples (caller's memory, read only during beginFrame/drawToTarget)
+    const Ripple* ripples = nullptr;
+    u32 rippleCount = 0;
     PostParams post; // not used in view modes (colors as is)
 };
 

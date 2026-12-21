@@ -1504,6 +1504,7 @@ void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 
 // Soft particles are not on WebGPU yet: depthTextureIndex is 0, so the renderer never calls these
 void CommandList::beginDepthRead(RenderTarget) {}
 void CommandList::endDepthRead(RenderTarget) {}
+void CommandList::copySceneColor(RenderTarget, RenderTarget) {} // no depth reads here, so water doesn't refract
 
 void CommandList::endTarget(RenderTarget) { m_device->impl()->endPass(); } // WebGPU tracks texture usage itself
 

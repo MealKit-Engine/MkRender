@@ -235,6 +235,9 @@ public:
     // to the normal bound target (color and depth kept)
     void beginDepthRead(RenderTarget target);
     void endDepthRead(RenderTarget target);
+    // While drawing into a Scene target begun with keepDepth: copies its color into copy (an Hdr target of the same size, left shader-readable),
+    // then goes on drawing into scene with color and depth kept (water refraction). Does nothing on WebGPU
+    void copySceneColor(RenderTarget scene, RenderTarget copy);
     void endTarget(RenderTarget target);
     void setViewport(f32 x, f32 y, f32 width, f32 height); // back buffer pixels, top-left origin (scissor too)
     // Graphics or compute pipeline (the kind it was created as). A compute pipeline ends the bound target like copies do

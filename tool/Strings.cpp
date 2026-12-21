@@ -362,6 +362,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Color parameter", "색 매개변수"},
     {"Texture", "텍스처"},
     {"Data texture", "데이터 텍스처"},
+    {"Normal map", "노멀 맵"},
     {"Subtract", "빼기"},
     {"Multiply", "곱하기"},
     {"Divide", "나누기"},

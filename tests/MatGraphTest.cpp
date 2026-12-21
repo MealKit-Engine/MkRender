@@ -29,6 +29,15 @@ int main(int argc, char** argv) {
     CHECK(generate(g, "a", inlined, error, &none));
     CHECK(inlined.find("//@param") == std::string::npos && inlined.find("input.params") == std::string::npos);
 
+    // A normal map node declares a "normal" parameter and tilts the material's normal
+    Graph bumpy = newGraph();
+    const int bumps = bumpy.add("normal_map", 0, 0);
+    bumpy.nodes[bumps].name = "bumps";
+    CHECK(bumpy.connect({bumps, 0, 1, 4}));
+    std::string tilted;
+    CHECK(generate(bumpy, "a", tilted, error));
+    CHECK(tilted.find("//@param normal bumps") != std::string::npos && tilted.find("sampleNormal(input.params.bumps") != std::string::npos);
+
     // Node previews: a node not connected to the output has one too, the output and typed values don't
     Graph loose = newGraph();
     const int number = loose.add("float", 0, 0), lone = loose.add("fresnel", 0, 0);

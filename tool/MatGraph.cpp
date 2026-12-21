@@ -52,6 +52,7 @@ const std::vector<Kind>& kinds() {
         {"texture", "Texture", "Value", {{"uv", 2, "input.uv"}}, {{"rgb", 3, ""}, {"r", 1, ""}}, true, true},
         {"data", "Data texture", "Value", {{"uv", 2, "input.uv"}}, {{"rgb", 3, ""}, {"r", 1, ""}}, true, true},
 
+        {"normal_map", "Normal map", "Value", {{"uv", 2, "input.uv"}, {"strength", 1, "", 1.0f}}, {{"normal", 3, ""}}, true, true},
         {"add", "Add", "Math", {{"a", 0, ""}, {"b", 0, ""}}, {{"result", 0, ""}}},
         {"subtract", "Subtract", "Math", {{"a", 0, ""}, {"b", 0, ""}}, {{"result", 0, ""}}},
         {"multiply", "Multiply", "Math", {{"a", 0, "", 1.0f}, {"b", 0, "", 1.0f}}, {{"result", 0, ""}}},
@@ -386,7 +387,7 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
                     error = label + "the texture is a path under assets, without spaces";
                     return false;
                 }
-                declared = "//@param " + n.kind + " " + n.name + (n.path.empty() ? "" : " " + n.path);
+                declared = "//@param " + (n.kind == "normal_map" ? std::string("normal") : n.kind) + " " + n.name + (n.path.empty() ? "" : " " + n.path);
             } else if (n.kind == "param_color")
                 declared = "//@param color " + n.name + " " + number(n.value[0]) + " " + number(n.value[1]) + " " + number(n.value[2]);
             else
@@ -422,7 +423,26 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
             emit(0, 3, "float3(" + literal(n.value[0]) + ", " + literal(n.value[1]) + ", " + literal(n.value[2]) + ")");
         else if (key == "param_float") emit(0, 1, preview ? literal(n.value[0]) : "input.params." + n.name);
         else if (key == "param_color") emit(0, 3, "input.params." + n.name);
-        else if (k.texture) {
+        else if (key == "normal_map") {
+            std::string source = "input.params." + n.name;
+            if (preview) {
+                const unsigned index = n.path.empty() ? ~0u : (*preview)(n.path, "normal");
+                source = "mkSurfaceTexture(" + literal(index == ~0u ? 0.0f : static_cast<float>(index + 1)) + ", float4(0.5, 0.5, 1.0, 1.0))";
+            }
+            // In the generated file, not SurfaceLib: the math of Forward.hlsl perturbNormal, which a surface file cannot call
+            if (functions.find("float3 mkGraphNormal(") == std::string::npos)
+                functions += "// A tangent-space normal in world space, on top of n (no vertex tangents: from screen derivatives)\n"
+                             "float3 mkGraphNormal(float3 mapNormal, float strength, float2 uv, float3 worldPos, float3 n)\n{\n"
+                             "    float3 dp1 = ddx(worldPos), dp2 = ddy(worldPos);\n"
+                             "    float2 duv1 = ddx(uv), duv2 = ddy(uv);\n"
+                             "    float3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);\n"
+                             "    float3 t = dp2perp * duv1.x + dp1perp * duv2.x;\n"
+                             "    float3 b = dp2perp * duv1.y + dp1perp * duv2.y;\n"
+                             "    float invmax = rsqrt(max(max(dot(t, t), dot(b, b)), 1e-20));\n"
+                             "    mapNormal.xy *= strength;\n"
+                             "    return normalize(mapNormal.x * t * invmax - mapNormal.y * b * invmax + mapNormal.z * n);\n}\n\n";
+            emit(0, 3, "mkGraphNormal(sampleNormal(" + source + ", " + a[0] + "), " + a[1] + ", " + a[0] + ", input.worldPos, input.base.normal)");
+        } else if (k.texture) {
             std::string source = "input.params." + n.name;
             if (preview) {
                 const unsigned index = n.path.empty() ? ~0u : (*preview)(n.path, n.kind);

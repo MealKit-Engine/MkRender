@@ -174,7 +174,7 @@ void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Grap
     m_file = false;
     begin(renderer, "graph");
     const matgraph::PreviewTexture texture = [&assets](const std::string& path, const std::string& kind) {
-        return assets.previewTexture(path, kind == "data" ? 1 : 0);
+        return assets.previewTexture(path, kind == "data" ? 1 : kind == "normal" ? 2 : 0);
     };
     std::string code, error;
     std::vector<matgraph::PreviewSlot> slots;

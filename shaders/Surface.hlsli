@@ -13,6 +13,17 @@ struct Surface
     float3 emissive;  // linear color
 };
 
+// A file with parameters gets its own SurfaceParams, defined before this include by whoever compiles it
+#ifndef MK_SURFACE_PARAMS
+struct SurfaceParams { float none; };
+SurfaceParams mkSurfaceParams(float4 values[4])
+{
+    SurfaceParams p;
+    p.none = 0.0;
+    return p;
+}
+#endif
+
 struct SurfaceInput
 {
     float2 uv;
@@ -20,6 +31,7 @@ struct SurfaceInput
     float3 viewDir; // from the surface to the camera, unit length
     float time;     // view seconds (not the simulation tick)
     Surface base;   // what the material gives without a surface shader
+    SurfaceParams params;
 };
 
 #endif

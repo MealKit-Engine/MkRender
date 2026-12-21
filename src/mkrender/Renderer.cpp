@@ -166,7 +166,7 @@ void invert(const f32 m[16], f32 out[16]) {
     for (int i = 0; i < 16; ++i) out[i] = inv[i] / det;
 }
 
-// shaders/Forward.hlsl Material (144 bytes)
+// shaders/Forward.hlsl Material (208 bytes)
 struct MaterialGpu {
     f32 baseColor[4];
     f32 emissive[3];
@@ -184,8 +184,9 @@ struct MaterialGpu {
     f32 glowDepth, glowSpeed, glowFlicker; // kMaterialGlow
     f32 subsurfaceTint[3];                 // kMaterialSubsurface
     f32 subsurfaceWrap;
+    f32 surfaceParams[kSurfaceParamFloats]; // setMaterialSurfaceParams
 };
-static_assert(sizeof(MaterialGpu) == 144);
+static_assert(sizeof(MaterialGpu) == 208);
 
 // Pixel shader variants (LightingModel order, mkrender_shader LIGHTING_MODEL=n in CMakeLists.txt)
 const mkrhi::ShaderCode kLightingPS[kLightingModelCount] = {
@@ -1371,6 +1372,11 @@ void Renderer::setMaterialSurface(u32 material, u32 surface) {
     features = (features & 0xFFFFu) | (surface << 16);
 }
 
+void Renderer::setMaterialSurfaceParams(u32 material, const f32 (&values)[kSurfaceParamFloats]) {
+    if (!m || material >= m->materials.size()) return;
+    std::memcpy(m->materials[material].surfaceParams, values, sizeof(values));
+}
+
 u32 Renderer::createMaterial(const MaterialData& d) {
     const MaterialGpu g = toGpu(d);
     if (m->materials.size() >= 0xFFFF) { // vertex material is 16-bit
@@ -1385,7 +1391,9 @@ u32 Renderer::createMaterial(const MaterialData& d) {
 void Renderer::updateMaterial(u32 index, const MaterialData& d) {
     if (!m || index >= m->materials.size()) return;
     const u32 surface = m->materials[index].features & 0xFFFF0000u;
+    const MaterialGpu old = m->materials[index];
     m->materials[index] = toGpu(d);
+    std::memcpy(m->materials[index].surfaceParams, old.surfaceParams, sizeof(old.surfaceParams));
     if (!(m->materials[index].features & (kMaterialTerrain | kMaterialBlend))) m->materials[index].features |= surface;
     m->waterMaterials |= (m->materials[index].features & kMaterialWater) != 0;
     for (GpuMesh& mesh : m->meshes) {

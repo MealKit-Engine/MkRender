@@ -76,7 +76,7 @@ struct FrameConstants // 704 bytes (Renderer.cpp FrameConstants)
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
-struct Material // 144 bytes (Renderer.cpp MaterialGpu)
+struct Material // 208 bytes (Renderer.cpp MaterialGpu)
 {
     float4 baseColor;
     float3 emissive;
@@ -96,6 +96,7 @@ struct Material // 144 bytes (Renderer.cpp MaterialGpu)
     float3 glow;    // kMaterialGlow: depth, speed (pulses per second), flicker
     float3 sssTint; // kMaterialSubsurface: color of the wrapped light
     float sssWrap;  // how far past the terminator the light wraps (0..1)
+    float4 surfaceParams[4]; // surface shaders' input.params
 };
 
 struct PushConstants
@@ -158,7 +159,7 @@ FrameConstants loadFrame()
 Material loadMaterial(FrameConstants frame, uint index)
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
-    uint o = frame.materials.x + min(index, frame.materials.y - 1) * 144;
+    uint o = frame.materials.x + min(index, frame.materials.y - 1) * 208;
     Material m;
     m.baseColor = loadFloat4(b, o);
     float4 e = loadFloat4(b, o + 16);
@@ -182,6 +183,8 @@ Material loadMaterial(FrameConstants frame, uint index)
     float4 sss = loadFloat4(b, o + 128);
     m.sssTint = sss.xyz;
     m.sssWrap = sss.w;
+    [unroll] for (uint i = 0; i < 4; ++i)
+        m.surfaceParams[i] = loadFloat4(b, o + 144 + i * 16);
     return m;
 }
 
@@ -1065,6 +1068,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         si.worldPos = input.worldPos;
         si.viewDir = normalize(frame.cameraPos.xyz - input.worldPos);
         si.time = frame.wind.w;
+        si.params = mkSurfaceParams(mat.surfaceParams);
         si.base.albedo = albedo;
         si.base.normal = n;
         si.base.roughness = roughness;

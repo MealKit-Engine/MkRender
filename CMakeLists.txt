@@ -261,7 +261,7 @@ if(MKRENDER_DXC)
             set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source})
         endif()
         list(APPEND defines -I ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
-        set(deps ${src} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Bindless.hlsli ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Compute.hlsli)
+        set(deps ${src} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Bindless.hlsli ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Compute.hlsli ${MKRENDER_SHADER_DEPS})
         add_custom_command(OUTPUT ${dxil}
             COMMAND ${MKRENDER_DXC} -nologo -T ${profile} -E ${entry} -Vn ${name} -Fh ${dxil} ${MKRENDER_DXIL_FLAGS} ${defines} ${src}
             DEPENDS ${deps} COMMENT "DXC ${source} (${entry}, DXIL)" VERBATIM)
@@ -290,6 +290,8 @@ if(MKRENDER_DXC)
     function(mkrender_surface_shader file name)
         set(wrapper ${MKRENDER_SHADER_OUT}/${name}.wrapper.hlsl)
         file(CONFIGURE OUTPUT ${wrapper} CONTENT "#include \"Surface.hlsli\"\n#include \"${file}\"\n#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n")
+        # The wrapper is the source DXC sees: what it includes has to be listed, or a changed include leaves old bytecode
+        set(MKRENDER_SHADER_DEPS ${file} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Forward.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Surface.hlsli)
         set(index 0)
         foreach(model Pbr Toon Unlit)
             mkrender_shader(${wrapper} PSMain ps_6_6 ${name}_${model} LIGHTING_MODEL=${index})

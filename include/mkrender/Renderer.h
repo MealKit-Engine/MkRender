@@ -20,6 +20,7 @@ class DrawList;
 // One shader per model is compiled at build time, and the renderer builds all pipelines in init (switching doesn't hitch)
 enum class LightingModel : u8 { Pbr, Toon, Unlit };
 inline constexpr u32 kLightingModelCount = 3;
+inline constexpr u32 kSurfaceParamFloats = 16; // Renderer::setMaterialSurfaceParams
 
 // Instance data copied to the GPU as is (64 bytes, identical to the HLSL Instance struct).
 // The last 16 bytes are the transform of the previous frame, for the velocity of things that move on their own (TAA, motion blur): leave them out and the
@@ -431,6 +432,8 @@ public:
     bool updateSurfaceShader(u32 surface, const mkrhi::ShaderCode (&ps)[kLightingModelCount]);
     // Draws a material with a surface shader (0 = back to the built-in). Ignored for terrain and blended (water, magic) materials
     void setMaterialSurface(u32 material, u32 surface);
+    // The values a surface shader reads as input.params (MK_SURFACE_PARAMS, shaders/Surface.hlsli): 4 float4 per material
+    void setMaterialSurfaceParams(u32 material, const f32 (&values)[kSurfaceParamFloats]);
     // Texture with mips (render/TextureCache.h). The bindless index read by shaders
     u32 createTexture(const mkrhi::TextureInit& init);
     // Mesh local bounding sphere (createMesh computes it from vertices). Radius 0 for missing meshes

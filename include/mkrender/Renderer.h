@@ -424,6 +424,13 @@ public:
     u32 createMaterial(const MaterialData& material);
     // New values for an existing material (the table is uploaded every frame, so it shows from the next frame): material editors
     void updateMaterial(u32 index, const MaterialData& material);
+    // Project surface shaders (shaders/Surface.hlsli). ps = the Forward.hlsl PSMain variant of each lighting model, compiled with
+    // the project's surf() and MK_SURFACE (cmake mkrender_surface_shader). The bytes are copied. 0 = failed
+    u32 createSurfaceShader(const mkrhi::ShaderCode (&ps)[kLightingModelCount]);
+    // Hot reload: new bytecode for an existing id. false = a pipeline couldn't be built (the old one stays)
+    bool updateSurfaceShader(u32 surface, const mkrhi::ShaderCode (&ps)[kLightingModelCount]);
+    // Draws a material with a surface shader (0 = back to the built-in). Ignored for terrain and blended (water, magic) materials
+    void setMaterialSurface(u32 material, u32 surface);
     // Texture with mips (render/TextureCache.h). The bindless index read by shaders
     u32 createTexture(const mkrhi::TextureInit& init);
     // Mesh local bounding sphere (createMesh computes it from vertices). Radius 0 for missing meshes

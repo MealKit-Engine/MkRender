@@ -107,7 +107,7 @@ struct PushConstants
     uint lightOffset;    // ring offset of the per-instance picks (12 bytes: 8 point light indices (0xFF = end), reflection probe cube + 1)
     uint paletteOffset;  // skinned mesh: ring offset of the joint palette (three rows per joint = 48 bytes)
     uint highlight;      // material table index + 1 to tint (Look Dev [Materials] page), 0 = none
-    uint pad;
+    uint surface; // surface shader id of this draw (0 = none): pixels of materials with another id are dropped
     float4 boxCenter;    // mesh quantization box: position = boxCenter + snorm * boxExtent (Renderer.cpp GpuVertex)
     float4 boxExtent;
 };
@@ -1017,6 +1017,10 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     // Meshes with a double-sided material are drawn without culling: other materials of the mesh still drop their back faces
     if (!isFront && !(mat.features & kMaterialDoubleSided))
         discard;
+    // Materials with a surface shader (id in the upper 16 feature bits) are drawn by their own pipeline, once per id in the mesh.
+    // View modes use the built-in pipelines, which then draw every material
+    if (pc.debugView == 0u && (mat.features >> 16) != pc.surface)
+        discard;
     const bool terrain = (mat.features & kMaterialTerrain) != 0;
     float4 base = float4(1, 1, 1, 1);
     float edge = 0.0;
@@ -1054,6 +1058,26 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
             emissive *= glowScale(mat.glow, frame.wind.w);
         albedo = input.albedo * base.rgb;
     }
+#ifdef MK_SURFACE
+    {
+        SurfaceInput si;
+        si.uv = input.uv;
+        si.worldPos = input.worldPos;
+        si.viewDir = normalize(frame.cameraPos.xyz - input.worldPos);
+        si.time = frame.wind.w;
+        si.base.albedo = albedo;
+        si.base.normal = n;
+        si.base.roughness = roughness;
+        si.base.metallic = metallic;
+        si.base.emissive = emissive;
+        Surface s = surf(si);
+        albedo = s.albedo;
+        n = normalize(s.normal);
+        roughness = clamp(s.roughness, 0.04, 1.0);
+        metallic = saturate(s.metallic);
+        emissive = s.emissive;
+    }
+#endif
 
     if (input.flags & 1u)
     {

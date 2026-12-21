@@ -9,6 +9,10 @@
 #include "mkrender/Renderer.h"
 #include "mkrhi/Rhi.h"
 
+#include "g_Stripes_Pbr.h"
+#include "g_Stripes_Toon.h"
+#include "g_Stripes_Unlit.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -169,6 +173,7 @@ struct SceneIds {
     MeshId water = kNoMesh; // a 64 x 64 grid sheet with kMaterialWater (the waves need vertices)
     MeshId skinBall = kNoMesh, skinSssBall = kNoMesh; // the same skin colored ball without and with kMaterialSubsurface
     u32 spriteTexture = 0, smallTexture = 0;
+    u16 roughMaterial = 0; // the surface shot gives it the test surface shader
 };
 u32 gCookieTexture = 0; // the scene's picture texture, the cookie of the spot_cookie shot
 
@@ -197,6 +202,7 @@ SceneIds makeScene(Renderer& r) {
     rough.baseColor[0] = 0.8f, rough.baseColor[1] = 0.8f, rough.baseColor[2] = 0.8f;
     rough.roughness = 0.9f;
     const u16 roughId = static_cast<u16>(r.createMaterial(rough));
+    ids.roughMaterial = roughId;
     MaterialData metal;
     metal.baseColor[0] = 0.95f, metal.baseColor[1] = 0.75f, metal.baseColor[2] = 0.35f;
     metal.metallic = 1.0f;
@@ -443,6 +449,7 @@ constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
     {"lit_toon", LightingModel::Toon, false},
     {"lit_unlit", LightingModel::Unlit, false},
+    {"surface", LightingModel::Pbr, false}, // lit_pbr with a project surface shader on the rough material (tests/surfaces)
     {"sprites", LightingModel::Unlit, true},
     {"sprite_effects", LightingModel::Unlit, true, DebugView{}, true},
     {"particles_hard", LightingModel::Pbr, false, DebugView{}, false, true, false},
@@ -773,6 +780,12 @@ int main(int argc, char** argv) {
     }
     std::printf("mkrender_golden: %s, %s, %ux%u\n", mkrhi::backendName(), renderer.adapterName(), kWidth, kHeight);
     const SceneIds ids = makeScene(renderer);
+    const mkrhi::ShaderCode stripesPs[kLightingModelCount] = {{g_Stripes_Pbr, sizeof(g_Stripes_Pbr)}, {g_Stripes_Toon, sizeof(g_Stripes_Toon)}, {g_Stripes_Unlit, sizeof(g_Stripes_Unlit)}};
+    const u32 stripes = renderer.createSurfaceShader(stripesPs);
+    if (!stripes) {
+        std::printf("FAIL mkrender_golden: createSurfaceShader\n");
+        return 1;
+    }
     const std::vector<UiQuad> ui = uiQuads();
     const std::filesystem::path goldenDir = MKRENDER_GOLDEN_DIR, outDir = std::filesystem::current_path() / "golden";
 
@@ -863,6 +876,7 @@ int main(int argc, char** argv) {
         renderer.setEdgeOutline(shot.outline);
         renderer.setContactShadows(shot.contact, 0.8f, 1.0f);
         renderer.setHatching(shot.hatch);
+        renderer.setMaterialSurface(ids.roughMaterial, std::strcmp(shot.name, "surface") == 0 ? stripes : 0);
         ShadowSettings shadows = renderer.shadows();
         shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;
         shadows.sunSoftness = shot.sunSoft ? 1.5f : 0.0f;

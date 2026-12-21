@@ -1380,7 +1380,7 @@ MaterialGpu toGpu(const MaterialData& d) {
     g.normalScale = d.normalScale;
     const u32 textures[4] = {d.baseColorTexture, d.normalTexture, d.metallicRoughnessTexture, d.emissiveTexture};
     std::memcpy(g.textures, textures, sizeof(textures));
-    g.features = d.features;
+    g.features = d.features & ~kMaterialSurfaceVertex; // a host may use that bit for its own flags (MealKit: noCollide)
     std::memcpy(g.outlineColor, d.outlineColor, sizeof(g.outlineColor));
     g.outlineWidth = d.outlineWidth;
     std::memcpy(g.rimColor, d.rimColor, sizeof(g.rimColor));

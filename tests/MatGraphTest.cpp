@@ -24,6 +24,11 @@ int main(int argc, char** argv) {
     CHECK(generate(g, "a", code, error));
     CHECK(code.find("//@param color tint 1 1 1") != std::string::npos && code.find("s.albedo = n" + std::to_string(mix)) != std::string::npos);
 
+    const PreviewTexture none = [](const std::string&, const std::string&) { return ~0u; };
+    std::string inlined;
+    CHECK(generate(g, "a", inlined, error, &none));
+    CHECK(inlined.find("//@param") == std::string::npos && inlined.find("input.params") == std::string::npos);
+
     Graph back;
     CHECK(load(save(g), back, error) && save(back) == save(g));
     CHECK(!load("@format matgraph 1\nnode 1 nothing 0 0\n", back, error));

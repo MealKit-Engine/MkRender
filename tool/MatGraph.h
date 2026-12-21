@@ -2,6 +2,7 @@
 
 // Material node graph (engine docs/DECISIONS.md 2026-12-21 "A material node graph"): assets/shaders/<name>.matgraph is the source,
 // <name>.surface.hlsl is generated from it and goes the same way as a hand-written surface shader. Pure data, no UI.
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -53,8 +54,12 @@ struct Graph {
 Graph newGraph(); // just the output node
 std::string save(const Graph& graph);
 bool load(const std::string& text, Graph& out, std::string& error);
+// A preview has no material to read parameters from: their values are written into the code, and textures are the given
+// bindless indices (~0u = none)
+using PreviewTexture = std::function<unsigned(const std::string& path, const std::string& kind)>;
+
 // The surface shader of the graph. name = the file's name without extensions
-bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error);
+bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview = nullptr);
 // The first line of every generated file: a file without it is somebody's own and is never overwritten
 std::string generatedMarker(const std::string& name);
 

@@ -124,6 +124,8 @@ public:
     // Off: RGBA8 with mips (faster first load of a big project). Takes effect on Reload models
     void setCompressTextures(bool on) { m_compress = on; }
     bool compressTextures() const { return m_compress; }
+    // A project PNG/JPEG for the material graph's preview (usage = mkrender::TextureUsage). ~0u when it can't be read
+    u32 previewTexture(const std::string& path, u8 usage);
     std::string cacheDir() const; // <project>/build/cache (empty without a project)
 
     // Model files under assets (relative paths, sorted). Scanned on first call and by rescan()
@@ -182,7 +184,7 @@ private:
         GpuEntry entry;
         long long time = 0;
     };
-    std::map<std::string, TimedEntry> m_environments, m_luts, m_probes;
+    std::map<std::string, TimedEntry> m_environments, m_luts, m_probes, m_previews;
     bool m_compress = true;
     u32 uploadTexture(const TextureImage& image);
     MeshId m_box = kNoMesh;

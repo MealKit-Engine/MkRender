@@ -265,7 +265,8 @@ void MatGraphPanel::drawCanvas() {
     }
 }
 
-void MatGraphPanel::drawCode() {
+void MatGraphPanel::drawCode(Renderer& renderer) {
+    m_preview.draw(renderer, std::min(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y * 0.55f));
     if (!m_error.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
         ImGui::TextWrapped("%s", m_error.c_str());
@@ -275,7 +276,7 @@ void MatGraphPanel::drawCode() {
     ImGui::InputTextMultiline("##code", m_code.data(), m_code.size() + 1, ImVec2(-1.0f, -1.0f), ImGuiInputTextFlags_ReadOnly);
 }
 
-void MatGraphPanel::draw(const std::string& project, bool& open) {
+void MatGraphPanel::draw(Renderer& renderer, Assets& assets, const std::string& project, f64 time, bool& open) {
     m_focused = false;
     if (!open) {
         m_shown = 0;
@@ -308,7 +309,8 @@ void MatGraphPanel::draw(const std::string& project, bool& open) {
                 if (ImGui::BeginChild("canvas", ImVec2(ImGui::GetContentRegionAvail().x - codeWidth, 0.0f))) drawCanvas();
                 ImGui::EndChild();
                 ImGui::SameLine();
-                if (ImGui::BeginChild("code")) drawCode();
+                m_preview.update(renderer, assets, m_graph, time);
+                if (ImGui::BeginChild("code")) drawCode(renderer);
                 ImGui::EndChild();
                 // A finished change (no drag going on) is one undo step
                 if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive()) {

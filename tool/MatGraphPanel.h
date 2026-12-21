@@ -3,6 +3,7 @@
 // The Material Graph window: edits assets/shaders/<name>.matgraph (MatGraph.h) and writes <name>.surface.hlsl beside it on save.
 // The MealKit editor hot reloads that file, so a running editor shows the material as it is saved
 #include "MatGraph.h"
+#include "MatPreview.h"
 
 struct ImNodesEditorContext;
 
@@ -12,7 +13,8 @@ class MatGraphPanel {
 public:
     ~MatGraphPanel();
     // project = the folder with mealkit.project ("" without one). open = the window's close button
-    void draw(const std::string& project, bool& open);
+    void draw(Renderer& renderer, Assets& assets, const std::string& project, f64 time, bool& open);
+    void render(Renderer& renderer) { m_preview.render(renderer); } // inside the frame, with the offscreen targets
     // The window has the keyboard: the scene's shortcuts (Delete, Ctrl+Z) stay off
     bool focused() const { return m_focused; }
     bool openGraph(const std::string& project, const std::string& name); // --graph
@@ -23,7 +25,8 @@ private:
     void drawToolbar(const std::string& project);
     void drawCanvas();
     void drawNode(matgraph::Node& node);
-    void drawCode();
+    void drawCode(Renderer& renderer);
+    MatPreview m_preview;
     void reset(const matgraph::Graph& graph);
     void step(std::vector<std::string>& from, std::vector<std::string>& to); // undo, redo
 

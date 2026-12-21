@@ -201,6 +201,7 @@ void App::finishGradingCapture() {
 
 void App::renderOffscreen() {
     Renderer& r = *m_renderer;
+    m_matGraph.render(r);
     if (!m_thumbNext.empty()) {
         Thumb& t = m_thumbs[m_thumbNext];
         if (!t.target) t.target = r.createRenderTarget(kThumbSize, kThumbSize);
@@ -600,7 +601,7 @@ void App::frame(f64 dt) {
     drawEnvironment();
     drawComposition();
     drawLookDev();
-    m_matGraph.draw(m_project, m_showMatGraph);
+    m_matGraph.draw(*m_renderer, m_assets, m_project, m_time, m_showMatGraph);
     drawStats();
     drawOverlay();
     drawViewMode();

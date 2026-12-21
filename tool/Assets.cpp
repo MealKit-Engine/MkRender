@@ -75,6 +75,7 @@ void Assets::setAssetsDir(const std::string& dir) {
     m_environments.clear();
     m_luts.clear();
     m_probes.clear();
+    m_previews.clear();
     m_scanned = false;
 }
 
@@ -146,6 +147,32 @@ const GpuEntry& Assets::probe(const std::string& path) {
     if (!readBytes(file, bytes)) t.entry.error = "not baked yet (" + path + ")";
     else if (readProbeFile(bytes, map, t.entry.error)) t.entry.id = m_renderer->createProbe(map.size, map.mips, map.reflect.data());
     return t.entry;
+}
+
+u32 Assets::previewTexture(const std::string& path, u8 usage) {
+    TimedEntry& t = m_previews[std::to_string(usage) + path];
+    const std::string file = resolve(path);
+    const long long time = writeTime(file);
+    if (time == t.time) return t.entry.error.empty() && t.entry.id ? t.entry.id - 1 : ~0u;
+    t.time = time;
+    t.entry = {};
+    TextureImage image;
+    int w = 0, h = 0, comp = 0;
+    stbi_uc* pixels = readBytes(file, image.encoded)
+                          ? stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(image.encoded.data()), static_cast<int>(image.encoded.size()), &w, &h, &comp, 4)
+                          : nullptr;
+    if (!pixels) {
+        t.entry.error = "cannot read";
+        return ~0u;
+    }
+    image.width = static_cast<u32>(w);
+    image.height = static_cast<u32>(h);
+    image.usage = usage;
+    image.srgb = usage == 0; // color
+    image.rgba.assign(pixels, pixels + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+    stbi_image_free(pixels);
+    t.entry.id = uploadTexture(image) + 1;
+    return t.entry.id - 1;
 }
 
 u32 Assets::uploadTexture(const TextureImage& image) {

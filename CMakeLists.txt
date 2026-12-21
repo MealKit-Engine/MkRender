@@ -292,7 +292,8 @@ if(MKRENDER_DXC)
         file(CONFIGURE OUTPUT ${wrapper} CONTENT "#include \"Surface.hlsli\"\n#include \"${file}\"\n#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n")
         # The wrapper is the source DXC sees: what it includes has to be listed, or a changed include leaves old bytecode
         set(MKRENDER_SHADER_DEPS ${file} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Forward.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Surface.hlsli
-                                  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/SurfaceTexture.hlsli)
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/SurfaceTexture.hlsli
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/SurfaceLib.hlsli)
         set(index 0)
         foreach(model Pbr Toon Unlit)
             mkrender_shader(${wrapper} PSMain ps_6_6 ${name}_${model} LIGHTING_MODEL=${index})

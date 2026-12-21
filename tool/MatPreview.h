@@ -25,10 +25,21 @@ public:
     void update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time);
     // Inside the frame, with the other offscreen targets
     void render(Renderer& renderer, LightingModel lighting);
+    bool hasNode(int node) const { return slotOf(node) >= 0; }
+    void drawNode(Renderer& renderer, int node, f32 side); // the node's cell of the atlas
     void draw(Renderer& renderer, f32 side); // the image and the shape picker
 
 private:
     void compile(std::string code);
+    int slotOf(int node) const;
+    void updateNodes(Renderer& renderer);
+    // The slots of the shader being compiled and of the one on the GPU
+    std::vector<matgraph::PreviewSlot> m_compiling, m_slots;
+    std::vector<u32> m_nodeMaterials;
+    std::vector<MeshId> m_quads, m_balls;
+    mkrhi::RenderTarget m_atlas{};
+    FrameParams m_atlasFrame;
+    DrawList m_atlasList;
     std::thread m_thread;
     std::atomic<bool> m_done{false};
     std::vector<u8> m_bytes[kLightingModelCount]; // the thread's result

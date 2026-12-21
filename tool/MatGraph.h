@@ -58,8 +58,18 @@ bool load(const std::string& text, Graph& out, std::string& error);
 // bindless indices (~0u = none)
 using PreviewTexture = std::function<unsigned(const std::string& path, const std::string& kind)>;
 
-// The surface shader of the graph. name = the file's name without extensions
-bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview = nullptr);
+// Node previews: one shader shows any node, picked by input.params.pick (0 = the surface itself, else slot index + 1). Each pick
+// is drawn on its own cell of an 8 x 8 grid on the XZ plane (cells 2 m wide), so the shader moves worldPos back to the origin
+inline constexpr int kPreviewColumns = 8, kPreviewSlots = kPreviewColumns * kPreviewColumns;
+struct PreviewSlot {
+    int node = 0;
+    bool sphere = false; // depends on the view direction: a flat quad would show nothing
+};
+
+// The surface shader of the graph. name = the file's name without extensions. slots (only with preview): filled with the nodes
+// the shader can show; the caller declares SurfaceParams { float pick; }
+bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview = nullptr,
+              std::vector<PreviewSlot>* slots = nullptr);
 // The first line of every generated file: a file without it is somebody's own and is never overwritten
 std::string generatedMarker(const std::string& name);
 

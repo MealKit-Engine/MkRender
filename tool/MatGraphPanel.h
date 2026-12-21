@@ -5,6 +5,8 @@
 #include "MatGraph.h"
 #include "MatPreview.h"
 
+#include <set>
+
 struct ImNodesEditorContext;
 
 namespace mkrender::tool {
@@ -23,8 +25,8 @@ public:
 
 private:
     void drawToolbar(const std::string& project);
-    void drawCanvas();
-    void drawNode(matgraph::Node& node);
+    void drawCanvas(Renderer& renderer);
+    void drawNode(Renderer& renderer, matgraph::Node& node);
     void drawCode(Renderer& renderer);
     MatPreview m_preview;
     void reset(const matgraph::Graph& graph);
@@ -40,6 +42,7 @@ private:
     float m_addX = 0.0f, m_addY = 0.0f;
     bool m_place = false; // node positions go from the graph to imnodes this frame
     bool m_focused = false;
+    std::set<int> m_closed; // nodes whose preview is folded (not saved)
     int m_shown = 0; // frames since the window opened, up to 3
 };
 

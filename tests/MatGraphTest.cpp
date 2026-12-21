@@ -29,6 +29,15 @@ int main(int argc, char** argv) {
     CHECK(generate(g, "a", inlined, error, &none));
     CHECK(inlined.find("//@param") == std::string::npos && inlined.find("input.params") == std::string::npos);
 
+    // Node previews: a node not connected to the output has one too, the output and typed values don't
+    Graph loose = newGraph();
+    const int number = loose.add("float", 0, 0), lone = loose.add("fresnel", 0, 0);
+    std::vector<PreviewSlot> slots;
+    std::string shown;
+    CHECK(generate(loose, "a", shown, error, &none, &slots));
+    CHECK(number && slots.size() == 1 && slots[0].node == lone && slots[0].sphere);
+    CHECK(shown.find("if (pick == 1)") != std::string::npos);
+
     Graph back;
     CHECK(load(save(g), back, error) && save(back) == save(g));
     CHECK(!load("@format matgraph 1\nnode 1 nothing 0 0\n", back, error));

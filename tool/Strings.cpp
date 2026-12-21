@@ -325,6 +325,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Material Graph", "머티리얼 그래프"},
     {"Sphere", "구"},
     {"Plane", "평면"},
+    {"Node preview", "노드 미리보기"},
     {"Compiling...", "컴파일 중..."},
     {"No preview: DXC or the engine shaders are not on this PC.", "미리보기 없음: 이 PC에 DXC나 엔진 셰이더가 없습니다."},
     {"Save material graph", "머티리얼 그래프 저장"},

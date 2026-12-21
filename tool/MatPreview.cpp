@@ -15,7 +15,12 @@ namespace mkrender::tool {
 namespace {
 
 namespace fs = std::filesystem;
-constexpr u32 kSize = 512;
+constexpr u32 kSize = 512, kCell = 128, kAtlas = kCell * matgraph::kPreviewColumns;
+// The node the shader shows (MatGraph.h generate): the only parameter of a preview
+constexpr const char* kParams = "#define MK_SURFACE_PARAMS 1\n"
+                                "struct SurfaceParams { float pick; };\n"
+                                "SurfaceParams mkSurfaceParams(float4 values[4])\n"
+                                "{\n    SurfaceParams p;\n    p.pick = values[0].x;\n    return p;\n}\n";
 
 std::string dxcPath() {
 #ifdef MATGRAPH_DXC
@@ -67,7 +72,7 @@ void MatPreview::compile(std::string code) {
     const fs::path& folder = workFolder();
     fs::create_directories(folder, ec);
     const std::string wrapper = (folder / "preview.hlsl").string();
-    std::ofstream(wrapper, std::ios::binary) << "#include \"Surface.hlsli\"\n" << code << "#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n";
+    std::ofstream(wrapper, std::ios::binary) << kParams << "#include \"Surface.hlsli\"\n" << code << "#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n";
     for (u32 model = 0; model < kLightingModelCount; ++model) {
         const std::string out = (folder / ("preview" + std::to_string(model) + ".bin")).string();
         const std::string dxc = dxcPath(), include = shaderDir().string(), define = "LIGHTING_MODEL=" + std::to_string(model);
@@ -132,7 +137,11 @@ void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Grap
             ok = m_surface != 0;
         } else if (ok)
             ok = renderer.updateSurfaceShader(m_surface, code);
-        if (ok) renderer.setMaterialSurface(m_material, m_surface);
+        if (ok) {
+            renderer.setMaterialSurface(m_material, m_surface);
+            m_slots = m_compiling;
+            updateNodes(renderer);
+        }
         const size_t at = m_log.find("error:");
         m_error = ok ? std::string() : at == std::string::npos ? m_log : m_log.substr(at, m_log.find('\n', at) - at);
     }
@@ -141,8 +150,10 @@ void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Grap
     const matgraph::PreviewTexture texture = [&assets](const std::string& path, const std::string& kind) {
         return assets.previewTexture(path, kind == "data" ? 1 : 0);
     };
-    if (!m_thread.joinable() && matgraph::generate(graph, "preview", code, error, &texture) && code != m_requested) {
+    std::vector<matgraph::PreviewSlot> slots;
+    if (!m_thread.joinable() && matgraph::generate(graph, "preview", code, error, &texture, &slots) && code != m_requested) {
         m_requested = code;
+        m_compiling = std::move(slots);
         m_log.clear();
         m_thread = std::thread(&MatPreview::compile, this, std::move(code));
     }
@@ -167,10 +178,63 @@ void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Grap
     instance.color = 0xFFFFFFFF;
     m_list.add(m_flat ? m_plane : m_sphere, instance);
     m_pending = true;
+
+    // The atlas: unlit, seen from far above with a narrow lens (close to a flat view), no tone mapping or bloom
+    const f32 half = static_cast<f32>(matgraph::kPreviewColumns), narrow = 0.05f, high = half / std::tan(narrow * 0.5f);
+    m_atlasFrame = m_frame;
+    m_atlasFrame.viewport = {0.0f, 0.0f, static_cast<f32>(kAtlas), static_cast<f32>(kAtlas)};
+    m_atlasFrame.cameraPos = {0.0f, high, 0.0f};
+    m_atlasFrame.cameraForward = {0.0f, -1.0f, 0.0f};
+    m_atlasFrame.viewProj = lookAtLH(m_atlasFrame.cameraPos, {0, 0, 0}, {0, 0, 1}) * perspectiveReversedZ(narrow, 1.0f, high * 0.5f, high * 1.5f);
+    m_atlasFrame.fogColor = {0.02f, 0.02f, 0.02f};
+    m_atlasFrame.post.toneMapping = false;
+    m_atlasFrame.post.bloomIntensity = 0.0f;
+    m_atlasList.clear();
+    for (size_t i = 0; i < m_slots.size(); ++i) {
+        InstanceData cell;
+        cell.color = 0xFFFFFFFF;
+        cell.position = {(static_cast<f32>(i % matgraph::kPreviewColumns) - 3.5f) * 2.0f, 0.0f,
+                         (static_cast<f32>(i / matgraph::kPreviewColumns) - 3.5f) * 2.0f};
+        m_atlasList.add(m_slots[i].sphere ? m_balls[i] : m_quads[i], cell);
+    }
+}
+
+int MatPreview::slotOf(int node) const {
+    for (size_t i = 0; i < m_slots.size(); ++i)
+        if (m_slots[i].node == node) return static_cast<int>(i);
+    return -1;
+}
+
+// A material and its two meshes per cell, made when first needed: the pick value is per material
+void MatPreview::updateNodes(Renderer& renderer) {
+    if (!m_atlas && !m_slots.empty()) m_atlas = renderer.createRenderTarget(kAtlas, kAtlas);
+    while (m_nodeMaterials.size() < m_slots.size()) {
+        const u32 material = renderer.createMaterial(MaterialData{});
+        f32 values[kSurfaceParamFloats] = {};
+        values[0] = static_cast<f32>(m_nodeMaterials.size() + 1);
+        renderer.setMaterialSurfaceParams(material, values);
+        m_nodeMaterials.push_back(material);
+        m_quads.push_back(renderer.createMesh(makePlane(1.0f, static_cast<u16>(material))));
+        m_balls.push_back(renderer.createMesh(makeSphere(0.95f, 32, 16, static_cast<u16>(material))));
+    }
+    for (size_t i = 0; i < m_slots.size(); ++i) renderer.setMaterialSurface(m_nodeMaterials[i], m_surface);
+}
+
+void MatPreview::drawNode(Renderer& renderer, int node, f32 side) {
+    const int slot = slotOf(node);
+    const mkrhi::Texture texture = m_atlas && slot >= 0 ? renderer.renderTargetTexture(m_atlas) : mkrhi::Texture{};
+    if (!texture) return;
+    // The camera's up is +z, so rows count from the bottom and a cell is upside down (v runs down, as in a texture)
+    const int column = slot % matgraph::kPreviewColumns, row = matgraph::kPreviewColumns - 1 - slot / matgraph::kPreviewColumns;
+    const f32 step = 1.0f / static_cast<f32>(matgraph::kPreviewColumns);
+    const ImVec2 min{static_cast<f32>(column) * step, static_cast<f32>(row) * step};
+    ImGui::Image(ImTextureRef(static_cast<ImTextureID>(mkrhi::imguiTextureId(renderer.device(), texture))), {side, side},
+                 {min.x, min.y + step}, {min.x + step, min.y});
 }
 
 void MatPreview::render(Renderer& renderer, LightingModel lighting) {
     if (m_pending && m_target) renderer.drawToTarget(m_target, m_frame, m_list, lighting);
+    if (m_pending && m_atlas && !m_slots.empty()) renderer.drawToTarget(m_atlas, m_atlasFrame, m_atlasList, LightingModel::Unlit);
     m_pending = false;
 }
 

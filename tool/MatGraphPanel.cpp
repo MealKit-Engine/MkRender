@@ -62,6 +62,7 @@ void MatGraphPanel::reset(const Graph& graph) {
     m_redo.clear();
     m_notice.clear();
     m_place = true;
+    m_closed.clear();
 }
 
 bool MatGraphPanel::openGraph(const std::string& project, const std::string& name) {
@@ -161,7 +162,7 @@ void MatGraphPanel::drawToolbar(const std::string& project) {
     ImGui::TextDisabled("%s", tr("Right click: add a node. Delete: remove the selection."));
 }
 
-void MatGraphPanel::drawNode(Node& n) {
+void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
     const Kind& k = *matgraph::findKind(n.kind);
     const float width = ImGui::GetFontSize() * 8.0f;
     ImNodes::BeginNode(n.id);
@@ -204,15 +205,26 @@ void MatGraphPanel::drawNode(Node& n) {
         ImGui::Unindent(width - ImGui::CalcTextSize(k.out[o].name).x);
         ImNodes::EndOutputAttribute();
     }
+    if (m_preview.hasNode(n.id)) {
+        const bool closed = m_closed.count(n.id) > 0;
+        ImGui::PushID(n.id);
+        if (ImGui::ArrowButton("##preview", closed ? ImGuiDir_Right : ImGuiDir_Down)) {
+            if (closed) m_closed.erase(n.id);
+            else m_closed.insert(n.id);
+        }
+        ImGui::SetItemTooltip("%s", tr("Node preview"));
+        ImGui::PopID();
+        if (!closed) m_preview.drawNode(renderer, n.id, width * 0.75f);
+    }
     ImNodes::EndNode();
 }
 
-void MatGraphPanel::drawCanvas() {
+void MatGraphPanel::drawCanvas(Renderer& renderer) {
     ImNodes::EditorContextSet(m_editor);
     ImNodes::BeginNodeEditor();
     for (auto& [id, n] : m_graph.nodes) {
         if (m_place) ImNodes::SetNodeGridSpacePos(id, ImVec2(n.x * unit(), n.y * unit()));
-        drawNode(n);
+        drawNode(renderer, n);
     }
     for (size_t i = 0; i < m_graph.links.size(); ++i) {
         const Link& l = m_graph.links[i];
@@ -306,10 +318,10 @@ void MatGraphPanel::draw(Renderer& renderer, Assets& assets, const std::string& 
                 m_error.clear();
                 if (!matgraph::generate(m_graph, m_name, m_code, m_error)) m_code.clear();
                 const float codeWidth = font * 22.0f;
-                if (ImGui::BeginChild("canvas", ImVec2(ImGui::GetContentRegionAvail().x - codeWidth, 0.0f))) drawCanvas();
+                m_preview.update(renderer, assets, m_graph, time);
+                if (ImGui::BeginChild("canvas", ImVec2(ImGui::GetContentRegionAvail().x - codeWidth, 0.0f))) drawCanvas(renderer);
                 ImGui::EndChild();
                 ImGui::SameLine();
-                m_preview.update(renderer, assets, m_graph, time);
                 if (ImGui::BeginChild("code")) drawCode(renderer);
                 ImGui::EndChild();
                 // A finished change (no drag going on) is one undo step

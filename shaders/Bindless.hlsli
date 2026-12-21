@@ -1,3 +1,5 @@
+#ifndef MK_BINDLESS_HLSLI
+#define MK_BINDLESS_HLSLI
 // RHI binding layout (mealkit/rhi/Rhi.h, docs/DECISIONS.md 2026-10-19 "RHI binding layout"). Shared by all shaders.
 // DX12: root constants b0 + three descriptor tables (space1 buffers, space2 textures, space3 cubes: same heap slots as textures) + static samplers s0/s1
 // Vulkan: push constants + set 0 binding 0 (buffer array), 1 (texture array), 2/3 (static samplers), 4 (cube array)
@@ -195,4 +197,6 @@ float mkLod2D(uint index, SamplerState s, float2 uv) { return g_textures[NonUnif
 float4 mkSampleCubeLevel(uint index, SamplerState s, float3 dir, float lod) { return g_cubes[NonUniformResourceIndex(index)].SampleLevel(s, dir, lod); }
 // Shadow map PCF taps: 1 where receiver >= the stored depth (reversed-Z: lit). Gather order (0,1) (1,1) (1,0) (0,0)
 float4 mkShadowGather(uint index, float2 uv, float receiver) { return step(mkGatherRed2D(index, g_linearClamp, uv), receiver.xxxx); }
+#endif
+
 #endif

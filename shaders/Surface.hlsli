@@ -4,6 +4,8 @@
 #ifndef MK_SURFACE_HLSLI
 #define MK_SURFACE_HLSLI
 
+#include "SurfaceTexture.hlsli"
+
 struct Surface
 {
     float3 albedo;    // linear color

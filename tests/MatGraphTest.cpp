@@ -1,0 +1,64 @@
+// The material graph: its file, its links and the HLSL it generates (tool/MatGraph.h). Writes the big graph's shader to argv[1]
+// when given, so it can be compiled with DXC
+#include "MatGraph.h"
+
+#include <cstdio>
+
+using namespace mkrender::tool::matgraph;
+
+static int failures = 0;
+#define CHECK(x) \
+    if (!(x)) std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x), ++failures
+
+int main(int argc, char** argv) {
+    std::string error, code;
+    Graph g = newGraph();
+    CHECK(generate(g, "plain", code, error));
+    CHECK(code.rfind(generatedMarker("plain"), 0) == 0 && code.find("s.albedo") == std::string::npos); // untouched: the material's
+
+    const int color = g.add("param_color", 0, 0), noise = g.add("noise", 0, 100), mix = g.add("lerp", 200, 0), base = g.add("base", 0, 200);
+    CHECK(g.connect({color, 0, mix, 0}) && g.connect({base, 0, mix, 1}) && g.connect({noise, 0, mix, 2}));
+    CHECK(g.connect({mix, 0, 1, 0}));
+    CHECK(!g.connect({mix, 0, mix, 0})); // a cycle
+    g.nodes[color].name = "tint";
+    CHECK(generate(g, "a", code, error));
+    CHECK(code.find("//@param color tint 1 1 1") != std::string::npos && code.find("s.albedo = n" + std::to_string(mix)) != std::string::npos);
+
+    Graph back;
+    CHECK(load(save(g), back, error) && save(back) == save(g));
+    CHECK(!load("@format matgraph 1\nnode 1 nothing 0 0\n", back, error));
+    CHECK(!load("@format matgraph 1\n", back, error)); // no output
+
+    Graph bad = newGraph();
+    const int uv = bad.add("uv", 0, 0), pos = bad.add("position", 0, 0), add = bad.add("add", 0, 0);
+    CHECK(bad.connect({uv, 0, add, 0}) && bad.connect({pos, 0, add, 1}) && bad.connect({add, 0, 1, 0}));
+    CHECK(!generate(bad, "b", code, error) && error.find("cannot combine") != std::string::npos);
+    bad.remove(1);
+    CHECK(bad.nodes.count(1)); // the output stays
+
+    // Every node kind, all wired into the output
+    Graph all = newGraph();
+    int sum = 0;
+    for (const Kind& k : kinds()) {
+        if (std::string(k.key) == "output") continue;
+        const int id = all.add(k.key, 0, 0);
+        for (size_t o = 0; o < k.out.size(); ++o) {
+            const int next = all.add("add", 0, 0), split = all.add("split", 0, 0);
+            all.connect({id, static_cast<int>(o), split, 0});
+            const int out = k.out[o].width == 2 ? all.add("noise", 0, 0) : split;
+            if (out != split) all.connect({id, static_cast<int>(o), out, 0});
+            all.connect({out, 0, next, 0});
+            if (sum) all.connect({sum, 0, next, 1});
+            sum = next;
+        }
+    }
+    CHECK(all.connect({sum, 0, 1, 0}) && all.connect({sum, 0, 1, 1}) && all.connect({sum, 0, 1, 3}));
+    CHECK(generate(all, "all", code, error));
+    if (argc > 1)
+        if (std::FILE* f = std::fopen(argv[1], "wb")) {
+            std::fwrite(code.data(), 1, code.size(), f);
+            std::fclose(f);
+        }
+    std::printf(failures ? "%d failure(s): %s\n" : "matgraph ok\n", failures, error.c_str());
+    return failures ? 1 : 0;
+}

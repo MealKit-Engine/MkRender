@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Assets.h"
+#include "MatGraphPanel.h"
 #include "CoeditLink.h"
 #include "ComposeFile.h"
 #include "SceneEdit.h"
@@ -196,6 +197,11 @@ private:
     // Composition (only for projects with assets/game.compose): the systems of each object kind and their settings, written to
     // the file at once. The systems to choose from come from build/editor/systems.txt.
     void drawComposition();
+    MatGraphPanel m_matGraph; // the Material Graph window (MatGraphPanel.h)
+    bool m_showMatGraph = false;
+public:
+    void showMatGraph(const std::string& name) { m_matGraph.openGraph(m_project, name), m_showMatGraph = true; } // --graph
+private:
     void drawComposeSetting(const std::string& kind, const ComposeUse& use, const KindField& field);
     void drawComposeInput(const ComposeKind& kind, const ComposeUse& use, const std::string& input); // which output feeds it
     void writeCompose(const std::string& text);

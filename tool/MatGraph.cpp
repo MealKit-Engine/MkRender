@@ -1,0 +1,394 @@
+#include "MatGraph.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <functional>
+#include <set>
+#include <sstream>
+
+namespace mkrender::tool::matgraph {
+
+const std::vector<Kind>& kinds() {
+    static const std::vector<Kind> all = {
+        {"output", "Surface", "Output",
+         {{"albedo", 3, ""}, {"roughness", 1, ""}, {"metallic", 1, ""}, {"emissive", 3, ""}, {"normal", 3, ""}}, {}},
+
+        {"uv", "UV", "Input", {}, {{"uv", 2, ""}}},
+        {"ground", "World XZ", "Input", {}, {{"xz", 2, ""}}},
+        {"position", "World position", "Input", {}, {{"position", 3, ""}}},
+        {"time", "Time", "Input", {}, {{"seconds", 1, ""}}},
+        {"view", "View direction", "Input", {}, {{"direction", 3, ""}}},
+        {"base", "Material", "Input", {}, {{"albedo", 3, ""}, {"roughness", 1, ""}, {"metallic", 1, ""}, {"emissive", 3, ""}, {"normal", 3, ""}}},
+
+        {"float", "Number", "Value", {}, {{"value", 1, ""}}, false, false, 1},
+        {"color", "Color", "Value", {}, {{"color", 3, ""}}, false, false, 3},
+        {"param_float", "Number parameter", "Value", {}, {{"value", 1, ""}}, true, false, 1},
+        {"param_color", "Color parameter", "Value", {}, {{"color", 3, ""}}, true, false, 3},
+        {"texture", "Texture", "Value", {{"uv", 2, "input.uv"}}, {{"rgb", 3, ""}, {"r", 1, ""}}, true, true},
+        {"data", "Data texture", "Value", {{"uv", 2, "input.uv"}}, {{"rgb", 3, ""}, {"r", 1, ""}}, true, true},
+
+        {"add", "Add", "Math", {{"a", 0, ""}, {"b", 0, ""}}, {{"result", 0, ""}}},
+        {"subtract", "Subtract", "Math", {{"a", 0, ""}, {"b", 0, ""}}, {{"result", 0, ""}}},
+        {"multiply", "Multiply", "Math", {{"a", 0, "", 1.0f}, {"b", 0, "", 1.0f}}, {{"result", 0, ""}}},
+        {"divide", "Divide", "Math", {{"a", 0, "", 1.0f}, {"b", 0, "", 1.0f}}, {{"result", 0, ""}}},
+        {"lerp", "Mix", "Math", {{"a", 0, ""}, {"b", 0, "", 1.0f}, {"t", 1, "", 0.5f}}, {{"result", 0, ""}}},
+        {"min", "Minimum", "Math", {{"a", 0, ""}, {"b", 0, ""}}, {{"result", 0, ""}}},
+        {"max", "Maximum", "Math", {{"a", 0, ""}, {"b", 0, ""}}, {{"result", 0, ""}}},
+        {"power", "Power", "Math", {{"a", 0, "", 1.0f}, {"exponent", 1, "", 2.0f}}, {{"result", 0, ""}}},
+        {"saturate", "Clamp 0..1", "Math", {{"a", 0, ""}}, {{"result", 0, ""}}},
+        {"oneminus", "One minus", "Math", {{"a", 0, ""}}, {{"result", 0, ""}}},
+        {"sine", "Sine", "Math", {{"a", 0, ""}}, {{"result", 0, ""}}},
+        {"fraction", "Fraction", "Math", {{"a", 0, ""}}, {{"result", 0, ""}}},
+        {"smoothstep", "Smooth step", "Math", {{"from", 1, ""}, {"to", 1, "", 1.0f}, {"x", 1, "", 0.5f}}, {{"result", 1, ""}}},
+        {"split", "Split", "Math", {{"xyz", 3, ""}}, {{"x", 1, ""}, {"y", 1, ""}, {"z", 1, ""}}},
+        {"combine", "Combine", "Math", {{"x", 1, ""}, {"y", 1, ""}, {"z", 1, ""}}, {{"xyz", 3, ""}, {"xy", 2, ""}}},
+
+        {"noise", "Noise", "Pattern", {{"uv", 2, "input.worldPos.xz"}, {"scale", 1, "", 1.0f}}, {{"value", 1, ""}}},
+        {"fbm", "Layered noise", "Pattern", {{"uv", 2, "input.worldPos.xz"}, {"scale", 1, "", 1.0f}}, {{"value", 1, ""}}},
+        {"voronoi", "Cells", "Pattern", {{"uv", 2, "input.worldPos.xz"}, {"scale", 1, "", 1.0f}}, {{"distance", 1, ""}, {"random", 1, ""}}},
+        {"pan", "Scroll", "Pattern", {{"uv", 2, "input.uv"}, {"speed x", 1, "", 0.1f}, {"speed y", 1, ""}}, {{"uv", 2, ""}}},
+        {"rotate", "Rotate", "Pattern", {{"uv", 2, "input.uv"}, {"angle", 1, ""}}, {{"uv", 2, ""}}},
+        {"fresnel", "Fresnel", "Pattern", {{"power", 1, "", 3.0f}}, {{"value", 1, ""}}},
+    };
+    return all;
+}
+
+const Kind* findKind(const std::string& key) {
+    for (const Kind& k : kinds())
+        if (key == k.key) return &k;
+    return nullptr;
+}
+
+int Graph::add(const std::string& kind, float x, float y) {
+    const Kind* k = findKind(kind);
+    if (!k) return 0;
+    Node n;
+    n.id = nodes.empty() ? 1 : nodes.rbegin()->first + 1;
+    n.kind = kind;
+    n.x = x;
+    n.y = y;
+    if (k->named) n.name = k->texture ? "map" + std::to_string(n.id) : "value" + std::to_string(n.id);
+    for (int i = 0; i < k->values; ++i) n.value[i] = 1.0f;
+    for (const Pin& p : k->in) n.in.push_back(p.number);
+    nodes[n.id] = n;
+    return n.id;
+}
+
+void Graph::remove(int id) {
+    const auto it = nodes.find(id);
+    if (it == nodes.end() || it->second.kind == "output") return;
+    nodes.erase(it);
+    std::erase_if(links, [id](const Link& l) { return l.from == id || l.to == id; });
+}
+
+bool Graph::connect(const Link& link) {
+    const auto from = nodes.find(link.from), to = nodes.find(link.to);
+    if (from == nodes.end() || to == nodes.end()) return false;
+    const Kind *a = findKind(from->second.kind), *b = findKind(to->second.kind);
+    if (!a || !b || link.out < 0 || link.out >= static_cast<int>(a->out.size()) || link.in < 0 || link.in >= static_cast<int>(b->in.size()))
+        return false;
+    // A cycle: the source already depends on the target
+    std::vector<int> open{link.from};
+    std::set<int> seen;
+    while (!open.empty()) {
+        const int at = open.back();
+        open.pop_back();
+        if (at == link.to) return false;
+        if (!seen.insert(at).second) continue;
+        for (const Link& l : links)
+            if (l.to == at) open.push_back(l.from);
+    }
+    std::erase_if(links, [&link](const Link& l) { return l.to == link.to && l.in == link.in; });
+    links.push_back(link);
+    return true;
+}
+
+Graph newGraph() {
+    Graph g;
+    g.add("output", 600.0f, 120.0f);
+    return g;
+}
+
+namespace {
+
+std::string number(float v) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.6g", static_cast<double>(v));
+    return text;
+}
+
+// An HLSL literal: always with a point, so it is a float
+std::string literal(float v) {
+    std::string s = number(v);
+    if (s.find_first_of(".e") == std::string::npos) s += ".0";
+    return s;
+}
+
+std::string type(int width) { return width == 1 ? "float" : "float" + std::to_string(width); }
+
+bool identifier(const std::string& s) {
+    if (s.empty() || std::isdigit(static_cast<unsigned char>(s[0]))) return false;
+    return std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isalnum(c) || c == '_'; });
+}
+
+} // namespace
+
+std::string save(const Graph& graph) {
+    std::string out = "@format matgraph 1\n";
+    for (const auto& [id, n] : graph.nodes) {
+        const Kind* k = findKind(n.kind);
+        if (!k) continue;
+        const std::string at = std::to_string(id);
+        out += "node " + at + " " + n.kind + " " + number(n.x) + " " + number(n.y) + "\n";
+        if (k->named) out += "name " + at + " " + n.name + "\n";
+        if (k->texture && !n.path.empty()) out += "path " + at + " " + n.path + "\n";
+        if (k->values) {
+            out += "value " + at;
+            for (int i = 0; i < k->values; ++i) out += " " + number(n.value[i]);
+            out += "\n";
+        }
+        for (size_t i = 0; i < n.in.size() && i < k->in.size(); ++i)
+            if (n.in[i] != k->in[i].number) out += "input " + at + " " + std::to_string(i) + " " + number(n.in[i]) + "\n";
+    }
+    std::vector<Link> links = graph.links;
+    std::sort(links.begin(), links.end(), [](const Link& a, const Link& b) { return a.to != b.to ? a.to < b.to : a.in < b.in; });
+    for (const Link& l : links)
+        out += "link " + std::to_string(l.from) + " " + std::to_string(l.out) + " " + std::to_string(l.to) + " " + std::to_string(l.in) + "\n";
+    return out;
+}
+
+bool load(const std::string& text, Graph& out, std::string& error) {
+    out = Graph();
+    std::istringstream in(text);
+    std::string line;
+    int row = 0;
+    bool header = false;
+    const auto fail = [&](const std::string& what) {
+        error = "line " + std::to_string(row) + ": " + what;
+        return false;
+    };
+    while (std::getline(in, line)) {
+        ++row;
+        std::istringstream words(line);
+        std::string word;
+        if (!(words >> word) || word[0] == '#') continue;
+        if (!header) {
+            std::string format;
+            int version = 0;
+            if (word != "@format" || !(words >> format >> version) || format != "matgraph" || version != 1) return fail("not a matgraph 1 file");
+            header = true;
+            continue;
+        }
+        int id = 0;
+        if (!(words >> id)) return fail("expected a node number");
+        if (word == "node") {
+            Node n;
+            n.id = id;
+            if (!(words >> n.kind >> n.x >> n.y)) return fail("node <id> <kind> <x> <y>");
+            const Kind* k = findKind(n.kind);
+            if (!k) return fail("unknown node kind '" + n.kind + "'");
+            if (id <= 0 || out.nodes.count(id)) return fail("node number used twice");
+            for (const Pin& p : k->in) n.in.push_back(p.number);
+            out.nodes[id] = n;
+            continue;
+        }
+        if (word == "link") {
+            Link l;
+            l.from = id;
+            if (!(words >> l.out >> l.to >> l.in) || !out.connect(l)) return fail("bad link");
+            continue;
+        }
+        const auto it = out.nodes.find(id);
+        if (it == out.nodes.end()) return fail("no node " + std::to_string(id));
+        Node& n = it->second;
+        if (word == "name") words >> n.name;
+        else if (word == "path") words >> n.path;
+        else if (word == "value") {
+            for (float& v : n.value)
+                if (!(words >> v)) break;
+        } else if (word == "input") {
+            size_t pin = 0;
+            float v = 0.0f;
+            if (!(words >> pin >> v) || pin >= n.in.size()) return fail("bad input");
+            n.in[pin] = v;
+        } else
+            return fail("unknown line '" + word + "'");
+    }
+    if (!header) return fail("empty file");
+    const auto outputs = std::count_if(out.nodes.begin(), out.nodes.end(), [](const auto& n) { return n.second.kind == "output"; });
+    if (outputs != 1) return fail("needs exactly one output node");
+    return true;
+}
+
+std::string generatedMarker(const std::string& name) { return "// Generated by MkRender from " + name + ".matgraph: edit the graph, not this file"; }
+
+bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error) {
+    struct Value {
+        std::string expr;
+        int width = 1;
+    };
+    std::map<std::pair<int, int>, Value> values; // (node, output pin)
+    std::map<std::string, std::string> params;   // name → its //@param line
+    std::string body;
+    std::set<int> done;
+
+    const auto convert = [&error](const Value& v, int width, std::string& result) {
+        static const char* const kParts[] = {"", ".x", ".xy", ".xyz"};
+        if (v.width == width) result = v.expr;
+        else if (v.width == 1) result = "(" + v.expr + ")." + std::string(static_cast<size_t>(width), 'x');
+        else if (v.width > width) result = "(" + v.expr + ")" + kParts[width];
+        else {
+            error = "cannot use " + type(v.width) + " where " + type(width) + " is needed";
+            return false;
+        }
+        return true;
+    };
+
+    std::function<bool(int)> visit = [&](int id) {
+        if (done.count(id)) return true;
+        const Node& n = graph.nodes.at(id);
+        const Kind& k = *findKind(n.kind);
+        const std::string label = std::string(k.label) + " (node " + std::to_string(id) + "): ";
+
+        // What feeds each input, converted to the node's width
+        std::vector<const Value*> fed(k.in.size(), nullptr);
+        for (const Link& l : graph.links) {
+            if (l.to != id) continue;
+            if (!visit(l.from)) return false;
+            fed[static_cast<size_t>(l.in)] = &values.at({l.from, l.out});
+        }
+        int wide = 1;
+        for (size_t i = 0; i < k.in.size(); ++i)
+            if (k.in[i].width == 0 && fed[i] && fed[i]->width != 1) {
+                if (wide != 1 && wide != fed[i]->width) {
+                    error = label + "cannot combine " + type(wide) + " and " + type(fed[i]->width);
+                    return false;
+                }
+                wide = fed[i]->width;
+            }
+        std::vector<std::string> a(k.in.size());
+        for (size_t i = 0; i < k.in.size(); ++i) {
+            const Pin& p = k.in[i];
+            const int width = p.width ? p.width : wide;
+            if (fed[i]) {
+                if (!convert(*fed[i], width, a[i])) {
+                    error = label + error;
+                    return false;
+                }
+            } else if (p.unset[0]) a[i] = p.unset;
+            else {
+                const std::string v = literal(i < n.in.size() ? n.in[i] : p.number);
+                a[i] = width == 1 ? v : "(" + v + ")." + std::string(static_cast<size_t>(width), 'x');
+            }
+        }
+
+        if (n.kind == "output") {
+            static const char* const kFields[] = {"albedo", "roughness", "metallic", "emissive", "normal"};
+            for (size_t i = 0; i < k.in.size(); ++i) {
+                if (!fed[i]) continue; // not connected: what the material gives
+                body += std::string("    s.") + kFields[i] + " = " + (i == 4 ? "normalize(" + a[i] + ")" : a[i]) + ";\n";
+            }
+            done.insert(id);
+            return true;
+        }
+
+        if (k.named) {
+            if (!identifier(n.name)) {
+                error = label + "a parameter's name is letters, digits and _";
+                return false;
+            }
+            std::string declared;
+            if (k.texture) {
+                if (n.path.find_first_of(" \t") != std::string::npos || n.path.find("..") != std::string::npos ||
+                    (!n.path.empty() && (n.path[0] == '/' || n.path.find(':') != std::string::npos))) {
+                    error = label + "the texture is a path under assets, without spaces";
+                    return false;
+                }
+                declared = "//@param " + n.kind + " " + n.name + (n.path.empty() ? "" : " " + n.path);
+            } else if (n.kind == "param_color")
+                declared = "//@param color " + n.name + " " + number(n.value[0]) + " " + number(n.value[1]) + " " + number(n.value[2]);
+            else
+                declared = "//@param float " + n.name + " " + number(n.value[0]);
+            const auto [it, added] = params.emplace(n.name, declared);
+            if (!added && it->second != declared) {
+                error = label + "'" + n.name + "' is declared differently by another node";
+                return false;
+            }
+        }
+
+        const std::string v = "n" + std::to_string(id);
+        const auto emit = [&](int pin, int width, const std::string& expr) {
+            const std::string var = pin ? v + "_" + std::to_string(pin) : v;
+            body += "    " + type(width) + " " + var + " = " + expr + ";\n";
+            values[{id, pin}] = {var, width};
+        };
+        const auto same = [&](const std::string& expr) { emit(0, wide, expr); };
+        const std::string& key = n.kind;
+        if (key == "uv") emit(0, 2, "input.uv");
+        else if (key == "ground") emit(0, 2, "input.worldPos.xz");
+        else if (key == "position") emit(0, 3, "input.worldPos");
+        else if (key == "time") emit(0, 1, "input.time");
+        else if (key == "view") emit(0, 3, "input.viewDir");
+        else if (key == "base") {
+            emit(0, 3, "input.base.albedo");
+            emit(1, 1, "input.base.roughness");
+            emit(2, 1, "input.base.metallic");
+            emit(3, 3, "input.base.emissive");
+            emit(4, 3, "input.base.normal");
+        } else if (key == "float") emit(0, 1, literal(n.value[0]));
+        else if (key == "color") emit(0, 3, "float3(" + literal(n.value[0]) + ", " + literal(n.value[1]) + ", " + literal(n.value[2]) + ")");
+        else if (key == "param_float") emit(0, 1, "input.params." + n.name);
+        else if (key == "param_color") emit(0, 3, "input.params." + n.name);
+        else if (k.texture) {
+            emit(0, 3, "sampleParam(input.params." + n.name + ", " + a[0] + ").rgb");
+            emit(1, 1, v + ".r");
+        } else if (key == "add") same(a[0] + " + " + a[1]);
+        else if (key == "subtract") same(a[0] + " - " + a[1]);
+        else if (key == "multiply") same(a[0] + " * " + a[1]);
+        else if (key == "divide") same(a[0] + " / " + a[1]);
+        else if (key == "lerp") same("lerp(" + a[0] + ", " + a[1] + ", " + a[2] + ")");
+        else if (key == "min") same("min(" + a[0] + ", " + a[1] + ")");
+        else if (key == "max") same("max(" + a[0] + ", " + a[1] + ")");
+        else if (key == "power") same("pow(max(" + a[0] + ", 0.0), " + a[1] + ")");
+        else if (key == "saturate") same("saturate(" + a[0] + ")");
+        else if (key == "oneminus") same("1.0 - " + a[0]);
+        else if (key == "sine") same("sin(" + a[0] + ")");
+        else if (key == "fraction") same("frac(" + a[0] + ")");
+        else if (key == "smoothstep") emit(0, 1, "smoothstep(" + a[0] + ", " + a[1] + ", " + a[2] + ")");
+        else if (key == "split") {
+            emit(0, 1, "(" + a[0] + ").x");
+            emit(1, 1, "(" + a[0] + ").y");
+            emit(2, 1, "(" + a[0] + ").z");
+        } else if (key == "combine") {
+            emit(0, 3, "float3(" + a[0] + ", " + a[1] + ", " + a[2] + ")");
+            emit(1, 2, v + ".xy");
+        } else if (key == "noise") emit(0, 1, "mkNoise(" + a[0] + " * " + a[1] + ")");
+        else if (key == "fbm") emit(0, 1, "mkFbm(" + a[0] + " * " + a[1] + ", 4)");
+        else if (key == "voronoi") {
+            emit(0, 2, "mkVoronoi(" + a[0] + " * " + a[1] + ")");
+            values[{id, 0}] = {v + ".x", 1};
+            values[{id, 1}] = {v + ".y", 1};
+        } else if (key == "pan") emit(0, 2, "mkPanUv(" + a[0] + ", float2(" + a[1] + ", " + a[2] + "), input.time)");
+        else if (key == "rotate") emit(0, 2, "mkRotateUv(" + a[0] + ", " + a[1] + ", float2(0.5, 0.5))");
+        else if (key == "fresnel") emit(0, 1, "mkFresnel(input.base.normal, input.viewDir, " + a[0] + ")");
+        done.insert(id);
+        return true;
+    };
+
+    int output = 0;
+    for (const auto& [id, n] : graph.nodes)
+        if (n.kind == "output") output = id;
+    if (!output) {
+        error = "there is no output node";
+        return false;
+    }
+    if (!visit(output)) return false;
+
+    out = generatedMarker(name) + "\n#include \"SurfaceLib.hlsli\"\n\n";
+    for (const auto& [param, line] : params) out += line + "\n";
+    out += "\nSurface surf(SurfaceInput input)\n{\n    Surface s = input.base;\n" + body + "    return s;\n}\n";
+    return true;
+}
+
+} // namespace mkrender::tool::matgraph

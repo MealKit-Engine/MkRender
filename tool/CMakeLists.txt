@@ -4,6 +4,7 @@
 # Libraries (SDL3, ImGui) come from Libs.cmake, included before mkrhi.
 
 set(imguizmo ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo/ImGuizmo.cpp)
+set(imnodes ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imnodes/imnodes.cpp) # node editor of the Material Graph window
 # Tool contract (MealKit-Contract, copied into third_party/mkcontract with that repo's tools/vendor.ps1): live connection to the editor
 set(MKCONTRACT_BUILD_TESTS OFF)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkcontract ${CMAKE_CURRENT_BINARY_DIR}/mkcontract)
@@ -13,8 +14,9 @@ set(MKKIT_IMGUI_TARGET mkrender_imgui)
 set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
 add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
 
-add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppAssets.cpp Assets.h Assets.cpp Model.h Model.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp AssetOps.h AssetOps.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp Strings.h Strings.cpp ${imguizmo})
+add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppAssets.cpp Assets.h Assets.cpp Model.h Model.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp AssetOps.h AssetOps.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp Strings.h Strings.cpp ${imguizmo} ${imnodes})
 target_include_directories(MkRender PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo)
+target_include_directories(MkRender SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imnodes)
 target_link_libraries(MkRender PRIVATE mkrender mkbake mkterrain mkcontract_client mkrender_imgui mkkit SDL3::SDL3-static)
 if(NOT MSVC)
     # mkrhi (its ImGui backend) and mkrender_imgui need each other, and GNU ld reads a static library once, in order
@@ -24,8 +26,9 @@ target_include_directories(MkRender SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/.
 if(MSVC)
     target_compile_options(MkRender PRIVATE /W4 /permissive- /utf-8)
     target_compile_definitions(MkRender PRIVATE _CRT_SECURE_NO_WARNINGS)
-    set_source_files_properties(${imguizmo} PROPERTIES COMPILE_OPTIONS "/W0")
+    set_source_files_properties(${imguizmo} ${imnodes} PROPERTIES COMPILE_OPTIONS "/W0")
 else()
+    set_source_files_properties(${imnodes} PROPERTIES COMPILE_OPTIONS "-w")
     target_compile_options(MkRender PRIVATE -Wall -Wextra)
 endif()
 if(MKRHI_BACKEND STREQUAL "Vulkan")
@@ -69,6 +72,16 @@ if(MKRENDER_BUILD_TESTS)
         target_compile_options(mkrender_strings_test PRIVATE /W4 /permissive- /utf-8)
     endif()
     add_test(NAME mkrender_strings_test COMMAND mkrender_strings_test)
+
+    # The material graph: file, links, generated HLSL (tests/MatGraphTest.cpp)
+    add_executable(mkrender_matgraph_test ../tests/MatGraphTest.cpp MatGraph.cpp)
+    target_include_directories(mkrender_matgraph_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    if(MSVC)
+        target_compile_options(mkrender_matgraph_test PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(mkrender_matgraph_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME mkrender_matgraph_test COMMAND mkrender_matgraph_test)
 
     # game.compose edits and the systems file
     add_executable(mkrender_compose_test ../tests/ComposeTest.cpp ComposeFile.cpp)

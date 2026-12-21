@@ -80,6 +80,8 @@ A host that already has a `Vec3`/`Quat`/`Mat4`, a vertex and material struct or 
 
 `tool/` edits a MealKit project's scenes (`assets/scenes/*.scene`) without the engine: an SDL3 window drawn by `mkrender`, Dear ImGui panels docked around the 3D view, ImGuizmo handles.
 
+**Material Graph** ([View] menu, `tool/MatGraph.h`): a node graph saved as `assets/shaders/<name>.matgraph`, from which saving writes the project surface shader `<name>.surface.hlsl` (nodes drawn with `third_party/imnodes`).
+
 - **Hierarchy**: every object with its kind, parents and children (drag one onto another to parent it, onto empty space to move it to the top level), scene tree folders, search, add / duplicate / delete
 - **Viewport**: the scene drawn with the project's lighting model (`lightingModel` in `mealkit.project`), sun shadows, point lights and post values from the scene; click to select, W/E/R move/rotate/scale handles (Ctrl snaps), F frames the selection; right drag orbits (with WASD/QE to fly), middle drag pans, the wheel zooms. Spawn points, lights and cameras show as icons; probes, reverb zones and game kinds without a model as line boxes (Alt shows names)
 - **Inspector**: name, kind (built-in or a game kind's name), folder or parent, parent-relative position / rotation / scale, model (glTF under `assets/`), color, checker, and the object's field lines with widgets picked from their text (numbers, true/false, `#RRGGBB` colors, camera enums); fields can be added and removed
@@ -148,7 +150,7 @@ Options for a host project that adds it with `add_subdirectory`:
 | `MKBAKE_BC`, `MKBAKE_BC7ENC_DIR` | BC7/BC5 compression in `mkbake` (default on) and the bc7enc folder (default `third_party/bc7enc`) |
 | `MKRENDER_BUILD_TOOL` | the scene editor (default: on when built standalone on Windows or Linux; it needs `mkrender`, so a DXC) |
 
-`third_party/` holds what the standalone build and the scene editor use: Vulkan-Headers, volk, VMA, D3D12MA, SDL3, Dear ImGui (docking), ImGuizmo, cgltf, stb_image, stb_image_write, bc7enc, Fluent UI System Icons, Pretendard, [MkKit](https://github.com/MealKit-Engine/MkKit) (the suite's theme, widgets and strings for the scene editor, copied with its `tools/vendor.ps1`) and mkcontract (MealKit-Contract's live client, copied with its `tools/vendor.ps1`) (`mkbake`), each with its license. A host that adds MkRender with `add_subdirectory` uses its own copies through the variables above.
+`third_party/` holds what the standalone build and the scene editor use: Vulkan-Headers, volk, VMA, D3D12MA, SDL3, Dear ImGui (docking), ImGuizmo, imnodes, cgltf, stb_image, stb_image_write, bc7enc, Fluent UI System Icons, Pretendard, [MkKit](https://github.com/MealKit-Engine/MkKit) (the suite's theme, widgets and strings for the scene editor, copied with its `tools/vendor.ps1`) and mkcontract (MealKit-Contract's live client, copied with its `tools/vendor.ps1`) (`mkbake`), each with its license. A host that adds MkRender with `add_subdirectory` uses its own copies through the variables above.
 
 GPU capture tools (RenderDoc, PIX) are loaded by the host from `DeviceDesc::beforeDeviceCreate`, which runs right before the device is made.
 

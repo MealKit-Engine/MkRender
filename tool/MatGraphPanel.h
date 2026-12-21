@@ -1,0 +1,43 @@
+#pragma once
+
+// The Material Graph window: edits assets/shaders/<name>.matgraph (MatGraph.h) and writes <name>.surface.hlsl beside it on save.
+// The MealKit editor hot reloads that file, so a running editor shows the material as it is saved
+#include "MatGraph.h"
+
+struct ImNodesEditorContext;
+
+namespace mkrender::tool {
+
+class MatGraphPanel {
+public:
+    ~MatGraphPanel();
+    // project = the folder with mealkit.project ("" without one). open = the window's close button
+    void draw(const std::string& project, bool& open);
+    // The window has the keyboard: the scene's shortcuts (Delete, Ctrl+Z) stay off
+    bool focused() const { return m_focused; }
+    bool openGraph(const std::string& project, const std::string& name); // --graph
+    bool hasGraph() const { return !m_name.empty(); }
+    void save(); // the graph, and its shader when the graph makes one
+
+private:
+    void drawToolbar(const std::string& project);
+    void drawCanvas();
+    void drawNode(matgraph::Node& node);
+    void drawCode();
+    void reset(const matgraph::Graph& graph);
+    void step(std::vector<std::string>& from, std::vector<std::string>& to); // undo, redo
+
+    ImNodesEditorContext* m_editor = nullptr;
+    matgraph::Graph m_graph;
+    std::string m_folder, m_name; // assets/shaders, and the open graph's name ("" = none)
+    std::string m_last, m_saved;  // the graph as of the last finished change, and as on disk
+    std::vector<std::string> m_undo, m_redo;
+    std::string m_code, m_error, m_notice;
+    char m_newName[48] = "";
+    float m_addX = 0.0f, m_addY = 0.0f;
+    bool m_place = false; // node positions go from the graph to imnodes this frame
+    bool m_focused = false;
+    int m_shown = 0; // frames since the window opened, up to 3
+};
+
+} // namespace mkrender::tool

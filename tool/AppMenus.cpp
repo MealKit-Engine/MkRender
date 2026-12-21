@@ -116,6 +116,9 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Assets"), "###Assets"),
         window(trn("Stats"), "###Stats"),
         window(trn("Look Dev"), "###Look Dev"),
+        {.name = trn("Material Graph"), .enabled = project, .run = [this] { m_showMatGraph = !m_showMatGraph; }, .section = trn("View")},
+        {.name = trn("Save material graph"), .enabled = [this] { return m_showMatGraph && m_matGraph.hasGraph(); },
+         .run = [this] { m_matGraph.save(); }, .section = trn("View")},
         {.name = trn("Play in editor"), .chord = ImGuiKey_F5, .enabled = canPlay, .run = [this] { linkPlay(false); }, .section = trn("Editor")},
         {.name = trn("Play from here"), .chord = ImGuiMod_Shift | ImGuiKey_F5, .enabled = canPlay, .run = [this] { linkPlay(true); },
          .section = trn("Editor")},
@@ -181,7 +184,7 @@ void App::drawMenu() {
     mkkit::Commands& c = m_shell.commands;
     // Letter keys fly the camera while the right button is down
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); },
-                  ImGui::IsMouseDown(ImGuiMouseButton_Right));
+                  ImGui::IsMouseDown(ImGuiMouseButton_Right) || m_matGraph.focused());
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu(tr("File"))) {
             c.menuItem("New scene", false, glyph(kIconAdd));
@@ -354,7 +357,7 @@ void App::drawMenu() {
 
     // Camera bookmarks: 1 - 9 goes there, Ctrl + 1 - 9 saves the view (fixed keys, listed in the shortcuts window)
     const int digit = mkkit::digitPressed();
-    if (digit && !io.WantTextInput && !io.KeyAlt && !io.KeyShift && !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::GetTopMostPopupModal()) {
+    if (digit && !m_matGraph.focused() && !io.WantTextInput && !io.KeyAlt && !io.KeyShift && !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::GetTopMostPopupModal()) {
         Bookmark& b = m_bookmarks[digit - 1];
         if (io.KeyCtrl) {
             b = {true, cameraEye(), m_yaw, -m_pitch};

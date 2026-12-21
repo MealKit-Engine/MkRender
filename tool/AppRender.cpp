@@ -600,6 +600,7 @@ void App::frame(f64 dt) {
     drawEnvironment();
     drawComposition();
     drawLookDev();
+    m_matGraph.draw(m_project, m_showMatGraph);
     drawStats();
     drawOverlay();
     drawViewMode();

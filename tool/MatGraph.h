@@ -1,0 +1,61 @@
+#pragma once
+
+// Material node graph (engine docs/DECISIONS.md 2026-12-21 "A material node graph"): assets/shaders/<name>.matgraph is the source,
+// <name>.surface.hlsl is generated from it and goes the same way as a hand-written surface shader. Pure data, no UI.
+#include <map>
+#include <string>
+#include <vector>
+
+namespace mkrender::tool::matgraph {
+
+struct Pin {
+    const char* name;
+    int width;          // 1..4 floats; 0 = takes the widest thing connected to the node
+    const char* unset;  // HLSL used when nothing is connected; "" = the number typed on the pin
+    float number = 0.0f;
+};
+
+struct Kind {
+    const char* key;   // in the file
+    const char* label; // on screen (English: tr() at the call)
+    const char* group;
+    std::vector<Pin> in, out;
+    bool named = false;   // parameter or texture: has a name
+    bool texture = false; // has a path under assets
+    int values = 0;       // numbers typed on the node (constant, parameter default)
+};
+
+const std::vector<Kind>& kinds();
+const Kind* findKind(const std::string& key);
+
+struct Node {
+    int id = 0;
+    std::string kind;
+    float x = 0.0f, y = 0.0f;
+    std::string name, path;
+    float value[4] = {};
+    std::vector<float> in; // one per input pin
+};
+
+struct Link {
+    int from = 0, out = 0, to = 0, in = 0;
+    bool operator==(const Link&) const = default;
+};
+
+struct Graph {
+    std::map<int, Node> nodes;
+    std::vector<Link> links;
+    int add(const std::string& kind, float x, float y); // the new node's id, 0 for an unknown kind
+    void remove(int id);                                // the output node stays
+    bool connect(const Link& link);                     // replaces what fed the input; false for a cycle or a missing pin
+};
+
+Graph newGraph(); // just the output node
+std::string save(const Graph& graph);
+bool load(const std::string& text, Graph& out, std::string& error);
+// The surface shader of the graph. name = the file's name without extensions
+bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error);
+// The first line of every generated file: a file without it is somebody's own and is never overwritten
+std::string generatedMarker(const std::string& name);
+
+} // namespace mkrender::tool::matgraph

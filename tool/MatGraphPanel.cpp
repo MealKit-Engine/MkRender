@@ -68,8 +68,24 @@ void MatGraphPanel::reset(const Graph& graph) {
         if (n.kind == "custom" && !m_codeNode) m_codeNode = id;
 }
 
+void MatGraphPanel::openShader(const std::string& project, const std::string& name) {
+    m_folder = (fs::path(project) / "assets" / "shaders").string();
+    m_shader = (fs::path(m_folder) / (name + ".surface.hlsl")).string();
+    m_name = name;
+    m_notice.clear();
+    m_undo.clear();
+    m_redo.clear();
+}
+
 bool MatGraphPanel::openGraph(const std::string& project, const std::string& name) {
     if (project.empty() || !fileName(name)) return false;
+    std::error_code ec;
+    const fs::path folder = fs::path(project) / "assets" / "shaders";
+    if (!fs::exists(folder / (name + ".matgraph"), ec) && fs::exists(folder / (name + ".surface.hlsl"), ec)) {
+        openShader(project, name);
+        return true;
+    }
+    m_shader.clear();
     m_folder = (fs::path(project) / "assets" / "shaders").string();
     std::string text, error;
     Graph graph;
@@ -84,7 +100,7 @@ bool MatGraphPanel::openGraph(const std::string& project, const std::string& nam
 }
 
 void MatGraphPanel::save() {
-    if (m_name.empty()) return;
+    if (!hasGraph()) return;
     std::error_code ec;
     fs::create_directories(m_folder, ec);
     if (!writeAll(fs::path(m_folder) / (m_name + ".matgraph"), m_last)) {
@@ -132,7 +148,22 @@ void MatGraphPanel::drawToolbar(const std::string& project) {
         std::sort(names.begin(), names.end());
         if (names.empty()) ImGui::TextDisabled("%s", tr("No graphs yet"));
         for (const std::string& name : names)
-            if (ImGui::Selectable(name.c_str(), name == m_name)) openGraph(project, name);
+            if (ImGui::Selectable(name.c_str(), name == m_name && m_shader.empty())) openGraph(project, name);
+        // Surface shaders without a graph: written by hand, shown as they are
+        std::vector<std::string> files;
+        const std::string suffix = ".surface.hlsl";
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::string file = it->path().filename().string();
+            if (file.size() > suffix.size() && file.ends_with(suffix)) {
+                const std::string name = file.substr(0, file.size() - suffix.size());
+                std::string text; // by its first line, not its name: a graph may sit beside a hand-written file of the same name
+                if (readAll(it->path(), text) && text.rfind(matgraph::generatedMarker(name), 0) != 0) files.push_back(name);
+            }
+        }
+        std::sort(files.begin(), files.end());
+        if (!files.empty()) ImGui::SeparatorText(tr("Written by hand"));
+        for (const std::string& name : files)
+            if (ImGui::Selectable((name + suffix).c_str(), name == m_name && !m_shader.empty())) openShader(project, name);
         ImGui::EndCombo();
     }
     ImGui::SameLine();
@@ -144,13 +175,14 @@ void MatGraphPanel::drawToolbar(const std::string& project) {
     ImGui::BeginDisabled(!fileName(m_newName) || taken);
     if (ImGui::Button(tr("New")) || (enter && fileName(m_newName) && !taken)) {
         m_folder = folder;
+        m_shader.clear();
         m_name = m_newName;
         m_newName[0] = 0;
         reset(matgraph::newGraph());
         m_saved.clear();
     }
     ImGui::EndDisabled();
-    if (m_name.empty()) return;
+    if (m_name.empty() || !m_shader.empty()) return; // a hand-written file has nothing to save or undo here
     ImGui::SameLine();
     if (ImGui::Button(m_last != m_saved ? (std::string(tr("Save")) + " *###save").c_str() : (std::string(tr("Save")) + "###save").c_str())) save();
     ImGui::SameLine();
@@ -296,6 +328,22 @@ void MatGraphPanel::drawCanvas(Renderer& renderer) {
     }
 }
 
+// A hand-written file: its code where the canvas is (edited elsewhere), the preview beside it
+void MatGraphPanel::drawShader(Renderer& renderer, Assets& assets, f64 time) {
+    m_shaderText.clear();
+    if (!readAll(m_shader, m_shaderText)) m_shaderText = tr("cannot read the file");
+    m_preview.updateFile(renderer, assets, m_shader, time);
+    const float side = ImGui::GetFontSize() * 22.0f;
+    ImGui::InputTextMultiline("##shader", m_shaderText.data(), m_shaderText.size() + 1,
+                              ImVec2(ImGui::GetContentRegionAvail().x - side, -1.0f), ImGuiInputTextFlags_ReadOnly);
+    ImGui::SameLine();
+    if (ImGui::BeginChild("preview")) {
+        m_preview.draw(renderer, ImGui::GetContentRegionAvail().x);
+        ImGui::TextWrapped("%s", tr("Edit the file in a code editor: the preview follows each save."));
+    }
+    ImGui::EndChild();
+}
+
 // The code of the custom node picked last
 void MatGraphPanel::drawCustom() {
     const auto it = m_graph.nodes.find(m_codeNode);
@@ -343,9 +391,11 @@ void MatGraphPanel::draw(Renderer& renderer, Assets& assets, const std::string& 
                 ImNodes::GetIO().EmulateThreeButtonMouse.Modifier = &ImGui::GetIO().KeyAlt;
             }
             // Another project: its graphs are not this one's
-            if (!m_name.empty() && fs::path(m_folder) != fs::path(project) / "assets" / "shaders") m_name.clear();
+            if (!m_name.empty() && fs::path(m_folder) != fs::path(project) / "assets" / "shaders") m_name.clear(), m_shader.clear();
             drawToolbar(project);
-            if (m_name.empty()) {
+            if (!m_name.empty() && !m_shader.empty()) {
+                drawShader(renderer, assets, time);
+            } else if (m_name.empty()) {
                 if (!m_notice.empty()) ImGui::TextWrapped("%s", m_notice.c_str());
             } else {
                 m_error.clear();

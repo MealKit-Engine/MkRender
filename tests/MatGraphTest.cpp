@@ -49,6 +49,13 @@ int main(int argc, char** argv) {
     Graph read;
     CHECK(load(save(own), read, error) && read.nodes[custom].code == own.nodes[custom].code);
 
+    // A hand-written file's parameters become constants
+    std::string prelude;
+    CHECK(filePrelude("//@param float glow 5 range(0, 20)\n//@param color tint 1, 0.5 0\n//@param normal bumps\n", none, prelude, error));
+    CHECK(prelude.find("p.glow = 5.0;") != std::string::npos && prelude.find("float3(1.0, 0.5, 0.0)") != std::string::npos);
+    CHECK(prelude.find("SurfaceTexture bumps;") != std::string::npos);
+    CHECK(!filePrelude("//@param int a 1", none, prelude, error));
+
     Graph back;
     CHECK(load(save(g), back, error) && save(back) == save(g));
     CHECK(!load("@format matgraph 1\nnode 1 nothing 0 0\n", back, error));

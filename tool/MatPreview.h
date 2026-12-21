@@ -23,6 +23,8 @@ public:
     static bool available();
     // Once per UI frame while the window shows: compiles when the code changed, takes a finished compile
     void update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time);
+    // The same for a hand-written surface shader file: recompiled when it is saved. No node previews
+    void updateFile(Renderer& renderer, Assets& assets, const std::string& path, f64 time);
     // Inside the frame, with the other offscreen targets
     void render(Renderer& renderer, LightingModel lighting);
     bool hasNode(int node) const { return slotOf(node) >= 0; }
@@ -30,7 +32,12 @@ public:
     void draw(Renderer& renderer, f32 side); // the image and the shape picker
 
 private:
-    void compile(std::string code);
+    void compile(std::string source);
+    void begin(Renderer& renderer, const std::string& subject); // the meshes, what is shown, a finished compile
+    void start(std::string source, std::vector<matgraph::PreviewSlot> slots);
+    void frame(f64 time);
+    std::string m_subject; // the graph or file on screen
+    bool m_file = false;
     int slotOf(int node) const;
     void updateNodes(Renderer& renderer);
     // The slots of the shader being compiled and of the one on the GPU

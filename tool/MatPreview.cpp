@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 #include <imgui.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -67,12 +68,12 @@ MatPreview::~MatPreview() {
 }
 
 // On the thread: touches only m_bytes and m_log, then m_done
-void MatPreview::compile(std::string code) {
+void MatPreview::compile(std::string source) {
     std::error_code ec;
     const fs::path& folder = workFolder();
     fs::create_directories(folder, ec);
     const std::string wrapper = (folder / "preview.hlsl").string();
-    std::ofstream(wrapper, std::ios::binary) << kParams << "#include \"Surface.hlsli\"\n" << code << "#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n";
+    std::ofstream(wrapper, std::ios::binary) << source << "#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n";
     for (u32 model = 0; model < kLightingModelCount; ++model) {
         const std::string out = (folder / ("preview" + std::to_string(model) + ".bin")).string();
         const std::string dxc = dxcPath(), include = shaderDir().string(), define = "LIGHTING_MODEL=" + std::to_string(model);
@@ -115,49 +116,94 @@ void MatPreview::compile(std::string code) {
     m_done = true;
 }
 
-void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time) {
-    if (!available()) return;
+void MatPreview::begin(Renderer& renderer, const std::string& subject) {
     if (!m_material) {
         m_material = renderer.createMaterial(MaterialData{});
         m_sphere = renderer.createMesh(makeSphere(1.0f, 64, 32, static_cast<u16>(m_material)));
         m_plane = renderer.createMesh(makePlane(1.4f, static_cast<u16>(m_material)));
         m_target = renderer.createRenderTarget(kSize, kSize);
     }
-    if (m_done) {
-        m_thread.join();
-        m_done = false;
-        mkrhi::ShaderCode code[kLightingModelCount];
-        bool ok = true;
-        for (u32 i = 0; i < kLightingModelCount; ++i) {
-            code[i] = {m_bytes[i].data(), m_bytes[i].size()};
-            ok = ok && !m_bytes[i].empty();
-        }
-        if (ok && !m_surface) {
-            m_surface = renderer.createSurfaceShader(code);
-            ok = m_surface != 0;
-        } else if (ok)
-            ok = renderer.updateSurfaceShader(m_surface, code);
-        if (ok) {
-            renderer.setMaterialSurface(m_material, m_surface);
-            m_slots = m_compiling;
-            updateNodes(renderer);
-        }
-        const size_t at = m_log.find("error:");
-        m_error = ok ? std::string() : at == std::string::npos ? m_log : m_log.substr(at, m_log.find('\n', at) - at);
+    // Something else is on screen now: not the last one's picture while it compiles, or if it never does
+    if (subject != m_subject) {
+        m_subject = subject;
+        m_requested.clear();
+        m_error.clear();
+        m_slots.clear();
+        renderer.setMaterialSurface(m_material, 0);
     }
+    if (!m_done) return;
+    m_thread.join();
+    m_done = false;
+    mkrhi::ShaderCode code[kLightingModelCount];
+    bool ok = true;
+    for (u32 i = 0; i < kLightingModelCount; ++i) {
+        code[i] = {m_bytes[i].data(), m_bytes[i].size()};
+        ok = ok && !m_bytes[i].empty();
+    }
+    if (ok && !m_surface) {
+        m_surface = renderer.createSurfaceShader(code);
+        ok = m_surface != 0;
+    } else if (ok)
+        ok = renderer.updateSurfaceShader(m_surface, code);
+    if (ok) {
+        renderer.setMaterialSurface(m_material, m_surface);
+        m_slots = m_compiling;
+        updateNodes(renderer);
+    }
+    const size_t at = m_log.find("error:");
+    // A file's own line numbers mean something: keep "name:line:column:" in front
+    size_t from = at == std::string::npos ? 0 : at;
+    if (m_file && at != std::string::npos) {
+        const size_t row = m_log.rfind('\n', at), slash = m_log.find_last_of("/\\", at);
+        from = row == std::string::npos ? 0 : row + 1;
+        if (slash != std::string::npos && slash >= from) from = slash + 1;
+    }
+    m_error = ok ? std::string() : at == std::string::npos ? m_log : m_log.substr(from, m_log.find('\n', at) - from);
+}
 
-    std::string code, error;
+void MatPreview::start(std::string source, std::vector<matgraph::PreviewSlot> slots) {
+    if (m_thread.joinable() || source == m_requested) return;
+    m_requested = source;
+    m_compiling = std::move(slots);
+    m_log.clear();
+    m_thread = std::thread(&MatPreview::compile, this, std::move(source));
+}
+
+void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time) {
+    if (!available()) return;
+    m_file = false;
+    begin(renderer, "graph");
     const matgraph::PreviewTexture texture = [&assets](const std::string& path, const std::string& kind) {
         return assets.previewTexture(path, kind == "data" ? 1 : 0);
     };
+    std::string code, error;
     std::vector<matgraph::PreviewSlot> slots;
-    if (!m_thread.joinable() && matgraph::generate(graph, "preview", code, error, &texture, &slots) && code != m_requested) {
-        m_requested = code;
-        m_compiling = std::move(slots);
-        m_log.clear();
-        m_thread = std::thread(&MatPreview::compile, this, std::move(code));
-    }
+    if (matgraph::generate(graph, "preview", code, error, &texture, &slots))
+        start(std::string(kParams) + "#include \"Surface.hlsli\"\n" + code, std::move(slots));
+    frame(time);
+}
 
+void MatPreview::updateFile(Renderer& renderer, Assets& assets, const std::string& path, f64 time) {
+    if (!available()) return;
+    m_file = true;
+    begin(renderer, path);
+    const matgraph::PreviewTexture texture = [&assets](const std::string& map, const std::string& kind) {
+        return assets.previewTexture(map, kind == "data" ? 1 : kind == "normal" ? 2 : 0);
+    };
+    std::ifstream in(path, std::ios::binary);
+    const std::string text(std::istreambuf_iterator<char>(in), {});
+    std::string prelude, error;
+    std::error_code ec;
+    const auto written = fs::last_write_time(path, ec).time_since_epoch().count(); // a save recompiles, also of an include-only change
+    std::string include = path;
+    std::replace(include.begin(), include.end(), '\\', '/');
+    if (!matgraph::filePrelude(text, texture, prelude, error)) m_error = error;
+    else
+        start("// " + std::to_string(written) + "\n" + prelude + "#include \"Surface.hlsli\"\n#include \"" + include + "\"\n", {});
+    frame(time);
+}
+
+void MatPreview::frame(f64 time) {
     // The frame: a neutral studio light, the camera a little above
     const f32 fov = 0.6f, distance = 1.25f / std::sin(fov * 0.5f), pitch = m_flat ? 0.9f : 0.25f;
     const Vec3 eye{0.0f, std::sin(pitch) * distance, -std::cos(pitch) * distance};

@@ -20,7 +20,7 @@ public:
     // The window has the keyboard: the scene's shortcuts (Delete, Ctrl+Z) stay off
     bool focused() const { return m_focused; }
     bool openGraph(const std::string& project, const std::string& name); // --graph
-    bool hasGraph() const { return !m_name.empty(); }
+    bool hasGraph() const { return !m_name.empty() && m_shader.empty(); }
     void save(); // the graph, and its shader when the graph makes one
 
 private:
@@ -29,6 +29,9 @@ private:
     void drawNode(Renderer& renderer, matgraph::Node& node);
     void drawCode(Renderer& renderer);
     void drawCustom();
+    void openShader(const std::string& project, const std::string& name); // a hand-written one, to look at
+    void drawShader(Renderer& renderer, Assets& assets, f64 time);
+    std::string m_shader, m_shaderText; // the hand-written file on screen ("" = a graph)
     int m_codeNode = 0; // the custom node whose code is shown
     MatPreview m_preview;
     void reset(const matgraph::Graph& graph);

@@ -326,6 +326,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"Sphere", "구"},
     {"Plane", "평면"},
     {"Node preview", "노드 미리보기"},
+    {"Written by hand", "직접 작성"},
+    {"Edit the file in a code editor: the preview follows each save.", "코드 편집기에서 파일을 고치세요. 저장할 때마다 미리보기가 따라옵니다."},
     {"Custom HLSL", "커스텀 HLSL"},
     {"Custom HLSL: a, b, c, d, input", "커스텀 HLSL: a, b, c, d, input"},
     {"What the code returns (click to change)", "코드가 돌려주는 값 (눌러서 바꾸기)"},

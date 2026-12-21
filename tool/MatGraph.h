@@ -71,6 +71,9 @@ struct PreviewSlot {
 // the shader can show; the caller declares SurfaceParams { float pick; }
 bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview = nullptr,
               std::vector<PreviewSlot>* slots = nullptr);
+// A hand-written surface shader has no material either: the SurfaceParams of its //@param lines (the rules of module-render
+// SurfaceParams.cpp), filled with their defaults. prelude goes before Surface.hlsli ("" without parameters)
+bool filePrelude(const std::string& source, const PreviewTexture& texture, std::string& prelude, std::string& error);
 // The first line of every generated file: a file without it is somebody's own and is never overwritten
 std::string generatedMarker(const std::string& name);
 

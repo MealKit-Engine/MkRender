@@ -81,6 +81,7 @@ if(MKRENDER_BUILD_TESTS)
     # The material graph: file, links, generated HLSL (tests/MatGraphTest.cpp)
     add_executable(mkrender_matgraph_test ../tests/MatGraphTest.cpp MatGraph.cpp)
     target_include_directories(mkrender_matgraph_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(mkrender_matgraph_test PRIVATE cxx_std_20) # links neither mkrhi nor mkrender, which would carry it
     if(MSVC)
         target_compile_options(mkrender_matgraph_test PRIVATE /W4 /permissive- /utf-8)
     else()

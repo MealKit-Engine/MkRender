@@ -2,6 +2,7 @@
 
 // The Material Graph window: edits assets/shaders/<name>.matgraph (MatGraph.h) and writes <name>.surface.hlsl beside it on save.
 // The MealKit editor hot reloads that file, so a running editor shows the material as it is saved
+#include "MatCost.h"
 #include "MatGraph.h"
 #include "MatPreview.h"
 
@@ -34,6 +35,8 @@ private:
     std::string m_shader, m_shaderText; // the hand-written file on screen ("" = a graph)
     int m_codeNode = 0; // the custom node whose code is shown
     MatPreview m_preview;
+    MatCost m_cost; // after m_preview: its compile ends before the preview removes the temp folder
+    void drawCost();
     void reset(const matgraph::Graph& graph);
     void step(std::vector<std::string>& from, std::vector<std::string>& to); // undo, redo
 

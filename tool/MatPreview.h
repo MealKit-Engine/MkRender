@@ -16,6 +16,10 @@ namespace mkrender::tool {
 
 class Assets;
 
+// The preview and cost compiles (MatGraphPanel, MatCost): source + Forward.hlsl, one lighting model, with this build's DXC.
+// Files are named <name>.* in this run's temp folder. listing (when given) = DXC's disassembly. Empty result: log says why
+std::vector<u8> compileSurface(const std::string& source, const std::string& name, u32 model, std::string& log, std::string* listing = nullptr);
+
 class MatPreview {
 public:
     ~MatPreview();

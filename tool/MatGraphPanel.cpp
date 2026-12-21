@@ -249,6 +249,10 @@ void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
         ImGui::Unindent(width - ImGui::CalcTextSize(k.out[o].name).x);
         ImNodes::EndOutputAttribute();
     }
+    if (const matgraph::ShaderCounts* cost = m_cost.node(n.id)) {
+        ImGui::TextDisabled(tr("%d instr, %d samples"), cost->instructions, cost->samples);
+        ImGui::SetItemTooltip("%s", tr("This node and everything feeding it, added to the plain material"));
+    }
     if (m_preview.hasNode(n.id)) {
         const bool closed = m_closed.count(n.id) > 0;
         ImGui::PushID(n.id);
@@ -344,6 +348,25 @@ void MatGraphPanel::drawShader(Renderer& renderer, Assets& assets, f64 time) {
     ImGui::EndChild();
 }
 
+// The graph's total against the project's surface shader budgets (the editor warns past them)
+void MatGraphPanel::drawCost() {
+    const matgraph::ShaderCounts* cost = m_cost.total();
+    if (!cost) {
+        ImGui::TextDisabled("%s", m_cost.busy() ? tr("Counting cost...") : tr("Cost: not available"));
+        return;
+    }
+    const auto line = [](const char* format, int value, int budget) {
+        const bool over = budget > 0 && value > budget;
+        if (over) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.35f, 1.0f));
+        if (budget > 0) ImGui::Text("%s: %d / %d", format, value, budget);
+        else ImGui::Text("%s: %d", format, value);
+        if (over) ImGui::PopStyleColor();
+    };
+    line(tr("Instructions"), cost->instructions, m_cost.instructionBudget());
+    ImGui::SameLine();
+    line(tr("Texture samples"), cost->samples, m_cost.sampleBudget());
+}
+
 // The code of the custom node picked last
 void MatGraphPanel::drawCustom() {
     const auto it = m_graph.nodes.find(m_codeNode);
@@ -365,6 +388,7 @@ void MatGraphPanel::drawCode(Renderer& renderer) {
         ImGui::PopStyleColor();
     }
     if (!m_notice.empty()) ImGui::TextWrapped("%s", m_notice.c_str());
+    drawCost();
     drawCustom();
     ImGui::InputTextMultiline("##code", m_code.data(), m_code.size() + 1, ImVec2(-1.0f, -1.0f), ImGuiInputTextFlags_ReadOnly);
 }
@@ -402,6 +426,7 @@ void MatGraphPanel::draw(Renderer& renderer, Assets& assets, const std::string& 
                 if (!matgraph::generate(m_graph, m_name, m_code, m_error)) m_code.clear();
                 const float codeWidth = font * 22.0f;
                 m_preview.update(renderer, assets, m_graph, time);
+                if (MatPreview::available()) m_cost.update(m_graph, m_last, project);
                 if (ImGui::BeginChild("canvas", ImVec2(ImGui::GetContentRegionAvail().x - codeWidth, 0.0f))) drawCanvas(renderer);
                 ImGui::EndChild();
                 ImGui::SameLine();

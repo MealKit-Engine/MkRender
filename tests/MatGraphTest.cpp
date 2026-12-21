@@ -38,6 +38,16 @@ int main(int argc, char** argv) {
     CHECK(generate(bumpy, "a", tilted, error));
     CHECK(tilted.find("//@param normal bumps") != std::string::npos && tilted.find("sampleNormal(input.params.bumps") != std::string::npos);
 
+    // Cost: DXC's listing counted as the editor counts it, and a node's shader keeps only what feeds it
+    const ShaderCounts counted = countShader("%1 = OpTypeVoid\n %PSMain = OpFunction %void None %3\n %5 = OpLabel\n %6 = OpImageSampleImplicitLod %v\n OpReturn\n OpFunctionEnd\n");
+    CHECK(counted.instructions == 2 && counted.samples == 1);
+    std::string only;
+    CHECK(generate(g, "a", only, error, nullptr, nullptr, noise));
+    CHECK(only.find("mkNoise") != std::string::npos && only.find("lerp(") == std::string::npos && only.find("s.emissive += ") != std::string::npos);
+    std::string loads;
+    CHECK(filePrelude("//@param float a 1\n//@param color b 1 1 1\n", none, loads, error, true));
+    CHECK(loads.find("p.a = v[0].x;") != std::string::npos && loads.find("p.b = v[0].yzw;") != std::string::npos);
+
     // Node previews: a node not connected to the output has one too, the output and typed values don't
     Graph loose = newGraph();
     const int number = loose.add("float", 0, 0), lone = loose.add("fresnel", 0, 0);

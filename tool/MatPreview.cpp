@@ -67,50 +67,59 @@ MatPreview::~MatPreview() {
     }
 }
 
-// On the thread: touches only m_bytes and m_log, then m_done
-void MatPreview::compile(std::string source) {
+std::vector<u8> compileSurface(const std::string& source, const std::string& name, u32 model, std::string& log, std::string* listing) {
     std::error_code ec;
     const fs::path& folder = workFolder();
     fs::create_directories(folder, ec);
-    const std::string wrapper = (folder / "preview.hlsl").string();
+    const std::string wrapper = (folder / (name + ".hlsl")).string(), out = (folder / (name + ".bin")).string();
     std::ofstream(wrapper, std::ios::binary) << source << "#define MK_SURFACE 1\n#include \"Forward.hlsl\"\n";
-    for (u32 model = 0; model < kLightingModelCount; ++model) {
-        const std::string out = (folder / ("preview" + std::to_string(model) + ".bin")).string();
-        const std::string dxc = dxcPath(), include = shaderDir().string(), define = "LIGHTING_MODEL=" + std::to_string(model);
-        std::vector<std::string> words = {dxc, "-nologo", "-T", "ps_6_6", "-E", "PSMain"};
+    const std::string dxc = dxcPath(), include = shaderDir().string(), define = "LIGHTING_MODEL=" + std::to_string(model);
+    std::vector<std::string> words = {dxc, "-nologo", "-T", "ps_6_6", "-E", "PSMain"};
 #ifdef MATGRAPH_DXC_FLAGS
-        const std::string flags = MATGRAPH_DXC_FLAGS;
-        for (size_t at = 0; at < flags.size();) {
-            const size_t end = std::min(flags.find(' ', at), flags.size());
-            if (end > at) words.push_back(flags.substr(at, end - at));
-            at = end + 1;
-        }
+    const std::string flags = MATGRAPH_DXC_FLAGS;
+    for (size_t at = 0; at < flags.size();) {
+        const size_t end = std::min(flags.find(' ', at), flags.size());
+        if (end > at) words.push_back(flags.substr(at, end - at));
+        at = end + 1;
+    }
 #endif
-        for (const std::string& w : {std::string("-D"), define, std::string("-I"), include, std::string("-Fo"), out, wrapper}) words.push_back(w);
-        std::vector<const char*> args;
-        for (const std::string& w : words) args.push_back(w.c_str());
-        args.push_back(nullptr);
+    for (const std::string& w : {std::string("-D"), define, std::string("-I"), include, std::string("-Fo"), out, wrapper}) words.push_back(w);
+if (listing) words.insert(words.end() - 1, {"-Fc", (folder / (name + ".txt")).string()});
+    std::vector<const char*> args;
+    for (const std::string& w : words) args.push_back(w.c_str());
+    args.push_back(nullptr);
 
-        const SDL_PropertiesID props = SDL_CreateProperties();
-        SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(args.data()));
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-        SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
-        SDL_Process* process = SDL_CreateProcessWithProperties(props);
-        SDL_DestroyProperties(props);
-        int code_ = -1;
-        if (process) {
-            size_t size = 0;
-            void* text = SDL_ReadProcess(process, &size, &code_);
-            if (code_ != 0 && text) m_log.assign(static_cast<const char*>(text), size);
-            SDL_free(text);
-            SDL_DestroyProcess(process);
-        } else
-            m_log = SDL_GetError();
-        m_bytes[model].clear();
-        if (code_ == 0) {
-            std::ifstream in(out, std::ios::binary);
-            m_bytes[model].assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    const SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(args.data()));
+    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    SDL_Process* process = SDL_CreateProcessWithProperties(props);
+    SDL_DestroyProperties(props);
+    int code_ = -1;
+    if (process) {
+        size_t size = 0;
+        void* text = SDL_ReadProcess(process, &size, &code_);
+        if (code_ != 0 && text) log.assign(static_cast<const char*>(text), size);
+        SDL_free(text);
+        SDL_DestroyProcess(process);
+    } else
+        log = SDL_GetError();
+    std::vector<u8> bytes;
+    if (code_ == 0) {
+        std::ifstream in(out, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (listing) {
+            std::ifstream text(folder / (name + ".txt"), std::ios::binary);
+            listing->assign(std::istreambuf_iterator<char>(text), std::istreambuf_iterator<char>());
         }
+    }
+    return bytes;
+}
+
+// On the thread: touches only m_bytes and m_log, then m_done
+void MatPreview::compile(std::string source) {
+    for (u32 model = 0; model < kLightingModelCount; ++model) {
+        m_bytes[model] = compileSurface(source, "preview", model, m_log);
         if (m_bytes[model].empty()) break;
     }
     m_done = true;

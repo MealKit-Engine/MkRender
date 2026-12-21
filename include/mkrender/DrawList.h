@@ -119,6 +119,10 @@ public:
     void submit(Renderer& renderer) const {
         renderer.noteMainList(*this); // probe volume GI draws this list again from the probes
         renderer.drawShadows(*this); // shadow maps first (before binding the main view)
+        if (renderer.beginReflection(*this)) { // planar reflection: the solid part again, mirrored
+            drawSolid(renderer);
+            renderer.endReflection();
+        }
         const Frustum& frustum = renderer.frustum();
         cullInstances(renderer, m_buckets, m_buckets.size(), frustum, [&](size_t mesh) { return renderer.meshBounds(static_cast<MeshId>(mesh)); }, m_cull);
         // Front to back so early depth rejects hidden pixels (overdraw is the main pixel cost on integrated graphics):
@@ -153,17 +157,7 @@ public:
         size_t translucent = 0; // the first translucent bucket in m_order (rank 2)
         for (; translucent < m_order.size() && m_order[translucent].rank < 2; ++translucent) drawBucket(renderer, m_order[translucent].mesh);
         if (probeFace) return; // the probe faces see the static scene: no skinned meshes, sprites, particles or screen space passes
-        for (const SkinnedItem& item : m_skinned) {
-            const BoundingSphere b = renderer.meshBounds(item.mesh);
-            const InstanceData& inst = item.instance;
-            const Vec3 s = inst.scale;
-            const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
-            const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
-            if (frustum.sphereVisible(c, b.radius * scale * kSkinnedBoundsScale + b.margin))
-                renderer.drawSkinned(item.mesh, inst, bones(item), item.boneCount, item.prevFirstBone != ~0u ? m_bones.data() + item.prevFirstBone : nullptr);
-            else
-                renderer.addCulled(1);
-        }
+        submitSkinned(renderer, frustum);
         renderer.drawAmbientOcclusion(); // no-op while off
         renderer.drawContactShadows();   // likewise
         renderer.drawLightShafts();      // likewise
@@ -181,6 +175,27 @@ public:
     const std::vector<std::vector<InstanceData>>& buckets() const { return m_buckets; }
 
 private:
+    // Opaque and alpha clip buckets and the skinned meshes, culled by the renderer's current frustum (the planar reflection's view)
+    void drawSolid(Renderer& renderer) const {
+        const Frustum& frustum = renderer.frustum();
+        cullInstances(renderer, m_buckets, m_buckets.size(), frustum, [&](size_t mesh) { return renderer.meshBounds(static_cast<MeshId>(mesh)); }, m_cull);
+        for (size_t mesh = 0; mesh < m_buckets.size(); ++mesh)
+            if (!m_cull.visible[mesh].empty() && !renderer.meshBlend(static_cast<MeshId>(mesh))) drawBucket(renderer, static_cast<u32>(mesh));
+        submitSkinned(renderer, frustum);
+    }
+    void submitSkinned(Renderer& renderer, const Frustum& frustum) const {
+        for (const SkinnedItem& item : m_skinned) {
+            const BoundingSphere b = renderer.meshBounds(item.mesh);
+            const InstanceData& inst = item.instance;
+            const Vec3 s = inst.scale;
+            const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
+            const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
+            if (frustum.sphereVisible(c, b.radius * scale * kSkinnedBoundsScale + b.margin))
+                renderer.drawSkinned(item.mesh, inst, bones(item), item.boneCount, item.prevFirstBone != ~0u ? m_bones.data() + item.prevFirstBone : nullptr);
+            else
+                renderer.addCulled(1);
+        }
+    }
     void drawBucket(Renderer& renderer, u32 mesh) const {
         const auto& visible = m_cull.visible[mesh];
         renderer.drawInstances(static_cast<MeshId>(mesh), visible.data(), static_cast<u32>(visible.size()));

@@ -453,7 +453,8 @@ struct Shot {
     bool ssr = false;             // 3D: Renderer::setScreenSpaceReflections(true): the floor and the glossy boxes show what is on screen
     bool shadowCache = false;     // 3D: Renderer::setShadowCache(true): the same picture as lit_pbr, with atlas draws skipped
     bool water = false;           // 3D: a kMaterialWater sheet (vertex waves, detail normals, depth color, foam where the boxes and balls pierce it) over the floor
-    u32 waterCase = 0;            // with water: 1 = ripples on the sheet, 2 = the camera below the sheet, looking up
+    u32 waterCase = 0;            // with water: 1 = ripples on the sheet, 2 = the camera below the sheet, looking up, 3 = a water area with planar
+                                  // reflection, 4 = the same area with a current, caustics and a wet band
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -496,6 +497,8 @@ constexpr Shot kShots[] = {
     {"water", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true},
     {"water_ripples", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true, 1},
     {"water_under", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true, 2},
+    {"water_reflect", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true, 3},
+    {"water_flow", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true, 4},
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"skin_mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, 2},
     {"skin_mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, 2},
@@ -583,6 +586,21 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.cameraForward = normalize(target - eye);
         f.fogColor = {0.01f, 0.09f, 0.12f};
         f.fogDensity = 0.12f;
+    }
+    if (shot.waterCase == 3) { // low over the water, where reflections are strong
+        const Vec3 eye{4.6f, 1.5f, -6.2f}, target{0.0f, 0.6f, 0.0f};
+        const f32 aspect3 = static_cast<f32>(kWidth) / static_cast<f32>(kHeight);
+        f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(60.0f * kPi / 180.0f, aspect3, 0.05f, 200.0f);
+        f.cameraPos = eye;
+        f.cameraForward = normalize(target - eye);
+    }
+    if (shot.waterCase == 3 || shot.waterCase == 4) {
+        static const WaterArea still{{-6.0f, -0.5f, -6.0f}, {6.0f, 0.6f, 6.0f}, {}, 0.0f, 0.0f};
+        static const WaterArea moving{{-6.0f, -0.5f, -6.0f}, {6.0f, 0.6f, 6.0f}, {1.5f, 0.0f, 0.5f}, 1.0f, 0.35f};
+        f.waterAreas = shot.waterCase == 3 ? &still : &moving;
+        f.waterAreaCount = 1;
+        f.planarReflection = shot.waterCase == 3;
+        f.reflectionHeight = 0.6f;
     }
     f.debugView = shot.view;
     f.time = shot.glowTime >= 0.0f ? shot.glowTime : shot.water ? 3.0f : 0.0f; // wind and anything time based stay still, except the pulse shots

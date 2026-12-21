@@ -43,7 +43,7 @@ struct Instance // 64 bytes (render::InstanceData)
     uint prevRotation; // 10:10:10 snorm xyz (render::packRotation)
 };
 
-struct FrameConstants // 848 bytes (Renderer.cpp FrameConstants)
+struct FrameConstants // 880 bytes (Renderer.cpp FrameConstants)
 {
     float4x4 viewProj;
     float4 cameraPos;
@@ -75,8 +75,10 @@ struct FrameConstants // 848 bytes (Renderer.cpp FrameConstants)
     float4 giSpacing;     // xyz = distance between probes
     uint4 giGrid;         // x = probe buffer (g_buffers index + 1, 0 = off), yzw = probes along x, y, z
     float4 shadowOrigin;  // xyz = the camera the cascades were planned for (the main view's, also in the probe faces)
-    uint4 water;          // x = water ripple table ring offset, y = count (32-byte entries: position xyz, age, strength, 3 spare)
+    uint4 water;          // x = water ripple table ring offset, y = count (32-byte entries: position xyz, age, strength, 3 spare); z = water area table ring offset, w = count (48-byte entries: min xyz, caustics, max xyz, wet band, flow xyz, 0)
     float4 waterView;     // the view's viewport in scene target pixels x, y, width, height
+    uint4 water2;         // x = planar reflection texture (bindless index + 1, 0 = none)
+    float4 waterPlane;    // x = mirror height, y = 1 in the mirrored pass (pixels below the height are dropped)
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
@@ -159,6 +161,8 @@ FrameConstants loadFrame()
     f.shadowOrigin = loadFloat4(b, o + 800);
     f.water = b.Load4(o + 816);
     f.waterView = loadFloat4(b, o + 832);
+    f.water2 = b.Load4(o + 848);
+    f.waterPlane = loadFloat4(b, o + 864);
     return f;
 }
 
@@ -1068,9 +1072,110 @@ float4 finishColor(FrameConstants frame, VSOutput input, float3 color)
     return float4(lerp(lerp(frame.fogColor.rgb, color, fog), frame.screenTint.rgb, frame.screenTint.a), 1.0);
 }
 
+// Water areas (render::WaterArea)
+struct WaterBody
+{
+    float3 lo, hi, flow;
+    float caustics, wetBand;
+};
+WaterBody loadWaterBody(FrameConstants frame, uint i)
+{
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    uint o = frame.water.z + i * 48;
+    float4 a = loadFloat4(b, o), c = loadFloat4(b, o + 16), d = loadFloat4(b, o + 32);
+    WaterBody w;
+    w.lo = a.xyz;
+    w.caustics = a.w;
+    w.hi = c.xyz;
+    w.wetBand = c.w;
+    w.flow = d.xyz;
+    return w;
+}
+
+// The thin bright web that waves focus on a bed: two ridged noise layers drifting apart, 0..1
+float causticWeb(float2 q, float t)
+{
+    float a = 1.0 - abs(valueNoise(float3(q * 1.7 + float2(0.21, 0.13) * t, t * 0.55)) * 2.0 - 1.0);
+    float b = 1.0 - abs(valueNoise(float3(q.yx * 2.3 - float2(0.17, 0.23) * t, t * 0.7 + 7.3)) * 2.0 - 1.0);
+    float web = a * b;
+    web *= web;
+    return web * web;
+}
+
+// The current at a point: areas blend across their shared edges, so neighbors with different currents don't seam
+float3 waterCurrent(FrameConstants frame, float3 p)
+{
+    float3 flow = 0.0;
+    float total = 0.0;
+    for (uint i = 0; i < frame.water.w; ++i)
+    {
+        WaterBody w = loadWaterBody(frame, i);
+        if (p.y > w.hi.y + 0.6 || p.y < w.lo.y - 0.5)
+            continue;
+        float2 inside = min(p.xz - w.lo.xz, w.hi.xz - p.xz);
+        float share = saturate(0.5 + min(inside.x, inside.y) / 2.0);
+        flow += w.flow * share;
+        total += share;
+    }
+    return total > 0.0 ? flow / total : 0.0;
+}
+
+// Something carried by a current can't be shifted by flow * time (it would tear where the flow varies): two copies, each shifted for at most
+// kFlowPeriod seconds and faded out as it starts over. Returns the two positions; the result is lerp(at second, at first, weight)
+static const float kFlowPeriod = 3.0;
+float waterCarried(float2 xz, float2 flow, float t, out float2 first, out float2 second)
+{
+    float a = frac(t / kFlowPeriod), b = frac(t / kFlowPeriod + 0.5);
+    first = xz - flow * (a * kFlowPeriod);
+    second = xz - flow * (b * kFlowPeriod) + float2(1.37, 2.71);
+    return 1.0 - abs(2.0 * a - 1.0);
+}
+
+// What water does to a surface point near or under it: moving light (the sun's color), and wet surfaces darker and glossier
+void waterSurroundings(inout FrameConstants frame, float3 p, inout float3 albedo, inout float roughness)
+{
+    for (uint i = 0; i < frame.water.w; ++i)
+    {
+        WaterBody w = loadWaterBody(frame, i);
+        const float margin = 0.06; // the walls of a pool are on the box's faces
+        float above = p.y - w.hi.y;
+        if (p.x < w.lo.x - margin || p.x > w.hi.x + margin || p.z < w.lo.z - margin || p.z > w.hi.z + margin || p.y < w.lo.y - 0.5 ||
+            above > w.wetBand)
+            continue;
+        if (w.wetBand > 0.0)
+        {
+            float wet = above <= 0.0 ? 1.0 : 1.0 - smoothstep(0.6, 1.0, above / w.wetBand);
+            albedo *= lerp(1.0, 0.6, wet);
+            if (above > 0.0)
+                roughness = lerp(roughness, min(roughness, 0.12), wet);
+        }
+        if (w.caustics > 0.0 && above < 0.0)
+        {
+            float depth = -above;
+            float3 l = frame.sunDir.xyz;
+            float2 q = p.xz + l.xz / max(l.y, 0.35) * depth; // where the sun's ray entered the surface
+            float2 flow = waterCurrent(frame, p).xz;
+            float web;
+            if (dot(flow, flow) > 0.0025)
+            {
+                float2 first, second;
+                float weight = waterCarried(q, flow, frame.wind.w, first, second);
+                web = lerp(causticWeb(second, frame.wind.w), causticWeb(first, frame.wind.w), weight);
+            }
+            else
+                web = causticWeb(q, frame.wind.w);
+            float fade = w.caustics * saturate(depth / 0.15) * exp(-depth * 0.22);
+            frame.sunColor.rgb *= 1.0 + fade * (web * 5.0 - 0.35);
+        }
+        return;
+    }
+}
+
 float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
 {
     FrameConstants frame = loadFrame();
+    if (frame.waterPlane.y > 0.0 && input.worldPos.y < frame.waterPlane.x - 0.03) // the mirrored pass: only what is above the surface
+        discard;
     Material mat = loadMaterial(frame, input.material);
     // Meshes with a double-sided material are drawn without culling: other materials of the mesh still drop their back faces
     if (!isFront && !(mat.features & kMaterialDoubleSided))
@@ -1144,6 +1249,9 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         float checker = fmod(abs(cell.x + cell.y), 2.0);
         albedo *= lerp(1.0, 0.85, checker);
     }
+
+    if (pc.debugView == 0u && frame.water.w != 0u)
+        waterSurroundings(frame, input.worldPos, albedo, roughness);
 
     float3 l = frame.sunDir.xyz;
     float halfLambert = dot(n, l) * 0.5 + 0.5;
@@ -1429,6 +1537,19 @@ float4 waterUnderside(FrameConstants frame, Material mat, VSOutput input, float3
     return float4(lerp(frame.fogColor.rgb, color, fogTransmittance(frame, p)), 1.0);
 }
 
+// The two detail normal layers, scrolling in different directions (scroll = time * the material's speed)
+float2 waterFlowDetail(Material mat, float2 uv, float scroll)
+{
+    return waterDetail(mat, uv + float2(0.8, 0.6) * scroll) + waterDetail(mat, uv * 1.73 + float2(-0.6, 0.8) * (scroll * 1.3) + 0.37);
+}
+
+// Foam drawn out along a current
+float waterStreak(float2 xz, float2 along, float t)
+{
+    float2 q = float2(dot(xz, along) * 0.45, dot(xz, float2(-along.y, along.x)) * 2.4);
+    return smoothstep(0.66, 0.86, valueNoise(float3(q, t * 0.12)));
+}
+
 float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
 {
     const float3 p = input.worldPos;
@@ -1441,8 +1562,17 @@ float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
     const float depthScale = max(mat.outlineWidth, 0.01);
 
     // Normal: the wave slope from the vertex shader plus two detail layers scrolling in different directions and scales (fading out with distance: no shimmer far away)
-    float2 uv = p.xz / tiling;
-    float2 detail = waterDetail(mat, uv + float2(0.8, 0.6) * (t * flow)) + waterDetail(mat, uv * 1.73 + float2(-0.6, 0.8) * (t * flow * 1.3) + 0.37);
+    const float3 current = waterCurrent(frame, p);
+    const float speed = length(current.xz);
+    float2 detail;
+    if (speed > 0.05)
+    {
+        float2 first, second;
+        float weight = waterCarried(p.xz, current.xz, t, first, second);
+        detail = lerp(waterFlowDetail(mat, second / tiling, t * flow), waterFlowDetail(mat, first / tiling, t * flow), weight);
+    }
+    else
+        detail = waterFlowDetail(mat, p.xz / tiling, t * flow);
     float3 nb = normalize(input.normal);
     float3 n = normalize(float3(nb.x + detail.x * 0.5 * mat.normalScale * saturate(1.2 - dist / 120.0), nb.y, nb.z + detail.y * 0.5 * mat.normalScale * saturate(1.2 - dist / 120.0)));
     float crest = 0.0;
@@ -1487,6 +1617,13 @@ float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
     float3 r = reflect(-v, n);
     r.y = abs(r.y);
     float3 sky = hasReflection(frame, input.probe) ? reflection(frame, r, roughness, input.probe) : lerp(frame.groundColor.rgb, frame.skyColor.rgb, saturate(r.y * 0.5 + 0.5));
+    if (frame.water2.x != 0u && abs(p.y - frame.waterPlane.x) < 0.6) // planar reflection, bent by the waves (its v is mirrored)
+    {
+        float2 at = (input.position.xy - frame.waterView.xy) / frame.waterView.zw;
+        at.y = 1.0 - at.y;
+        float4 mirrored = mkSampleLevel2D(frame.water2.x - 1u, g_linearClamp, clamp(at + n.xz * 0.05, 0.002, 0.998), 0);
+        sky = mirrored.rgb; // the pass draws the sky too
+    }
     float3 refl = sky * (fres * reflStrength);
 
     // Sun glint: GGX (the roughness is floored so the highlight does not turn into a fire fly), times the sun's shadow
@@ -1507,6 +1644,13 @@ float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
         foam = saturate((shore * lap - (1.0 - nz) * 0.55) * 3.0) * foamStrength;
     }
     foam = max(foam, saturate(crest * 0.9)); // a light line on a ripple's crest
+    if (speed > 0.05) // foam streaks drawn out along the current
+    {
+        float2 first, second;
+        float weight = waterCarried(p.xz, current.xz, t, first, second);
+        float streak = lerp(waterStreak(second, current.xz / speed, t), waterStreak(first, current.xz / speed, t), weight);
+        foam = max(foam, streak * saturate(speed / 1.5) * 0.5);
+    }
     float3 foamColor = float3(0.92, 0.95, 0.95) * (light * 0.8 + 0.12); // a faint floor so the shoreline still reads on a night map
 
     // Premultiplied: the body is weighted by its opacity, the reflection, glint and foam are added on top
@@ -1558,6 +1702,8 @@ float4 PSMagic(VSOutput input) : SV_Target
 float4 PSOutline(VSOutput input) : SV_Target
 {
     FrameConstants frame = loadFrame();
+    if (frame.waterPlane.y > 0.0 && input.worldPos.y < frame.waterPlane.x - 0.03)
+        discard;
     Material mat = loadMaterial(frame, input.material);
     float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
     if (mat.alphaCutoff > 0.0 && base.a < mat.alphaCutoff)

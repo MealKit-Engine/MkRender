@@ -181,6 +181,16 @@ struct Ripple {
 };
 inline constexpr u32 kMaxRipplesPerFrame = 32;
 
+// A body of water for the picture: a box with a flat surface at max.y (the view's copy of the game's water volumes). Surfaces inside it get what
+// is set here; the water sheet itself is a kMaterialWater mesh. View only
+struct WaterArea {
+    Vec3 min, max;
+    Vec3 flow;            // m/s: the sheet's detail waves, foam streaks and the caustics move with it
+    f32 caustics = 0.0f;  // moving light pattern of the sun on surfaces under the surface (0 = off, 1 = clear)
+    f32 wetBand = 0.0f;   // surfaces under the surface and up to this many meters above it look wet: darker, and glossy above (0 = off)
+};
+inline constexpr u32 kMaxWaterAreas = 8; // further ones are ignored
+
 // Screen area (pixels) to draw 3D in. Whole window if width is 0.
 struct Viewport {
     f32 x = 0.0f, y = 0.0f, width = 0.0f, height = 0.0f;
@@ -328,6 +338,14 @@ struct FrameParams {
     // Water ripples (caller's memory, read only during beginFrame/drawToTarget)
     const Ripple* ripples = nullptr;
     u32 rippleCount = 0;
+    // Water areas (caller's memory, read only during beginFrame/drawToTarget)
+    const WaterArea* waterAreas = nullptr;
+    u32 waterAreaCount = 0;
+    // Planar reflection: the solid scene (no translucents, sprites, particles, shadows or screen effects) is drawn a second time at half
+    // resolution, mirrored at world height reflectionHeight, and water surfaces near that height show it. Main view only, only while a water
+    // mesh is in the frustum and the camera is above the height, quality level High. Costs one more scene pass
+    bool planarReflection = false;
+    f32 reflectionHeight = 0.0f;
     PostParams post; // not used in view modes (colors as is)
 };
 
@@ -599,6 +617,10 @@ public:
     // Shadow pass: DrawList::submit calls it before the main view 3D (once per frame; does nothing if shadows are off).
     // All instances before frustum culling cast shadows (filtered per cascade by the light-space box)
     void drawShadows(const DrawList& list);
+    // Planar reflection (FrameParams::planarReflection), called by DrawList::submit after the shadows: true when the mirrored pass is now open
+    // (draw the solid part of the list, then endReflection)
+    bool beginReflection(const DrawList& list);
+    void endReflection();
 
     // If false, this frame isn't drawn (minimized etc.).
     bool beginFrame(const FrameParams& params);

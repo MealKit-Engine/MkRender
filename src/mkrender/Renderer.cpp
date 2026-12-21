@@ -110,10 +110,12 @@ struct FrameConstants {
     f32 giSpacing[4];     // distance between probes xyz, 0
     u32 giGrid[4];        // probe buffer (g_buffers index + 1, 0 = off), probes along x, y, z
     f32 shadowOrigin[4];  // the camera the sun shadow cascades were planned for (cascade selection: forward distance from here), 0. The probe faces use the main view's
-    u32 water[4];         // water ripple table ring offset, count, 0, 0
+    u32 water[4];         // water ripple table ring offset, count, water area table ring offset, count
     f32 waterView[4];     // the view's viewport in scene target pixels x, y, width, height (water refraction)
+    u32 water2[4];        // planar reflection texture (bindless index + 1, 0 = none), 0, 0, 0
+    f32 waterPlane[4];    // planar reflection: mirror height, 1 in the mirrored pass (pixels below the height are dropped), 0, 0
 };
-static_assert(sizeof(FrameConstants) == 848);
+static_assert(sizeof(FrameConstants) == 880);
 
 // Push constants of shaders/LightCull.hlsl (CullPush)
 struct CullPush {
@@ -660,6 +662,7 @@ struct Renderer::Impl {
         mkrhi::RenderTarget display; // the target post reads instead of scene when set (the TAA resolve output; main view, this frame only)
         mkrhi::RenderTarget bloom[kBloomLevels];
         mkrhi::RenderTarget refraction; // the scene color as it was before a water draw (made when water is first drawn in this chain)
+        mkrhi::RenderTarget reflection; // the mirrored scene of planar reflection, half size (main view, made when first asked for)
         u32 width = 0, height = 0;
         u32 bloomSize[kBloomLevels][2] = {};
         f32 exposureScale = 1.0f; // the last runPost: what pixelInspect reports
@@ -744,6 +747,13 @@ struct Renderer::Impl {
     f32 sceneClear[4] = {};
     f32 sceneViewport[4] = {};
     PostChain* sceneChain = nullptr; // the chain whose scene target is being drawn
+    bool reflectionPending = false; // this frame's mirrored pass hasn't been drawn yet
+    bool reflectionClip = false;    // writeFrameConstants: the constants of the mirrored pass
+    u64 reflectionFrameOffset = 0, savedFrameOffset = 0;
+    Mat4 reflectionViewProj{};
+    Frustum savedFrustum{};
+    Vec3 savedCameraPos{}, savedCameraForward{};
+    bool savedClusters = false;
     f32 viewRect[4] = {};            // the viewport of the next writeFrameConstants' view in scene target pixels (FrameConstants::waterView)
     bool sceneSky = false;
     FrameParams sceneParams; // environment seen by drawSky (pointer fields aren't used)
@@ -1612,7 +1622,34 @@ bool Renderer::beginFrame(const FrameParams& p) {
     m->normalDraws.clear();
     m->mainShadowValid = false;
     m->localShadows.clear();
+    m->reflectionPending = false;
+    if (p.planarReflection && m->waterMaterials && m->quality >= 2 && m->debugView == DebugView::None && p.cameraPos.y > p.reflectionHeight) {
+        const u32 w = std::max(1u, m->mainChain.width / 2), h = std::max(1u, m->mainChain.height / 2);
+        if (!m->mainChain.reflection) m->mainChain.reflection = m->device.createRenderTarget(w, h, mkrhi::TargetKind::Scene);
+        m->reflectionPending = static_cast<bool>(m->mainChain.reflection);
+    }
     m->writeFrameConstants(p, &m->frameOffset, true, true); // also decides shadow cascades (shadowCascades) and Forward+
+    if (m->reflectionPending) { // the mirrored view's constants (drawn by beginReflection)
+        // Mirror at the height, then flip clip y: two reflections keep the triangle winding, so culling stays as it is (the shader flips v back)
+        FrameParams rp = p;
+        Mat4 mirror{};
+        for (u32 i = 0; i < 4; ++i) mirror.m[i][i] = i == 1 ? -1.0f : 1.0f;
+        mirror.m[3][1] = 2.0f * p.reflectionHeight;
+        rp.viewProj = mirror * p.viewProj;
+        for (u32 r = 0; r < 4; ++r) rp.viewProj.m[r][1] = -rp.viewProj.m[r][1];
+        rp.cameraPos.y = 2.0f * p.reflectionHeight - p.cameraPos.y;
+        rp.cameraForward.y = -p.cameraForward.y;
+        rp.ripples = nullptr;
+        rp.rippleCount = 0;
+        const std::vector<PointLight> frameLights = m->frameLights;
+        const auto frameProbes = m->frameProbes;
+        m->reflectionClip = true;
+        m->writeFrameConstants(rp, &m->reflectionFrameOffset, false);
+        m->reflectionClip = false;
+        m->frameLights = frameLights;
+        m->frameProbes = frameProbes;
+        m->reflectionViewProj = rp.viewProj;
+    }
     m->sceneTextures = m->lastFrameTextures;
     if (m->shadowCascades || !m->localShadows.empty()) { // per cascade and per local tile, frame constants with only viewProj changed (vertex shader of the shadow pass)
         FrameParams sp = p;
@@ -1958,6 +1995,60 @@ u64 hashBytes(u64 h, const void* data, size_t bytes) {
 }
 } // namespace
 
+bool Renderer::beginReflection(const DrawList& list) {
+    if (!m || !m->inFrame || !m->reflectionPending || m->sceneBound || m->inOffscreen) return false;
+    bool water = false; // only with a water mesh on screen
+    const auto& buckets = list.buckets();
+    for (size_t mesh = 0; mesh < buckets.size() && mesh < m->meshes.size() && !water; ++mesh) {
+        if (!m->meshes[mesh].water) continue;
+        const BoundingSphere b = meshBounds(static_cast<MeshId>(mesh));
+        for (const InstanceData& inst : buckets[mesh]) {
+            const Vec3 s = inst.scale;
+            const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
+            if (m->frustum.sphereVisible(c, b.radius * std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)}) + b.margin)) {
+                water = true;
+                break;
+            }
+        }
+    }
+    if (!water) return false;
+    m->reflectionPending = false;
+    mkrhi::CommandList& cmd = m->device.cmd();
+    Impl::PostChain& chain = m->mainChain;
+    m->savedFrameOffset = m->frameOffset;
+    m->savedFrustum = m->frustum;
+    m->savedCameraPos = m->cameraPos;
+    m->savedCameraForward = m->cameraForward;
+    m->savedClusters = m->fpActive;
+    m->frameOffset = m->reflectionFrameOffset;
+    m->fpActive = false; // the mirrored view uses the per-object light picks
+    m->frustum = Frustum::fromViewProj(m->reflectionViewProj);
+    m->cameraPos.y = 2.0f * m->sceneParams.reflectionHeight - m->cameraPos.y;
+    m->cameraForward.y = -m->cameraForward.y;
+
+    const u32 w = std::max(1u, chain.width / 2), height = std::max(1u, chain.height / 2);
+    cmd.beginTarget(chain.reflection, m->sceneClear, 0.0f, false);
+    cmd.useTextures(m->sceneTextures.data(), static_cast<u32>(m->sceneTextures.size()));
+    cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(height));
+    if (m->sceneSky) m->drawSky(m->sceneParams); // the mirrored sky where nothing else is
+    cmd.setPipeline(m->scenePipeline());
+    m->sceneBound = true; // the draws go to this target (ensureScene does nothing)
+    m->inOffscreen = true;
+    return true;
+}
+
+void Renderer::endReflection() {
+    if (!m || !m->inFrame) return;
+    m->device.cmd().endTarget(m->mainChain.reflection);
+    m->sceneBound = false;
+    m->inOffscreen = false;
+    m->frameOffset = m->savedFrameOffset;
+    m->frustum = m->savedFrustum;
+    m->cameraPos = m->savedCameraPos;
+    m->cameraForward = m->savedCameraForward;
+    m->fpActive = m->savedClusters;
+}
+
 void Renderer::drawShadows(const DrawList& list) {
     if (!m || !m->inFrame || !m->shadowPending || m->sceneBound) return;
     m->shadowPending = false;
@@ -2217,6 +2308,30 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
             warnOverflow(count * sizeof(RippleGpu));
         }
     }
+    if (p.waterAreas && p.waterAreaCount) {
+        struct AreaGpu {
+            f32 min[3], caustics, max[3], wetBand, flow[3], spare;
+        };
+        static_assert(sizeof(AreaGpu) == 48);
+        AreaGpu table[kMaxWaterAreas] = {};
+        const u32 count = std::min(p.waterAreaCount, kMaxWaterAreas);
+        for (u32 i = 0; i < count; ++i) {
+            const WaterArea& a = p.waterAreas[i];
+            table[i] = {{a.min.x, a.min.y, a.min.z}, std::max(a.caustics, 0.0f), {a.max.x, a.max.y, a.max.z},
+                        std::max(a.wetBand, 0.0f), {a.flow.x, a.flow.y, a.flow.z}, 0.0f};
+        }
+        u64 areaOffset = 0;
+        if (u8* dst = device.allocUpload(count * sizeof(AreaGpu), kRingAlignment, &areaOffset)) {
+            std::memcpy(dst, table, count * sizeof(AreaGpu));
+            fc.water[2] = static_cast<u32>(areaOffset);
+            fc.water[3] = count;
+        } else {
+            warnOverflow(count * sizeof(AreaGpu));
+        }
+    }
+    fc.waterPlane[0] = p.reflectionHeight;
+    fc.waterPlane[1] = reflectionClip ? 1.0f : 0.0f;
+    if (mainView && reflectionPending) fc.water2[0] = device.textureIndex(device.renderTargetTexture(mainChain.reflection)) + 1;
     const f32 heightFog[4] = {std::max(p.heightFogDensity, 0.0f), p.heightFogBase, std::max(p.heightFogFalloff, 1e-3f),
                               std::clamp(p.heightFogMaxOpacity, 0.0f, 1.0f)};
     std::memcpy(fc.heightFog, heightFog, sizeof(heightFog));
@@ -2472,6 +2587,7 @@ const PostOptions& Renderer::postOptions() const {
 void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
     device.destroyRenderTarget(chain.scene);
     device.destroyRenderTarget(chain.refraction), chain.refraction = {};
+    device.destroyRenderTarget(chain.reflection), chain.reflection = {};
     for (mkrhi::RenderTarget& b : chain.bloom) device.destroyRenderTarget(b), b = {};
     if (&chain == &mainChain) {
         for (mkrhi::RenderTarget& t : ssaoTarget) device.destroyRenderTarget(t), t = {};

@@ -549,7 +549,8 @@ std::vector<KindInfo> builtinKindList() {
             k(kKindPointLight, "Point light", true, false, true),  k(kKindReverb, "Reverb zone", false, true, true),
             k(kKindCamera, "Virtual camera", true, false, true),   k(kKindTerrain, "Terrain", false, false, false),
             k(kKindScatter, "Scatter layer", false, false, true),  k(kKindSprite, "Sprite", false, false, true),
-            k(kKindTilemap, "Tilemap", false, false, false),       k(kKindPath, "Path", true, false, false)};
+            k(kKindTilemap, "Tilemap", false, false, false),       k(kKindPath, "Path", true, false, false),
+            k(kKindWater, "Water volume", false, true, false)};
 }
 
 std::vector<KindInfo>& kindList() {
@@ -819,6 +820,7 @@ TextFields builtinDefaults(const std::string& kind) {
         return {{"image", ""},  {"columns", "1"}, {"rows", "1"},   {"cell", "0"},      {"pivotX", "0.5"},   {"pivotY", "0.5"},
                 {"pixelsPerUnit", "0"}, {"layer", "0"}, {"flipX", "false"}, {"flipY", "false"}, {"pixelArt", "false"}};
     if (kind == kKindPath) return {{"closed", "false"}, {"points", "0 0 0; 4 0 0; 4 0 4"}};
+    if (kind == kKindWater) return {{"buoyancy", "1.5"}, {"linearDrag", "0.5"}, {"angularDrag", "0.05"}};
     if (kind == kKindTilemap) // engine scene::TilemapFields
         return {{"image", ""}, {"columns", "1"}, {"rows", "1"}, {"width", "16"}, {"height", "9"}, {"cellSize", "1"},
                 {"solid", ""}, {"cells", ""},    {"layer", "0"}, {"pixelArt", "true"}};

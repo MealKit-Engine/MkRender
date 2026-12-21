@@ -22,6 +22,7 @@ inline constexpr const char* kKindPointLight = "point_light";
 inline constexpr const char* kKindCamera = "virtual_camera";
 inline constexpr const char* kKindScatter = "scatter";
 inline constexpr const char* kKindReverb = "reverb_zone";
+inline constexpr const char* kKindWater = "water"; // water volume (engine scene::WaterFields): a box, its top face the surface
 inline constexpr const char* kKindTerrain = "terrain";
 inline constexpr const char* kKindSprite = "sprite";
 inline constexpr const char* kKindTilemap = "tilemap";

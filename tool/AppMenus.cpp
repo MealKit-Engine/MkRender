@@ -33,6 +33,14 @@ void App::buildCommands(const std::string& userDir) {
     const auto window = [](const char* name, const char* id) {
         return mkkit::Command{.name = name, .run = [id] { ImGui::SetWindowFocus(id); }, .section = trn("View")};
     };
+    m_remember = !userDir.empty();
+    m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return static_cast<ImTextureID>(projectIcon(p)); };
+    m_picker.iconFont = iconFont;
+    m_picker.self = "MkRender";
+    m_picker.launch = [this](const std::string& name, const std::vector<std::string>& args) {
+        std::string error;
+        if (!mkkit::launch(args, error)) say(trn("Cannot start %s: %s"), name.c_str(), error.c_str());
+    };
     using namespace mkkit::keys;
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("New scene"), .chord = kNew, .run = [this] { guarded(Pending::NewScene); }, .section = trn("File")},
@@ -176,7 +184,40 @@ void App::openSceneDialog() {
 void App::openProjectDialog() {
     SDL_ShowOpenFolderDialog([](void* user, const char* const* files, int) {
         if (files && files[0]) static_cast<App*>(user)->setPending(std::string("project:") + files[0]);
-    }, this, static_cast<SDL_Window*>(m_window), nullptr, false);
+    }, this, static_cast<SDL_Window*>(m_window), m_project.empty() ? nullptr : m_project.c_str(), false);
+}
+
+void App::takePick(mkkit::ProjectPick pick) {
+    if (pick == mkkit::ProjectPick::Browse) openProjectDialog();
+    if (pick == mkkit::ProjectPick::Open) setPending("project:" + m_picker.directory()); // openPending asks about unsaved work
+}
+
+bool App::showStart() const {
+    return m_project.empty() && m_path.empty() && m_scene.entities.empty() && !m_blankScene && !m_shot && !m_coedit.active();
+}
+
+void App::drawStart() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    if (ImGui::Begin("##startscreen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoMove |
+                                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus))
+        takePick(m_picker.startScreen("MkRender", tr("Build a game's scenes and see them with the game's own renderer. Open a project to start.")));
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+void App::drawStatusBar() {
+    const Entity* e = m_selection.size() <= 1 ? m_scene.find(m_selected) : nullptr;
+    const std::string selected = m_selection.size() > 1 ? trf("%d selected", static_cast<int>(m_selection.size())) : e ? e->name : std::string();
+    const int problems = static_cast<int>(m_warnings.size() + m_modelProblems.size());
+    mkkit::StatusItem bad = mkkit::problemsStatus(problems, [] { ImGui::SetWindowFocus("###Stats"); });
+    bad.tooltip = tr("Scene lines and models that can't be read. Click for the log.");
+    std::string scene = m_path.empty() ? std::string(tr("The new scene")) : m_assets.assetsDir().empty() ? m_path : "assets/" + m_assets.relative(m_path);
+    mkkit::statusBar({mkkit::unsavedStatus(m_dirtyNow ? 1 : 0, [this] { save(); }), std::move(bad), {.text = std::move(scene)}, {.text = selected}},
+                     {{.text = trf("%d object(s)", static_cast<int>(m_scene.entities.size()))},
+                      {.text = std::string(mkrhi::backendName()) + ", " + m_renderer->adapterName()}});
 }
 
 void App::drawMenu() {
@@ -351,7 +392,7 @@ void App::drawMenu() {
             ImGui::TextDisabled("   %s", status.c_str());
             if (!m_coeditNotice.empty() && m_time < m_coeditNoticeUntil) ImGui::TextColored(mkkit::warning(), "  %s", m_coeditNotice.c_str());
         }
-        ImGui::TextDisabled("   %s  |  %s", mkrhi::backendName(), m_renderer->adapterName());
+        if (!m_project.empty()) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
         drawLanguageButton();
         ImGui::EndMainMenuBar();
     }
@@ -372,26 +413,22 @@ void App::drawMenu() {
     }
 }
 
+// Before a quit, another scene or another project: nothing is saved or dropped without the answer
 void App::drawSaveDialog() {
-    if (m_pendingAction != Pending::None && !ImGui::IsPopupOpen("###unsaved") && dirty()) ImGui::OpenPopup("###unsaved");
-    if (!ImGui::BeginPopupModal((std::string(tr("Unsaved changes")) + "###unsaved").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::Text(tr("%s has unsaved changes."), m_path.empty() ? tr("The new scene") : utf8Of(pathOf(m_path).filename()).c_str());
-    if (mkkit::actionButton(kIconSave, tr("Save"), {.primary = true, .iconFont = iconFont})) {
-        if (save()) runPending();
-        else m_pendingAction = Pending::None;
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::SameLine();
-    if (mkkit::actionButton(kIconDiscard, tr("Don't save"), {.iconFont = iconFont})) {
+    if (m_pendingAction == Pending::None) return;
+    if (!dirty()) { // saved meanwhile (Save as)
         runPending();
-        ImGui::CloseCurrentPopup();
+        return;
     }
-    ImGui::SameLine();
-    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont})) {
-        m_pendingAction = Pending::None;
-        ImGui::CloseCurrentPopup();
+    switch (mkkit::unsavedDialog({m_path.empty() ? std::string(tr("The new scene")) : utf8Of(pathOf(m_path).filename())}, iconFont)) {
+    case mkkit::UnsavedAnswer::Save:
+        if (save()) runPending();
+        else if (m_path.empty()) m_pendingAction = Pending::None; // a new scene: its file dialog is open now
+        break;
+    case mkkit::UnsavedAnswer::Discard: runPending(); break;
+    case mkkit::UnsavedAnswer::Cancel: m_pendingAction = Pending::None; break;
+    case mkkit::UnsavedAnswer::None: break;
     }
-    ImGui::EndPopup();
 }
 
 void App::drawAddMenu(const Vec3* at) {

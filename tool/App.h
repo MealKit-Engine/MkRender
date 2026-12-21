@@ -12,6 +12,7 @@
 #include "mkrender/Renderer.h"
 
 #include <mkcontract/Live.h>
+#include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
 #include <mkkit/UndoStack.h>
@@ -218,6 +219,12 @@ private:
     void drawAddMenu(const Vec3* at = nullptr); // at: where the new object goes (the view centre without it)
     void openSceneDialog();
     void openProjectDialog();
+    void takePick(mkkit::ProjectPick pick); // from the start screen or the project menu
+    bool showStart() const;                 // no project and no scene: the start screen instead of an empty view
+    void drawStart();
+    void drawStatusBar();
+    void projectOpened();                   // m_project changed: its name, icon and the recent list
+    u64 projectIcon(const mkcontract::ProjectInfo& project); // ImTextureID of its icon, loaded once
     void drawEmptyView(); // the viewport's empty state: no objects in the scene (first screen: no scene file either)
     void drawViewportMenu(); // right-click menu of the view (a right click without dragging)
     void environmentMenuItems();
@@ -493,6 +500,12 @@ private:
     int m_assetsShown = 0, m_assetsTotal = 0; // of the open assets tab, from the last frame
     f32 m_fps = 0.0f;
     bool m_layoutDone = false;
+    bool m_dirtyNow = false; // dirty() of this frame: it writes the whole scene, so the title and the status bar share it
+    bool m_blankScene = false; // "New scene" without a project: past the start screen
+    mkcontract::ProjectInfo m_info; // of m_project
+    mkkit::ProjectPicker m_picker;
+    std::map<std::string, u64> m_projectIcons; // by directory; "" the logo
+    bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
     bool m_hideUiThisFrame = false;
     Pending m_pendingAction = Pending::None;
     std::string m_pendingActionPath;

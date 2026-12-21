@@ -34,7 +34,7 @@ void App::post(const std::string& line, const std::string& notice) {
 
 std::string App::title() const {
     std::string name = m_path.empty() ? "untitled.scene" : utf8Of(pathOf(m_path).filename());
-    if (dirty()) name += " *";
+    if (m_dirtyNow) name += " *";
     if (!m_project.empty()) name += " - " + utf8Of(pathOf(m_project).filename());
     return name + " - MkRender";
 }
@@ -57,13 +57,20 @@ void App::setLightingModel(LightingModel model) {
     m_renderer->setLightingModel(model);
 }
 
+void App::projectOpened() {
+    mkcontract::readProject(m_project, m_info);
+    if (m_remember && m_info.valid) mkcontract::addRecentProject(m_project);
+}
+
 bool App::openProject(const std::string& dir) {
+    if (coeditBlocks("Opening another project")) return false;
     std::error_code ec;
     if (!std::filesystem::is_regular_file(pathOf(dir) / "mealkit.project", ec)) {
         say(trn("Not a MealKit project (no mealkit.project): %s"), dir.c_str());
         return false;
     }
     m_project = utf8Of(std::filesystem::absolute(pathOf(dir), ec).lexically_normal());
+    projectOpened();
     m_assets.setAssetsDir(utf8Of(pathOf(m_project) / "assets"));
     reloadKinds();
     const std::string model = projectSetting("lightingModel");
@@ -91,6 +98,7 @@ bool App::openFile(const std::string& path) {
         if (std::filesystem::is_regular_file(p / "mealkit.project", ec)) {
             if (utf8Of(p) != m_project) {
                 m_project = utf8Of(p);
+                projectOpened();
                 m_assets.setAssetsDir(utf8Of(p / "assets"));
                 reloadKinds();
                 const std::string model = projectSetting("lightingModel");
@@ -281,7 +289,10 @@ void App::runPending() {
     m_pendingAction = Pending::None;
     switch (action) {
     case Pending::Quit: m_quitConfirmed = true; break;
-    case Pending::NewScene: newScene(); break;
+    case Pending::NewScene:
+        newScene();
+        m_blankScene = true;
+        break;
     case Pending::OpenPath:
         if (m_pendingActionPath.rfind("project:", 0) == 0) openProject(m_pendingActionPath.substr(8));
         else openFile(m_pendingActionPath);

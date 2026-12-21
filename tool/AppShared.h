@@ -6,6 +6,9 @@
 #include "Strings.h"
 
 #include <mkkit/ColorPicker.h>
+#include <mkkit/Dialogs.h>
+#include <mkkit/Launch.h>
+#include <mkkit/StatusBar.h>
 #include <mkkit/Controls.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/FuzzyMatch.h>

@@ -1,5 +1,9 @@
 // MkRender window: editor link (play), probe bakes, offscreen rendering, thumbnails, the frame.
 #include "AppShared.h"
+#include "Model.h" // buildMips
+
+#include <mkcontract/Files.h>
+#include <stb_image.h>
 
 namespace mkrender::tool {
 namespace {
@@ -323,6 +327,36 @@ long long thumbFileTime(const std::string& path) {
 }
 } // namespace
 
+u64 App::projectIcon(const mkcontract::ProjectInfo& project) {
+    const std::string file = mkcontract::projectIconFile(project);
+    const std::string key = file.empty() ? std::string() : project.directory;
+    if (const auto found = m_projectIcons.find(key); found != m_projectIcons.end()) return found->second;
+    std::string bytes;
+    if (file.empty()) {
+        const mkkit::PngBytes logo = mkkit::projectLogoPng();
+        bytes.assign(reinterpret_cast<const char*>(logo.data), logo.size);
+    } else {
+        mkcontract::readFile(file, bytes);
+    }
+    u64& id = m_projectIcons[key]; // 0 when it can't be read: the letter tile
+    int w = 0, h = 0, comp = 0;
+    stbi_uc* pixels = bytes.empty() ? nullptr : stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &w, &h, &comp, 4);
+    if (!pixels) return 0;
+    TextureImage image;
+    image.width = static_cast<u32>(w);
+    image.height = static_cast<u32>(h);
+    image.rgba.assign(pixels, pixels + static_cast<size_t>(w) * h * 4);
+    stbi_image_free(pixels);
+    mkrhi::TextureInit init;
+    const std::vector<u8> mips = buildMips(image, init.mipLevels);
+    init.width = image.width;
+    init.height = image.height;
+    init.format = mkrhi::Format::Rgba8Unorm; // ImGui draws in the window's sRGB values
+    init.data = mips.data();
+    id = mkrhi::imguiTextureId(m_renderer->device(), m_renderer->device().createTexture(init));
+    return id;
+}
+
 u64 App::thumbnail(const std::string& path) {
     auto it = m_thumbs.find(path);
     if (it == m_thumbs.end()) {
@@ -565,6 +599,7 @@ void App::frame(f64 dt) {
     autosave();
     if (!m_project.empty() && fileTime(kindsPath()) != m_kindsTime) reloadKinds();
     pollLink();
+    m_dirtyNow = dirty();
 
     const ImGuiID dockspace = ImGui::GetID("MkRenderDock");
     if (!m_layoutDone) {
@@ -576,6 +611,8 @@ void App::frame(f64 dt) {
     }
     coeditFrame();
     drawMenu();
+    const bool start = showStart();
+    if (!start) drawStatusBar(); // before the dock space: it takes its height off the work area
     drawCoeditPopup();
     drawPeerSelections();
     ImGui::DockSpaceOverViewport(dockspace, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
@@ -590,6 +627,13 @@ void App::frame(f64 dt) {
         if (m_shot) m_view = {0.0f, 0.0f, static_cast<f32>(m_renderer->width()), static_cast<f32>(m_renderer->height())};
         m_view.width = std::min(m_view.width, static_cast<f32>(m_renderer->width()) - m_view.x);
         m_view.height = std::min(m_view.height, static_cast<f32>(m_renderer->height()) - m_view.y);
+    }
+    if (start) {
+        drawStart();
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        m_notices.drawToast({vp->WorkPos.x + vp->WorkSize.x - 10.0f, vp->WorkPos.y + vp->WorkSize.y - 10.0f}, iconFont);
+        drawSaveDialog();
+        return;
     }
     drawHierarchy();
     drawAssets();

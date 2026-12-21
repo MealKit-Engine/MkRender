@@ -102,6 +102,8 @@ Brushes (select a terrain or scatter layer, B or the inspector's Brush box): ter
 
 Rendering parts like the engine: the sky HDRI (baked once into the project's `build/cache/environments/`, the file the engine reads), the color LUT, reflection probes from their `.mkprobe` files, and model textures as BC7/BC5 from the engine's texture cache (`build/cache/textures/`, filled when missing; View > Compress model textures turns it off). [Bake probes] in the Environment window (or the probe's inspector) renders six faces per probe and writes `assets/probes/<scene>_<id>.mkprobe`, the editor's files. [Grading capture] saves the view without the LUT to `art/grading/<scene>.png` with a `neutral.cube` beside it, to grade in an external tool and export into `assets/lut/`.
 
+Without a project it starts on the suite's recent projects and [Open folder...]. The project menu at the right of the menu bar switches projects (an unsaved scene is asked about first) and opens this one in the editor or another tool. The status bar at the bottom shows unsaved work, unreadable scene lines and models, the scene, the selection, and the graphics backend.
+
 ```
 MkRender [--project <folder>] [--file <.scene|.gltf|.glb>] [--select <id>] [--lighting pbr|toon|unlit]
          [--debug-layer] [--frames N --capture out.png] [--bake-probes] [--grading-capture] [--editor-play] [--window <name>] [--version]

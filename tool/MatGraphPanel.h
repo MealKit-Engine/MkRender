@@ -28,6 +28,8 @@ private:
     void drawCanvas(Renderer& renderer);
     void drawNode(Renderer& renderer, matgraph::Node& node);
     void drawCode(Renderer& renderer);
+    void drawCustom();
+    int m_codeNode = 0; // the custom node whose code is shown
     MatPreview m_preview;
     void reset(const matgraph::Graph& graph);
     void step(std::vector<std::string>& from, std::vector<std::string>& to); // undo, redo

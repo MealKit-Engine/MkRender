@@ -9,6 +9,30 @@
 
 namespace mkrender::tool::matgraph {
 
+namespace {
+
+// Code is kept on one line of the file: \n and \\ stand for a new line and a backslash
+std::string escape(const std::string& s) {
+    std::string out;
+    for (const char c : s) {
+        if (c == '\n') out += "\\n";
+        else if (c == '\\') out += "\\\\";
+        else if (c != '\r') out += c;
+    }
+    return out;
+}
+
+std::string unescape(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\\' || i + 1 == s.size()) out += s[i];
+        else out += s[++i] == 'n' ? '\n' : s[i];
+    }
+    return out;
+}
+
+} // namespace
+
 const std::vector<Kind>& kinds() {
     static const std::vector<Kind> all = {
         {"output", "Surface", "Output",
@@ -44,6 +68,9 @@ const std::vector<Kind>& kinds() {
         {"split", "Split", "Math", {{"xyz", 3, ""}}, {{"x", 1, ""}, {"y", 1, ""}, {"z", 1, ""}}},
         {"combine", "Combine", "Math", {{"x", 1, ""}, {"y", 1, ""}, {"z", 1, ""}}, {{"xyz", 3, ""}, {"xy", 2, ""}}},
 
+        // HLSL of the user's own: a function of a..d and input. value[0] = the floats it returns
+        {"custom", "Custom HLSL", "Math", {{"a", 0, ""}, {"b", 0, ""}, {"c", 0, ""}, {"d", 0, ""}}, {{"result", 3, ""}}, false, false, 1},
+
         {"noise", "Noise", "Pattern", {{"uv", 2, "input.worldPos.xz"}, {"scale", 1, "", 1.0f}}, {{"value", 1, ""}}},
         {"fbm", "Layered noise", "Pattern", {{"uv", 2, "input.worldPos.xz"}, {"scale", 1, "", 1.0f}}, {{"value", 1, ""}}},
         {"voronoi", "Cells", "Pattern", {{"uv", 2, "input.worldPos.xz"}, {"scale", 1, "", 1.0f}}, {{"distance", 1, ""}, {"random", 1, ""}}},
@@ -70,6 +97,7 @@ int Graph::add(const std::string& kind, float x, float y) {
     n.y = y;
     if (k->named) n.name = k->texture ? "map" + std::to_string(n.id) : "value" + std::to_string(n.id);
     for (int i = 0; i < k->values; ++i) n.value[i] = 1.0f;
+    if (kind == "custom") n.value[0] = 3.0f, n.code = "a * b";
     for (const Pin& p : k->in) n.in.push_back(p.number);
     nodes[n.id] = n;
     return n.id;
@@ -142,6 +170,7 @@ std::string save(const Graph& graph) {
         const std::string at = std::to_string(id);
         out += "node " + at + " " + n.kind + " " + number(n.x) + " " + number(n.y) + "\n";
         if (k->named) out += "name " + at + " " + n.name + "\n";
+        if (!n.code.empty()) out += "code " + at + " " + escape(n.code) + "\n";
         if (k->texture && !n.path.empty()) out += "path " + at + " " + n.path + "\n";
         if (k->values) {
             out += "value " + at;
@@ -204,6 +233,11 @@ bool load(const std::string& text, Graph& out, std::string& error) {
         Node& n = it->second;
         if (word == "name") words >> n.name;
         else if (word == "path") words >> n.path;
+        else if (word == "code") {
+            std::string rest;
+            std::getline(words >> std::ws, rest);
+            n.code = unescape(rest);
+        }
         else if (word == "value") {
             for (float& v : n.value)
                 if (!(words >> v)) break;
@@ -231,7 +265,7 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
     };
     std::map<std::pair<int, int>, Value> values; // (node, output pin)
     std::map<std::string, std::string> params;   // name → its //@param line
-    std::string body;
+    std::string body, functions; // functions: the custom nodes', before surf()
     std::set<int> done;
 
     const auto convert = [&error](const Value& v, int width, std::string& result) {
@@ -271,7 +305,8 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
         std::vector<std::string> a(k.in.size());
         for (size_t i = 0; i < k.in.size(); ++i) {
             const Pin& p = k.in[i];
-            const int width = p.width ? p.width : wide;
+            // A custom node's inputs each keep what is fed to them
+            const int width = p.width ? p.width : n.kind == "custom" ? (fed[i] ? fed[i]->width : 1) : wide;
             if (fed[i]) {
                 if (!convert(*fed[i], width, a[i])) {
                     error = label + error;
@@ -283,6 +318,8 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
                 a[i] = width == 1 ? v : "(" + v + ")." + std::string(static_cast<size_t>(width), 'x');
             }
         }
+
+        if (n.kind == "custom") wide = 1;
 
         if (n.kind == "output") {
             static const char* const kFields[] = {"albedo", "roughness", "metallic", "emissive", "normal"};
@@ -380,6 +417,21 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
         } else if (key == "pan") emit(0, 2, "mkPanUv(" + a[0] + ", float2(" + a[1] + ", " + a[2] + "), input.time)");
         else if (key == "rotate") emit(0, 2, "mkRotateUv(" + a[0] + ", " + a[1] + ", float2(0.5, 0.5))");
         else if (key == "fresnel") emit(0, 1, "mkFresnel(input.base.normal, input.viewDir, " + a[0] + ")");
+        else if (key == "custom") {
+            const int width = std::clamp(static_cast<int>(n.value[0]), 1, 3);
+            if (n.code.find_first_not_of(" \t\r\n") == std::string::npos) {
+                error = label + "there is no code";
+                return false;
+            }
+            std::string declared, passed;
+            for (size_t i = 0; i < k.in.size(); ++i) {
+                declared += type(fed[i] ? fed[i]->width : 1) + " " + k.in[i].name + ", ";
+                passed += a[i] + ", ";
+            }
+            const std::string body_ = n.code.find("return") == std::string::npos ? "return " + n.code + ";" : n.code;
+            functions += type(width) + " mkCustom" + std::to_string(id) + "(" + declared + "SurfaceInput input)\n{\n    { // its own scope: the code may name a variable like an input\n" + body_ + "\n    }\n}\n\n";
+            emit(0, width, "mkCustom" + std::to_string(id) + "(" + passed + "input)");
+        }
         done.insert(id);
         return true;
     };
@@ -415,7 +467,7 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
                 open.pop_back();
                 if (!seen.insert(at).second) continue;
                 const std::string& kind = graph.nodes.at(at).kind;
-                sphere = sphere || kind == "view" || kind == "fresnel";
+                sphere = sphere || kind == "view" || kind == "fresnel" || graph.nodes.at(at).code.find("viewDir") != std::string::npos;
                 for (const Link& l : graph.links)
                     if (l.to == at) open.push_back(l.from);
             }
@@ -432,7 +484,7 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
     out = generatedMarker(name) + "\n#include \"SurfaceLib.hlsli\"\n\n";
     for (const auto& [param, line] : params)
         if (!preview) out += line + "\n";
-    out += "\nSurface surf(SurfaceInput input)\n{\n" + head + "    Surface s = input.base;\n" + body + shows + "    return s;\n}\n";
+    out += "\n" + functions + "Surface surf(SurfaceInput input)\n{\n" + head + "    Surface s = input.base;\n" + body + shows + "    return s;\n}\n";
     return true;
 }
 

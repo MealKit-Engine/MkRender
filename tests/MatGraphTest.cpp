@@ -38,6 +38,17 @@ int main(int argc, char** argv) {
     CHECK(number && slots.size() == 1 && slots[0].node == lone && slots[0].sphere);
     CHECK(shown.find("if (pick == 1)") != std::string::npos);
 
+    // A custom node: its code becomes a function, and survives the file with its lines
+    Graph own = newGraph();
+    const int custom = own.add("custom", 0, 0), coords = own.add("uv", 0, 0);
+    CHECK(own.connect({coords, 0, custom, 0}) && own.connect({custom, 0, 1, 0}));
+    own.nodes[custom].code = "float3 c = 0;\nreturn c + a.x; // \\ b";
+    std::string written;
+    CHECK(generate(own, "a", written, error));
+    CHECK(written.find("float3 mkCustom" + std::to_string(custom) + "(float2 a, float b,") != std::string::npos);
+    Graph read;
+    CHECK(load(save(own), read, error) && read.nodes[custom].code == own.nodes[custom].code);
+
     Graph back;
     CHECK(load(save(g), back, error) && save(back) == save(g));
     CHECK(!load("@format matgraph 1\nnode 1 nothing 0 0\n", back, error));

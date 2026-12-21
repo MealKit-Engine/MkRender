@@ -34,6 +34,7 @@ struct Node {
     std::string kind;
     float x = 0.0f, y = 0.0f;
     std::string name, path;
+    std::string code; // custom: the body of its function, or one expression
     float value[4] = {};
     std::vector<float> in; // one per input pin
 };

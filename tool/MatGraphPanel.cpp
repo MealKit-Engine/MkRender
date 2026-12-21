@@ -63,6 +63,9 @@ void MatGraphPanel::reset(const Graph& graph) {
     m_notice.clear();
     m_place = true;
     m_closed.clear();
+    m_codeNode = 0;
+    for (const auto& [id, n] : m_graph.nodes)
+        if (n.kind == "custom" && !m_codeNode) m_codeNode = id;
 }
 
 bool MatGraphPanel::openGraph(const std::string& project, const std::string& name) {
@@ -180,7 +183,16 @@ void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
         std::snprintf(path, sizeof(path), "%s", n.path.c_str());
         if (ImGui::InputTextWithHint("##path", "textures/x.png", path, sizeof(path), ImGuiInputTextFlags_CharsNoBlank)) n.path = path;
     }
-    if (k.values == 1) ImGui::DragFloat("##value", &n.value[0], 0.01f);
+    if (n.kind == "custom") {
+        // The code is edited beside the canvas (a text box inside a node draws badly): the node shows its first line
+        const std::string first = n.code.substr(0, n.code.find('\n'));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+        ImGui::TextDisabled("%s", first.c_str());
+        ImGui::PopTextWrapPos();
+        int width_ = std::clamp(static_cast<int>(n.value[0]), 1, 3) - 1;
+        if (ImGui::Button(width_ == 0 ? "float" : width_ == 1 ? "float2" : "float3", ImVec2(width, 0))) n.value[0] = static_cast<float>((width_ + 1) % 3 + 1);
+        ImGui::SetItemTooltip("%s", tr("What the code returns (click to change)"));
+    } else if (k.values == 1) ImGui::DragFloat("##value", &n.value[0], 0.01f);
     if (k.values == 3) ImGui::ColorEdit3("##color", n.value, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
     ImGui::PopItemWidth();
     for (size_t i = 0; i < k.in.size(); ++i) {
@@ -253,6 +265,13 @@ void MatGraphPanel::drawCanvas(Renderer& renderer) {
     ImNodes::EndNodeEditor();
     m_place = false;
 
+    if (ImNodes::NumSelectedNodes() == 1) {
+        int picked = 0;
+        ImNodes::GetSelectedNodes(&picked);
+        const auto it = m_graph.nodes.find(picked);
+        if (it != m_graph.nodes.end() && it->second.kind == "custom") m_codeNode = picked;
+    }
+
     int start = 0, end = 0;
     if (ImNodes::IsLinkCreated(&start, &end)) {
         if (start % kPins < kOutputs) std::swap(start, end);
@@ -277,6 +296,19 @@ void MatGraphPanel::drawCanvas(Renderer& renderer) {
     }
 }
 
+// The code of the custom node picked last
+void MatGraphPanel::drawCustom() {
+    const auto it = m_graph.nodes.find(m_codeNode);
+    if (it == m_graph.nodes.end() || it->second.kind != "custom") return;
+    char code[2048];
+    std::snprintf(code, sizeof(code), "%s", it->second.code.c_str());
+    ImGui::TextUnformatted(tr("Custom HLSL: a, b, c, d, input"));
+    ImGui::PushID(m_codeNode);
+    if (ImGui::InputTextMultiline("##custom", code, sizeof(code), ImVec2(-1.0f, ImGui::GetTextLineHeight() * 6.0f), ImGuiInputTextFlags_AllowTabInput))
+        it->second.code = code;
+    ImGui::PopID();
+}
+
 void MatGraphPanel::drawCode(Renderer& renderer) {
     m_preview.draw(renderer, std::min(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y * 0.55f));
     if (!m_error.empty()) {
@@ -285,6 +317,7 @@ void MatGraphPanel::drawCode(Renderer& renderer) {
         ImGui::PopStyleColor();
     }
     if (!m_notice.empty()) ImGui::TextWrapped("%s", m_notice.c_str());
+    drawCustom();
     ImGui::InputTextMultiline("##code", m_code.data(), m_code.size() + 1, ImVec2(-1.0f, -1.0f), ImGuiInputTextFlags_ReadOnly);
 }
 

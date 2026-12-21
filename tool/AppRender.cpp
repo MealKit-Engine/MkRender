@@ -201,7 +201,7 @@ void App::finishGradingCapture() {
 
 void App::renderOffscreen() {
     Renderer& r = *m_renderer;
-    m_matGraph.render(r);
+    m_matGraph.render(r, m_lighting);
     if (!m_thumbNext.empty()) {
         Thumb& t = m_thumbs[m_thumbNext];
         if (!t.target) t.target = r.createRenderTarget(kThumbSize, kThumbSize);

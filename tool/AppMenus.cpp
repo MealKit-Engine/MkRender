@@ -318,6 +318,7 @@ void App::drawMenu() {
             ImGui::Separator();
             c.menuItem("Bake reflection probes");
             c.menuItem("Grading capture");
+            c.menuItem("Material Graph", m_showMatGraph);
             bool compress = m_assets.compressTextures();
             if (ImGui::MenuItem(tr("Compress model textures (BC7/BC5)"), nullptr, &compress)) {
                 m_assets.setCompressTextures(compress);

@@ -169,8 +169,8 @@ void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Grap
     m_pending = true;
 }
 
-void MatPreview::render(Renderer& renderer) {
-    if (m_pending && m_target) renderer.drawToTarget(m_target, m_frame, m_list, LightingModel::Pbr);
+void MatPreview::render(Renderer& renderer, LightingModel lighting) {
+    if (m_pending && m_target) renderer.drawToTarget(m_target, m_frame, m_list, lighting);
     m_pending = false;
 }
 

@@ -24,7 +24,7 @@ public:
     // Once per UI frame while the window shows: compiles when the code changed, takes a finished compile
     void update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time);
     // Inside the frame, with the other offscreen targets
-    void render(Renderer& renderer);
+    void render(Renderer& renderer, LightingModel lighting);
     void draw(Renderer& renderer, f32 side); // the image and the shape picker
 
 private:

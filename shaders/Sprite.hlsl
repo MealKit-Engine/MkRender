@@ -2,12 +2,13 @@
 // tested without writes, already sorted back to front. One instance = one quad (6 vertices via SV_VertexID, no vertex
 // buffer). Textures hold premultiplied alpha in sRGB (render/Sprites.h), so the output is premultiplied too.
 // The effects (render::Sprite brightness ... mosaic) are Scratch's graphic effects, in its order; all 0 skips them.
+// Glow and motion blur read the texture around the pixel (nothing outside the image's rect), on a quad grown to hold them; both 0 skips that.
 // Flag 8 (kSpriteLit) lights the sprite: ambient (the sky/ground colours' mean, or the HDRI's average) plus every point light of the frame
 // (the same table and falloff as Forward.hlsl, no normals: a sprite faces the camera). Without the flag the pixel shader never reads the lights.
 
 #include "Bindless.hlsli"
 
-struct Sprite // 96 bytes (render::Sprite)
+struct Sprite // 112 bytes (render::Sprite)
 {
     float3 position;
     uint texture;
@@ -20,6 +21,9 @@ struct Sprite // 96 bytes (render::Sprite)
     int layer;
     float brightness;
     float4 effects; // hue shift (turns), fisheye, whirl (radians), mosaic
+    uint glow;      // sRGB colour, alpha = strength
+    float glowSize; // meters
+    float2 blur;    // meters along the quad's x and y
 };
 
 struct PushConstants // same layout as Renderer.cpp ForwardPush
@@ -35,7 +39,7 @@ struct PushConstants // same layout as Renderer.cpp ForwardPush
 Sprite loadSprite(uint index)
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
-    uint o = pc.spriteOffset + index * 96;
+    uint o = pc.spriteOffset + index * 112;
     Sprite s;
     s.position = loadFloat3(b, o);
     s.texture = b.Load(o + 12);
@@ -48,6 +52,9 @@ Sprite loadSprite(uint index)
     s.layer = asint(b.Load(o + 72));
     s.brightness = asfloat(b.Load(o + 76));
     s.effects = loadFloat4(b, o + 80);
+    s.glow = b.Load(o + 96);
+    s.glowSize = asfloat(b.Load(o + 100));
+    s.blur = asfloat(b.Load2(o + 104));
     return s;
 }
 
@@ -68,6 +75,8 @@ struct VSOutput
     nointerpolation float4 effects : TEXCOORD3;
     nointerpolation float brightness : TEXCOORD4;
     float3 worldPos : TEXCOORD5;
+    nointerpolation float4 glow : TEXCOORD6;   // linear rgb, strength
+    nointerpolation float4 spread : TEXCOORD7; // xy = the glow's reach, zw = the blur, in the image's 0..1 square
 };
 
 VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
@@ -79,6 +88,8 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     Sprite s = loadSprite(instanceId);
     const float2 corners[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 0), float2(1, 1), float2(0, 1) };
     float2 c = corners[vertexId];
+    float2 size = max(abs(s.size), 1e-6), reach = (s.glow >> 24) != 0 ? s.glowSize.xx : 0.0.xx;
+    c += (c * 2.0 - 1.0) * max(reach, abs(s.blur) * 0.5) / size; // room for the light and the smear around the image
     float3 local = float3((c - s.pivot) * s.size, 0.0);
     float3 world = s.position + rotateByQuat(s.rotation, local);
 
@@ -94,6 +105,9 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     o.effects = s.effects;
     o.brightness = s.brightness;
     o.worldPos = world;
+    float3 glow = float3(s.glow & 0xFF, (s.glow >> 8) & 0xFF, (s.glow >> 16) & 0xFF) / 255.0;
+    o.glow = float4(glow * glow, (s.glow >> 24) / 255.0);
+    o.spread = float4(reach / size, s.blur / size * float2((s.flags & 1) ? -1.0 : 1.0, (s.flags & 2) ? 1.0 : -1.0));
     return o;
 }
 
@@ -190,8 +204,70 @@ float3 spriteLight(float3 worldPos)
     return sum;
 }
 
+// The texel at p of the image's 0..1 square, nothing outside it
+float4 imageTexel(VSOutput input, float2 p, float lod)
+{
+    float2 inside = step(0.0, p) * step(p, 1.0);
+    return mkSampleLevel2D(input.texFlags.x, g_linearClamp, lerp(input.uvRect.xy, input.uvRect.zw, p), lod) * (inside.x * inside.y);
+}
+
+// Motion blur and glow: the picture averaged along the blur, then the glow colour under it by how much of the picture is near (and a
+// little over it, so the shape itself looks lit). dx, dy: the image's 0..1 square across a pixel
+float4 spreadTexel(VSOutput input, float2 dx, float2 dy)
+{
+    float2 texels = abs(input.uvRect.zw - input.uvRect.xy) * float2(mkTextureSize2D(input.texFlags.x));
+    float2 tx = dx * texels, ty = dy * texels;
+    float lod = max(0.5 * log2(max(max(dot(tx, tx), dot(ty, ty)), 1e-8)), 0.0);
+    float2 p = input.local;
+    bool within = all(p >= 0.0) && all(p <= 1.0);
+    if (input.effects.y != 0.0 || input.effects.z != 0.0 || input.effects.w > 1.0) p = distort(p, input.effects.y, input.effects.z, within ? input.effects.w : 0.0);
+    float4 texel;
+    if (any(input.spread.zw != 0.0))
+    {
+        texel = 0.0;
+        [loop] for (uint i = 0; i < 15; ++i) texel += imageTexel(input, p + input.spread.zw * (i / 14.0 - 0.5), lod);
+        texel /= 15.0;
+    }
+    else if (input.texFlags.y & 4)
+    {
+        uint2 size = mkTextureSize2D(input.texFlags.x);
+        int2 at = clamp(int2(floor(lerp(input.uvRect.xy, input.uvRect.zw, p) * float2(size))), int2(0, 0), int2(size) - 1);
+        texel = within ? mkLoad2D(input.texFlags.x, at, 0) : 0.0;
+    }
+    else
+        texel = imageTexel(input, p, lod);
+    if (texel.a > 0.0 && (input.effects.x != 0.0 || input.brightness != 0.0)) texel.rgb = recolor(texel, input.effects.x, input.brightness);
+    texel.rgb *= input.color.rgb;
+    if (input.texFlags.y & 8) texel.rgb *= spriteLight(input.worldPos);
+    if (input.glow.a > 0.0)
+    {
+        // Smaller mips for a wide glow, so 20 reads show no dots; a sheet cell stays on its own mip (a smaller one mixes in its neighbours)
+        bool whole = all(input.uvRect == float4(0.0, 0.0, 1.0, 1.0));
+        float2 radius = input.spread.xy * texels;
+        float wide = whole ? max(lod, log2(max(max(radius.x, radius.y) * 0.3, 1.0))) : lod;
+        float sum = 0.0;
+        [loop] for (uint i = 0; i < 20; ++i)
+        {
+            float n = i + 0.5, r = sqrt(n / 20.0), s, c;
+            sincos(n * 2.39996323, s, c); // the golden angle: an even disc
+            sum += imageTexel(input, p + float2(c, s) * r * input.spread.xy, wide).a * (1.0 - 0.5 * r);
+        }
+        float light = saturate(sum / 13.5 * input.glow.a);
+        texel.rgb = min(texel.rgb + input.glow.rgb * texel.a * 0.2 * input.glow.a, max(texel.rgb, texel.a));
+        texel += float4(input.glow.rgb, 1.0) * light * (1.0 - texel.a);
+    }
+    return texel * input.color.a;
+}
+
 float4 PSMain(VSOutput input) : SV_Target
 {
+    float2 dx = ddx(input.local), dy = ddy(input.local); // outside the branch: derivatives need every pixel of the quad
+    if (any(input.spread != 0.0))
+    {
+        float4 spread = spreadTexel(input, dx, dy);
+        if (spread.a <= 0.002) discard;
+        return spread;
+    }
     float hueShift = input.effects.x, fisheye = input.effects.y, whirl = input.effects.z, mosaic = input.effects.w;
     bool moved = fisheye != 0.0 || whirl != 0.0 || mosaic > 1.0;
     float2 uv = input.uv;

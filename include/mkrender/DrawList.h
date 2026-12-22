@@ -206,7 +206,7 @@ private:
         const Vec3 forward = renderer.cameraForward();
         m_spriteOrder.clear();
         for (const Sprite& sp : m_sprites) {
-            const f32 radius = std::sqrt(sp.width * sp.width + sp.height * sp.height); // covers any pivot
+            const f32 radius = std::sqrt(sp.width * sp.width + sp.height * sp.height) + std::max(sp.glow ? sp.glowSize : 0.0f, std::abs(sp.blurX) + std::abs(sp.blurY)); // covers any pivot
             if (!frustum.sphereVisible(sp.position, radius)) {
                 renderer.addCulled(1);
                 continue;

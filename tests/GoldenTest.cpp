@@ -398,6 +398,38 @@ void fillSpriteEffects(DrawList& list, const SceneIds& ids) {
     sprite({3.0f, -1.3f, 0}, s);
 }
 
+// Glow and motion blur: around the shape and past the image's edge, with a flip, a tint, a sheet cell, a turned quad and the other effects
+void fillSpriteSpread(DrawList& list, const SceneIds& ids) {
+    list.add(ids.box, {{0, 0, 2}, rgba(30, 34, 46), {}, {9, 4.5f, 0.2f}});
+    const auto sprite = [&](Vec3 at, Sprite s) {
+        s.position = at;
+        s.width = s.height = 1.1f;
+        s.texture = ids.spriteTexture;
+        list.addSprite(s);
+    };
+    Sprite s;
+    s.glow = rgba(255, 0, 0, 255), s.glowSize = 0.4f;
+    sprite({-3.0f, 0.4f, 0}, s);
+    s.glow = rgba(80, 160, 255, 110), s.glowSize = 0.2f, s.flags = kSpritePoint;
+    sprite({-1.0f, 0.4f, 0}, s);
+    s = Sprite{};
+    s.glow = rgba(255, 210, 60, 255), s.glowSize = 0.3f, s.u1 = s.v1 = 0.5f, s.color = rgba(160, 255, 160, 128);
+    sprite({1.0f, 0.4f, 0}, s);
+    s = Sprite{};
+    s.glow = rgba(120, 255, 120, 255), s.glowSize = 0.3f, s.whirl = 3.0f, s.hueShift = 0.3f;
+    sprite({3.0f, 0.4f, 0}, s);
+    s = Sprite{};
+    s.blurX = 0.8f;
+    sprite({-3.0f, -1.4f, 0}, s);
+    s.blurX = s.blurY = 0.4f;
+    sprite({-1.0f, -1.4f, 0}, s);
+    s.flags = kSpriteFlipX; // smeared the same way on the screen
+    sprite({1.0f, -1.4f, 0}, s);
+    s.flags = 0, s.blurY = 0.0f, s.glow = rgba(255, 255, 255, 200), s.glowSize = 0.25f;
+    s.rotation = {0.0f, 0.0f, 0.29552f, 0.95534f}; // 0.6 rad about z
+    sprite({3.0f, -1.4f, 0}, s);
+}
+
 std::vector<UiQuad> uiQuads() {
     // a rounded panel with a stroke and a vertical gradient, and a shadow under it (UI pass over everything)
     std::vector<UiQuad> quads(2);
@@ -455,6 +487,7 @@ struct Shot {
     bool water = false;           // 3D: a kMaterialWater sheet (vertex waves, detail normals, depth color, foam where the boxes and balls pierce it) over the floor
     u32 waterCase = 0;            // with water: 1 = ripples on the sheet, 2 = the camera below the sheet, looking up, 3 = a water area with planar
                                   // reflection, 4 = the same area with a current, caustics and a wet band
+    bool spread = false;          // sprites: glow and motion blur
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -464,6 +497,7 @@ constexpr Shot kShots[] = {
     {"surface_vertex", LightingModel::Pbr, false}, // a surface shader with surfOffset: moved meshes and their shadows
     {"sprites", LightingModel::Unlit, true},
     {"sprite_effects", LightingModel::Unlit, true, DebugView{}, true},
+    {.name = "sprite_spread", .lighting = LightingModel::Unlit, .sprites = true, .effects = true, .spread = true},
     {"particles_hard", LightingModel::Pbr, false, DebugView{}, false, true, false},
     {"particles_soft", LightingModel::Pbr, false, DebugView{}, false, true, true},
     {"double_sided", LightingModel::Pbr, false, DebugView{}, false, false, false, true},
@@ -609,6 +643,7 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
 
 void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
     if (shot.doubleSided) fillDoubleSided(list, ids);
+    else if (shot.spread) fillSpriteSpread(list, ids);
     else if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
     else fill3d(list, ids);

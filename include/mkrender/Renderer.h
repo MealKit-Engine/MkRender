@@ -119,7 +119,8 @@ inline constexpr u32 kMaxParticlesPerFrame = 16384; // beyond this, from the fro
 // back to front (DrawList::submit sorts by layer, then distance). The texture holds premultiplied alpha (render/Sprites.h).
 // The effects at the end are all off at 0 and follow Scratch's graphic effects. They work on the sprite's own 0..1 square
 // (the whole uv rect, as the image shows after flips): mosaic first, then whirl, then fisheye; the colour effects change
-// the texel's straight (not premultiplied) sRGB colour before the tint.
+// the texel's straight (not premultiplied) sRGB colour before the tint. A sprite with glow or motion blur reads its texture 15 to 35 times a
+// pixel: for a few characters and trails, not for a whole field of small sprites.
 struct Sprite {
     Vec3 position;           // where the pivot lands
     u32 texture = 0;         // bindless index from SpriteTextures (render/Sprites.h)
@@ -135,13 +136,17 @@ struct Sprite {
     f32 fisheye = 0.0f;      // lens: inside the inscribed circle, radius r shows the image at r^(1 + fisheye) (> 0 bulges; -1: its rim)
     f32 whirl = 0.0f;        // radians the centre is twisted, fading to none at the inscribed circle
     f32 mosaic = 0.0f;       // the image repeated this many times across and down (1 or less: once)
+    // Light and speed around the picture. Both are drawn outside the image's edge too (the quad grows by itself); the tint's alpha fades them
+    u32 glow = 0;            // light around the picture's shape: sRGB colour, alpha = strength (0 = off). Not tinted and not lit
+    f32 glowSize = 0.0f;     // meters it reaches
+    f32 blurX = 0.0f, blurY = 0.0f; // motion blur: the picture smeared by this much along the quad's x and y, half to each side (meters)
 };
-static_assert(sizeof(Sprite) == 96, "Sprite must match the HLSL layout");
+static_assert(sizeof(Sprite) == 112, "Sprite must match the HLSL layout");
 inline constexpr u32 kSpriteFlipX = 1u;
 inline constexpr u32 kSpriteFlipY = 2u;
 inline constexpr u32 kSpritePoint = 4u; // nearest texel (pixel art) instead of linear filtering
 inline constexpr u32 kSpriteLit = 8u;   // multiplied by ambient plus the frame's point lights (FrameParams::lights, no shadows); unlit sprites never read them
-inline constexpr u32 kMaxSpritesPerFrame = 8192; // beyond this, the last in draw order are dropped (640 KB of the upload ring)
+inline constexpr u32 kMaxSpritesPerFrame = 8192; // beyond this, the last in draw order are dropped (900 KB of the upload ring)
 
 // One decal (64 bytes like HLSL Decal, shaders/Decal.hlsl): a picture projected onto the opaque 3D inside an oriented box, along the box's y axis
 // (the picture lies on its x/z plane, u along x, v along z). Opt-in (Renderer::setDecals; the scene pass then keeps its depth). Drawn after opaque 3D, before

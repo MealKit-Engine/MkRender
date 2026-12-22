@@ -20,11 +20,13 @@ constexpr u32 kLookPresetCount = static_cast<u32>(sizeof(kLookPresets) / sizeof(
 
 void App::drawLookDev() {
     m_lookVisible = false;
+    bool* open = m_shell.dock.panel("Look Dev"); // nullptr: closed
+    if (!open) return;
     // First run with a saved layout from before this window: a tab beside the inspector
     if (!ImGui::FindWindowSettingsByID(ImHashStr("###Look Dev")))
         if (ImGuiWindow* inspector = ImGui::FindWindowByID(ImHashStr("###Inspector")); inspector && inspector->DockId)
             ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
-    if (ImGui::Begin(panelTitle(kIconLookDev, "Look Dev").c_str())) {
+    if (ImGui::Begin(panelTitle(kIconLookDev, "Look Dev").c_str(), open)) {
         m_lookVisible = true;
         const bool hdri = m_lookPreset >= kLookPresetCount && m_lookPreset - kLookPresetCount < m_lookHdris.size();
         row(tr("Light"));
@@ -255,7 +257,9 @@ void App::drawAssets() {
         ImGui::EndPopup();
     }
     m_assetsFocused = false;
-    if (ImGui::Begin(panelTitle(kIconFolder, "Assets").c_str())) {
+    bool* open = m_shell.dock.panel("Assets"); // nullptr: closed
+    if (!open) return;
+    if (ImGui::Begin(panelTitle(kIconFolder, "Assets").c_str(), open)) {
         m_assetsFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         if (m_assets.assetsDir().empty()) {
             mkkit::emptyState(tr("Open a project to see its assets."), [&] {

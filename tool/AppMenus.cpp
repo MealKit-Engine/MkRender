@@ -4,6 +4,8 @@
 namespace mkrender::tool {
 void App::layoutDocks(unsigned dockspace) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
+    m_shell.dock.reset(); // a maximized panel goes back into the new layout
+    m_shell.dock.openAll();
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_DockSpace) | ImGuiDockNodeFlags_PassthruCentralNode);
     ImGui::DockBuilderSetNodeSize(dockspace, vp->WorkSize);
@@ -30,8 +32,8 @@ void App::buildCommands(const std::string& userDir) {
     const auto gizmo = [this](const char* name, ImGuiKeyChord key, Gizmo mode) {
         return mkkit::Command{.name = name, .chord = key, .run = [this, mode] { m_gizmo = mode; }, .section = trn("View")};
     };
-    const auto window = [](const char* name, const char* id) {
-        return mkkit::Command{.name = name, .run = [id] { ImGui::SetWindowFocus(id); }, .section = trn("View")};
+    const auto window = [this](const char* name) {
+        return mkkit::Command{.name = name, .run = [this, name] { m_shell.dock.show(name); }, .section = trn("View")};
     };
     m_remember = !userDir.empty();
     m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return static_cast<ImTextureID>(projectIcon(p)); };
@@ -66,6 +68,9 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("Edit"), .flags = mkkit::kSharesKey},
         {.name = trn("Delete"), .chord = kDelete, .enabled = selected, .run = [this] { deleteSelected(); }, .section = trn("Edit")},
         {.name = trn("Select all"), .chord = ImGuiMod_Ctrl | ImGuiKey_A, .run = [this] { selectAll(); }, .section = trn("Edit")},
+        {.name = trn("Select all of this kind"), .enabled = selected, .run = [this] { selectKind(); }, .section = trn("Edit")},
+        {.name = trn("Previous selection"), .chord = ImGuiMod_Alt | ImGuiKey_LeftArrow, .run = [this] { stepSelection(-1); }, .section = trn("Edit")},
+        {.name = trn("Next selection"), .chord = ImGuiMod_Alt | ImGuiKey_RightArrow, .run = [this] { stepSelection(1); }, .section = trn("Edit")},
         {.name = trn("Drop to floor"), .chord = ImGuiKey_End, .enabled = selected, .run = [this] { dropToFloor(); }, .section = trn("Edit")},
         {.name = trn("Hide"), .chord = ImGuiKey_H, .enabled = selected,
          .run = [this] {
@@ -92,7 +97,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Search"), .chord = kFind,
          .run = [this] {
              m_focusSearch = m_assetsFocused ? 2 : 1;
-             ImGui::SetWindowFocus(m_focusSearch == 2 ? "###Assets" : "###Hierarchy");
+             m_shell.dock.show(m_focusSearch == 2 ? "Assets" : "Hierarchy");
          },
          .section = trn("Edit"), .flags = mkkit::kWhileTyping},
         {.name = trn("Frame selection"), .chord = ImGuiKey_F, .enabled = selected, .run = [this] { frameSelected(); }, .section = trn("View")},
@@ -117,13 +122,14 @@ void App::buildCommands(const std::string& userDir) {
          .run = [this] { bakeProbes(); }, .section = trn("View")},
         {.name = trn("Grading capture"), .enabled = project, .run = [this] { requestGradingCapture(); }, .section = trn("View")},
         {.name = trn("Reset layout"), .run = [this] { layoutDocks(ImGui::GetID("MkRenderDock")); }, .section = trn("View")},
-        window(trn("Hierarchy"), "###Hierarchy"),
-        window(trn("Inspector"), "###Inspector"),
-        window(trn("Environment"), "###Environment"),
-        window(trn("Composition"), "###Composition"),
-        window(trn("Assets"), "###Assets"),
-        window(trn("Stats"), "###Stats"),
-        window(trn("Look Dev"), "###Look Dev"),
+        window(trn("Hierarchy")),
+        window(trn("Inspector")),
+        window(trn("Environment")),
+        {.name = trn("Composition"), .run = [this] { m_shell.dock.show("Composition"); }, .section = trn("View"),
+         .available = [this] { return !m_compose.empty(); }}, // not drawn without a game.compose
+        window(trn("Assets")),
+        window(trn("Stats")),
+        window(trn("Look Dev")),
         {.name = trn("Material Graph"), .enabled = project, .run = [this] { m_showMatGraph = !m_showMatGraph; }, .section = trn("View")},
         {.name = trn("Save material graph"), .enabled = [this] { return m_showMatGraph && m_matGraph.hasGraph(); },
          .run = [this] { m_matGraph.save(); }, .section = trn("View")},
@@ -158,6 +164,24 @@ void App::selectAll() {
     for (const Entity& e : m_scene.entities)
         if (!m_hidden.count(e.id) && !m_locked.count(e.id)) m_selection.push_back(e.id);
     m_selected = m_selection.empty() ? 0 : m_selection.back();
+}
+
+void App::selectKind() {
+    std::set<std::string> wanted;
+    for (const u32 id : m_selection)
+        if (const Entity* e = m_scene.find(id)) wanted.insert(e->kind);
+    const u32 keep = m_selected; // stays the one the inspector shows
+    m_selection.clear();
+    for (const Entity& e : m_scene.entities)
+        if (e.id != keep && wanted.count(e.kind) && !m_hidden.count(e.id) && !m_locked.count(e.id)) m_selection.push_back(e.id);
+    m_selection.push_back(keep);
+}
+
+void App::stepSelection(int direction) {
+    std::vector<u32> to;
+    if (!m_selectionHistory.step(direction, m_selection, [this](u32 id) { return m_scene.find(id) != nullptr; }, to)) return;
+    m_selection = std::move(to);
+    m_selected = m_selection.back();
 }
 
 void App::toggleBrush() { // terrain/scatter brush or the tile brush of the selected object
@@ -212,7 +236,7 @@ void App::drawStatusBar() {
     const Entity* e = m_selection.size() <= 1 ? m_scene.find(m_selected) : nullptr;
     const std::string selected = m_selection.size() > 1 ? trf("%d selected", static_cast<int>(m_selection.size())) : e ? e->name : std::string();
     const int problems = static_cast<int>(m_warnings.size() + m_modelProblems.size());
-    mkkit::StatusItem bad = mkkit::problemsStatus(problems, [] { ImGui::SetWindowFocus("###Stats"); });
+    mkkit::StatusItem bad = mkkit::problemsStatus(problems, [this] { m_shell.dock.show("Stats"); });
     bad.tooltip = tr("Scene lines and models that can't be read. Click for the log.");
     std::string scene = m_path.empty() ? std::string(tr("The new scene")) : m_assets.assetsDir().empty() ? m_path : "assets/" + m_assets.relative(m_path);
     mkkit::statusBar({mkkit::unsavedStatus(m_dirtyNow ? 1 : 0, [this] { save(); }), std::move(bad), {.text = std::move(scene)}, {.text = selected}},
@@ -283,6 +307,9 @@ void App::drawMenu() {
             c.menuItem("Duplicate");
             c.menuItem("Delete");
             c.menuItem("Select all");
+            c.menuItem("Select all of this kind");
+            c.menuItem("Previous selection");
+            c.menuItem("Next selection");
             ImGui::Separator();
             if (ImGui::BeginMenu(tr("Arrange"), m_selection.size() >= 2)) {
                 static const char* axes[] = {"X", "Y", "Z"};
@@ -371,6 +398,11 @@ void App::drawMenu() {
             ImGui::Separator();
             c.menuItem("Play animations", m_playAnims);
             ImGui::SetItemTooltip(tr("Skinned models loop the clip of their anim field (off: the clip's first frame plus its offset)"));
+            if (ImGui::BeginMenu(c.label("Panels"))) {
+                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Composition", "Assets", "Stats", "Look Dev"});
+                ImGui::EndMenu();
+            }
+            c.menuItem("Maximize Panel", m_shell.dock.maximized());
             c.menuItem("Reset layout");
             ImGui::Separator();
             c.menuItem("Command Palette");
@@ -499,6 +531,7 @@ void App::drawTreeNode(const Entity& e) {
         const bool hidden = m_hidden.count(e.id) != 0, locked = m_locked.count(e.id) != 0;
         if (menuItem(hidden ? kIconShow : kIconHide, hidden ? tr("Show") : tr("Hide"), keysOf("Hide").c_str())) setHidden(m_selection, !hidden);
         if (menuItem(locked ? kIconUnlock : kIconLock, locked ? tr("Unlock") : tr("Lock (not picked in the view)"))) setLocked(m_selection, !locked);
+        if (ImGui::MenuItem(tr("Select all of this kind"))) selectKind();
         ImGui::Separator();
         if (menuItem(kIconCopy, tr("Duplicate"), keysOf("Duplicate").c_str())) duplicateSelected();
         if (menuItem(kIconDelete, tr("Delete"), keysOf("Delete").c_str())) deleteSelected();

@@ -6,6 +6,7 @@
 #include "ComposeFile.h"
 #include "SceneEdit.h"
 #include "SceneFile.h"
+#include "SceneFilter.h"
 #include "Strings.h"
 
 #include "mkrender/DrawList.h"
@@ -139,6 +140,9 @@ private:
     bool isSelected(u32 id) const;
     void clickSelect(u32 id, bool toggle); // toggle: Shift adds/removes
     void syncSelection();
+    SelectionHistory m_selectionHistory; // of the open scene
+    void stepSelection(int direction);   // -1: the selection before, +1: after
+    void selectKind();                   // every shown, unlocked object of the selected objects' kinds
     std::vector<u32> selectedRoots() const; // selected objects whose ancestors aren't selected
     bool worldBox(const Entity& e, Vec3& lo, Vec3& hi); // world AABB (a point for markers)
     void alignSelection(int axis, int mode);  // mode 0 min, 1 center, 2 max (to the primary object)

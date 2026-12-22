@@ -3,7 +3,9 @@
 
 namespace mkrender::tool {
 void App::drawHierarchy() {
-    if (ImGui::Begin(panelTitle(kIconTree, "Hierarchy").c_str())) {
+    bool* open = m_shell.dock.panel("Hierarchy"); // nullptr: closed
+    if (!open) return;
+    if (ImGui::Begin(panelTitle(kIconTree, "Hierarchy").c_str(), open)) {
         updateBadges();
         if (iconButton(kIconAdd, tr("Add object"))) ImGui::OpenPopup("add");
         if (ImGui::BeginPopup("add")) {
@@ -11,22 +13,33 @@ void App::drawHierarchy() {
             ImGui::EndPopup();
         }
         ImGui::SameLine();
-        const auto matches = [](const Entity& e, const std::string& filter) {
-            return lower(e.name).find(filter) != std::string::npos || lower(e.kind).find(filter) != std::string::npos;
-        };
-        const std::string typed = lower(m_filter);
-        const int shown = static_cast<int>(std::count_if(m_scene.entities.begin(), m_scene.entities.end(),
-                                                         [&](const Entity& e) { return matches(e, typed); }));
+        const SceneFilter filter = parseSceneFilter(m_filter);
+        std::vector<u32> found;
+        if (!filter.empty())
+            for (const Entity& e : m_scene.entities) {
+                const KindInfo* kind = findKind(e.kind);
+                if (filter.matches({e.name, e.kind, kind ? kind->label : std::string(), m_hidden.count(e.id) != 0, m_locked.count(e.id) != 0, m_badges.count(e.id) != 0}))
+                    found.push_back(e.id);
+            }
+        const int shown = static_cast<int>(filter.empty() ? m_scene.entities.size() : found.size());
+        const bool typing = ImGui::GetActiveID() == ImGui::GetID("##filter");
+        ImGui::BeginGroup(); // the field and its count, for the tooltip
         mkkit::searchField("##filter", trf("Search (%s)", keysOf("Search").c_str()).c_str(), m_filter, sizeof(m_filter),
                            {.shown = shown, .total = static_cast<int>(m_scene.entities.size()), .focus = m_focusSearch == 1});
+        ImGui::EndGroup();
+        ImGui::SetItemTooltip("%s", tr("Names and kinds. Words: t:<kind>, is:hidden, is:locked, has:problem (the ! marks). Enter selects what is found"));
+        if (typing && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) && !found.empty()) {
+            m_selection = found;
+            m_selected = found.back();
+        }
         if (m_focusSearch == 1) m_focusSearch = 0;
         ImGui::Separator();
         if (ImGui::BeginChild("tree")) {
-            const std::string filter = lower(m_filter);
             if (!filter.empty()) {
-                if (shown == 0 && !m_scene.entities.empty()) mkkit::noMatches();
+                if (!filter.unknown.empty()) ImGui::TextColored(mkkit::warning(), "%s", trf("Unknown search word: %s", filter.unknown.c_str()).c_str());
+                else if (shown == 0 && !m_scene.entities.empty()) mkkit::noMatches();
                 for (const Entity& e : m_scene.entities) {
-                    if (!matches(e, filter)) continue;
+                    if (std::find(found.begin(), found.end(), e.id) == found.end()) continue;
                     ImGui::PushID(static_cast<int>(e.id));
                     if (ImGui::Selectable(e.name.c_str(), isSelected(e.id))) clickSelect(e.id, ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl);
                     ImGui::PopID();
@@ -203,7 +216,9 @@ void App::drawFields(Entity& e) {
 }
 
 void App::drawInspector() {
-    if (ImGui::Begin(panelTitle(kIconInspector, "Inspector").c_str())) {
+    bool* open = m_shell.dock.panel("Inspector"); // nullptr: closed
+    if (!open) return;
+    if (ImGui::Begin(panelTitle(kIconInspector, "Inspector").c_str(), open)) {
         Entity* found = m_scene.find(m_selected);
         if (!found) {
             ImGui::TextDisabled(tr("%zu objects in the scene"), m_scene.entities.size());
@@ -442,9 +457,11 @@ void App::drawComposition() {
     }
     if (m_compose.empty()) return;
 
+    bool* open = m_shell.dock.panel("Composition"); // nullptr: closed
+    if (!open) return;
     if (const ImGuiWindow* inspector = ImGui::FindWindowByName("###Inspector"); inspector && inspector->DockId)
         ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
-    if (ImGui::Begin(panelTitle(kIconTree, "Composition").c_str())) {
+    if (ImGui::Begin(panelTitle(kIconTree, "Composition").c_str(), open)) {
         if (m_systems.empty())
             ImGui::TextWrapped("%s", tr("No list of the game's systems yet: open the project in the MealKit editor once, or run <game>_headless --write-kinds."));
         ImGui::BeginDisabled(m_composeUndo.empty());
@@ -512,7 +529,9 @@ void App::drawComposition() {
 }
 
 void App::drawEnvironment() {
-    if (ImGui::Begin(panelTitle(kIconBrightness, "Environment").c_str())) {
+    bool* open = m_shell.dock.panel("Environment"); // nullptr: closed
+    if (!open) return;
+    if (ImGui::Begin(panelTitle(kIconBrightness, "Environment").c_str(), open)) {
         Environment env = m_scene.environment; // the widgets edit this copy; update() turns what changed into edit ops
         const Environment base = env;
         form::section(tr("Sun"));
@@ -635,7 +654,9 @@ void App::environmentMenuItems() {
 }
 
 void App::drawStats() {
-    if (ImGui::Begin(panelTitle(kIconPerformance, "Stats").c_str())) {
+    bool* open = m_shell.dock.panel("Stats"); // nullptr: closed
+    if (!open) return;
+    if (ImGui::Begin(panelTitle(kIconPerformance, "Stats").c_str(), open)) {
         const RenderStats& s = m_renderer->stats();
         ImGui::Text(tr("%.0f fps, %u draw calls, %u instances"), m_fps, s.drawCalls, s.instances);
         if (s.gpuValid) ImGui::Text(tr("GPU %.2f ms (opaque %.2f, shadow %.2f, post %.2f)"), s.gpuFrameMs, s.gpuPassMs[0], s.gpuPassMs[1], s.gpuPassMs[2]);

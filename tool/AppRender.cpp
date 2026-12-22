@@ -594,6 +594,7 @@ void App::frame(f64 dt) {
     m_fps = m_fps <= 0.0f ? 60.0f : m_fps * 0.95f + 0.05f / static_cast<f32>(std::max(dt, 1e-4));
     ImGuizmo::BeginFrame();
     syncSelection();
+    m_selectionHistory.record(m_selection);
     checkExternalChange();
     if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
     autosave();
@@ -614,15 +615,18 @@ void App::frame(f64 dt) {
     const bool start = showStart();
     if (!start) drawStatusBar(); // before the dock space: it takes its height off the work area
     drawCoeditPopup();
-    drawPeerSelections();
-    ImGui::DockSpaceOverViewport(dockspace, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
+    if (!m_shell.dock.panelMaximized()) drawPeerSelections();
+    m_shell.dock.overViewport(dockspace, ImGuiDockNodeFlags_PassthruCentralNode);
+    const bool viewCovered = m_shell.dock.panelMaximized(); // by a maximized panel: nothing of the view is drawn over it
     const ImGuiIO& io = ImGui::GetIO();
     if (const ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(dockspace)) {
         const f32 s = io.DisplayFramebufferScale.x;
-        m_uiX = central->Pos.x;
-        m_uiY = central->Pos.y;
-        m_uiW = std::max(1.0f, central->Size.x);
-        m_uiH = std::max(1.0f, central->Size.y);
+        const bool alone = m_shell.dock.viewMaximized(); // the 3D view over the whole work area, panels hidden
+        const ImVec2 pos = alone ? ImGui::GetMainViewport()->WorkPos : central->Pos, size = alone ? ImGui::GetMainViewport()->WorkSize : central->Size;
+        m_uiX = pos.x;
+        m_uiY = pos.y;
+        m_uiW = std::max(1.0f, size.x);
+        m_uiH = std::max(1.0f, size.y);
         m_view = {m_uiX * s, m_uiY * s, m_uiW * s, m_uiH * s};
         if (m_shot) m_view = {0.0f, 0.0f, static_cast<f32>(m_renderer->width()), static_cast<f32>(m_renderer->height())};
         m_view.width = std::min(m_view.width, static_cast<f32>(m_renderer->width()) - m_view.x);
@@ -638,7 +642,7 @@ void App::frame(f64 dt) {
     drawHierarchy();
     drawAssets();
     if (!focusWindow.empty() && m_time > 0.1) {
-        ImGui::SetWindowFocus(("###" + focusWindow).c_str());
+        m_shell.dock.show(focusWindow.c_str());
         focusWindow.clear();
     }
     drawInspector();
@@ -647,14 +651,18 @@ void App::frame(f64 dt) {
     drawLookDev();
     m_matGraph.draw(*m_renderer, m_assets, m_project, m_time, m_showMatGraph);
     drawStats();
-    drawOverlay();
-    drawViewMode();
-    drawGizmo();
-    drawFieldHandles();
-    drawPathHandles();
+    if (!viewCovered) {
+        drawOverlay();
+        drawViewMode();
+        drawGizmo();
+        drawFieldHandles();
+        drawPathHandles();
+    }
     viewportInput();
-    drawViewportMenu();
-    drawEmptyView();
+    if (!viewCovered) {
+        drawViewportMenu();
+        drawEmptyView();
+    }
     drawSaveDialog();
     std::function<void()> baking;
     if (bakingProbes())
@@ -662,7 +670,9 @@ void App::frame(f64 dt) {
             mkkit::jobLine(tr("Baking reflection probes"), m_time - m_bakeStart);
             ImGui::TextDisabled(tr("%u left"), static_cast<u32>(m_probeQueue.size()));
         };
-    m_notices.drawToast({m_uiX + m_uiW - 10.0f, m_uiY + m_uiH - 10.0f}, iconFont, baking);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 corner = viewCovered ? ImVec2(vp->WorkPos.x + vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y) : ImVec2(m_uiX + m_uiW, m_uiY + m_uiH);
+    m_notices.drawToast({corner.x - 10.0f, corner.y - 10.0f}, iconFont, baking);
     m_edit.verify();
     if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !m_brushStroke) endEditStep();
 }

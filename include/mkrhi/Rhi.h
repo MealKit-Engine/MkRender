@@ -223,8 +223,9 @@ class Device;
 // Draw targets (Scene/Overlay) are bound with begin*, and copies (copyToTexture) unbind the bound target: call begin* again after copying.
 class CommandList {
 public:
-    // Binds the back buffer (Target::Overlay, no gamma conversion, not cleared. If first in the frame the contents are undefined: post covers them)
-    void beginOverlay();
+    // Binds the back buffer (Target::Overlay, no gamma conversion). With clearColor all of it is cleared first; without, what is there stays
+    // (undefined when first in the frame: an old frame's pixels, so whoever draws first covers or clears all of it)
+    void beginOverlay(const f32 clearColor[4] = nullptr);
     // Binds an offscreen target. If clearColor is nullptr, color isn't cleared and contents are kept (post passes, bloom additive blend).
     // Depth is always cleared to clearDepth. When done, endTarget returns it to the shader-readable state.
     // To draw to the back buffer after that, call beginOverlay again. Depth-only targets don't use clearColor
@@ -311,6 +312,9 @@ public:
     Texture createTexture(u32 width, u32 height, Format format);
     // Static texture with mips (model texture cache). State ShaderRead
     Texture createTexture(const TextureInit& init);
+    // Waits for the GPU and deletes a texture of createTexture(TextureInit) (outside a frame; ignored inside one). Its g_textures[]
+    // index is given to a later texture. Handle numbers aren't reused
+    void destroyTexture(Texture texture);
     u32 textureIndex(Texture texture) const; // g_textures[] index
     // Offscreen target (once at creation, waits for the GPU). Targets that follow the window size are recreated after destroyRenderTarget
     RenderTarget createRenderTarget(u32 width, u32 height, TargetKind kind);

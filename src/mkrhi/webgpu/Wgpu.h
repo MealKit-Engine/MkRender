@@ -100,6 +100,7 @@ struct Device::Impl {
         wgpu::Texture texture;
         wgpu::TextureView view;
         u32 layers = 0, used = 0;
+        std::vector<u32> freeLayers; // below used, given back by destroyTexture
     };
     std::array<Pool, kAllPools> pools;
     wgpu::TextureView dummyCubeArrayView;

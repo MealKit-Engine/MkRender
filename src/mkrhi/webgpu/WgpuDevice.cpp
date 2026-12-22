@@ -954,6 +954,11 @@ bool poolFor(const TextureInit& init, u32* pool, u32* bias) {
 // The old array stays alive while commands recorded before still use it. Indices don't change
 u32 allocLayer(Device::Impl& m, u32 poolIndex, Format format) {
     Device::Impl::Pool& pool = m.pools[poolIndex];
+    if (!pool.freeLayers.empty()) { // left by destroyTexture
+        const u32 layer = pool.freeLayers.back();
+        pool.freeLayers.pop_back();
+        return layer;
+    }
     if (pool.used == pool.layers) {
         const bool cube = poolIndex >= kPools;
         const u32 cls = poolIndex % kPoolClasses, faces = cube ? 6u : 1u; // a cube is six array layers
@@ -1065,6 +1070,19 @@ Texture Device::createTexture(const TextureInit& init) {
     const u32 id = static_cast<u32>(m->textures.size());
     if (!entry.pooled) m->textures.back().slot = allocSlot(*m, id, init.cube);
     return {id};
+}
+
+void Device::destroyTexture(Texture texture) {
+    if (!m || !texture || texture.id > m->textures.size() || m->inFrame) return;
+    Impl::TextureEntry& t = m->textures[texture.id - 1];
+    if (t.pooled) {
+        m->pools[t.index >> 19].freeLayers.push_back(t.slot); // the pool keeps its array; the layer goes to a later texture
+    } else {
+        if (!t.texture) return;
+        freeSlot(*m, t);
+        t.texture.Destroy();
+    }
+    t = {};
 }
 
 u32 Device::textureIndex(Texture texture) const {
@@ -1459,11 +1477,12 @@ GpuMemory Device::gpuMemory() const { return {}; }              // WebGPU doesn'
 
 // ---------------------------------------------------------------- CommandList
 
-void CommandList::beginOverlay() {
+void CommandList::beginOverlay(const f32 clearColor[4]) {
     Device::Impl* m = m_device->impl();
     wgpu::RenderPassColorAttachment color;
     color.view = m->backView;
-    color.loadOp = wgpu::LoadOp::Load;
+    color.loadOp = clearColor ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+    if (clearColor) color.clearValue = {clearColor[0], clearColor[1], clearColor[2], clearColor[3]};
     color.storeOp = wgpu::StoreOp::Store;
     wgpu::RenderPassDescriptor rp;
     rp.colorAttachmentCount = 1;

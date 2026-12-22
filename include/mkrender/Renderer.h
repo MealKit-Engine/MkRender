@@ -472,6 +472,9 @@ public:
     void setMaterialSurfaceParams(u32 material, const f32 (&values)[kSurfaceParamFloats]);
     // Texture with mips (render/TextureCache.h). The bindless index read by shaders
     u32 createTexture(const mkrhi::TextureInit& init);
+    // Deletes a texture createTexture made, by its index (outside a frame, waits for the GPU). Nothing may draw with the index
+    // afterwards: a later texture gets it
+    void destroyTexture(u32 index);
     // Mesh local bounding sphere (createMesh computes it from vertices). Radius 0 for missing meshes
     BoundingSphere meshBounds(MeshId mesh) const;
     // An alpha mask or dissolve material in the mesh (DrawList::submit draws these buckets last)

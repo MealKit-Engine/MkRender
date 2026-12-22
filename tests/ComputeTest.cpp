@@ -205,6 +205,11 @@ int main() {
     mipInit.mipLevels = 7;
     mipInit.format = Format::Rgba8Unorm;
     mipInit.data = mipData.data();
+    // destroyTexture gives its slot back: many more textures than there are slots, and the last one is what the shader samples below
+    std::vector<u32> wrong(mipData.size(), 0xFF00FFFFu);
+    TextureInit wrongInit = mipInit;
+    wrongInit.data = wrong.data();
+    for (u32 i = 0; i < 5000; ++i) device.destroyTexture(device.createTexture(wrongInit));
     const Texture mipTexture = device.createTexture(mipInit);
     std::vector<u32> cubeData;
     for (u32 face = 0; face < 6; ++face)

@@ -1503,6 +1503,17 @@ u32 Renderer::createTexture(const mkrhi::TextureInit& init) {
     return m->device.textureIndex(t);
 }
 
+void Renderer::destroyTexture(u32 index) {
+    if (!m) return;
+    for (size_t i = 0; i < m->textures.size(); ++i) {
+        if (m->device.textureIndex(m->textures[i]) != index) continue;
+        m->device.destroyTexture(m->textures[i]);
+        m->textures[i] = m->textures.back();
+        m->textures.pop_back();
+        return;
+    }
+}
+
 void Renderer::replaceMesh(MeshId id, const MeshData& data) {
     if (!m || id >= m->meshes.size() || data.vertices.empty() || data.indices.empty()) return;
     const MeshId fresh = createMesh(data);
@@ -2789,7 +2800,10 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
         cmd.beginTarget(output, nullptr, 0.0f);
         cmd.setViewport(0.0f, 0.0f, w, h);
     } else {
-        cmd.beginOverlay();
+        // A view smaller than the window (letterboxed game, editor scene tab) leaves the rest to nobody: black, or old frames show there
+        constexpr f32 black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        const bool covers = rect[0] <= 0.0f && rect[1] <= 0.0f && rect[0] + rect[2] >= w && rect[1] + rect[3] >= h;
+        cmd.beginOverlay(covers ? nullptr : black);
         cmd.setViewport(rect[0], rect[1], rect[2], rect[3]);
     }
     cmd.setPipeline(uber);

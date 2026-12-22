@@ -401,7 +401,7 @@ void Device::Impl::endRendering() {
     bound = Bound::None;
 }
 
-void Device::Impl::beginOverlay() {
+void Device::Impl::beginOverlay(const f32* clearColor) {
     endRendering();
     VkCommandBuffer list = current();
     const SwapImage& s = swapImages[imageIndex];
@@ -409,9 +409,9 @@ void Device::Impl::beginOverlay() {
         imageBarrier(list, s.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         imageIsTarget = true;
     }
-    beginPass(renderPass(swapchainFormat, VK_FORMAT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-                         VK_ATTACHMENT_STORE_OP_DONT_CARE),
-              s.overlayView, VK_NULL_HANDLE, width, height, nullptr, 0.0f);
+    beginPass(renderPass(swapchainFormat, VK_FORMAT_UNDEFINED, clearColor ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+                         VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE),
+              s.overlayView, VK_NULL_HANDLE, width, height, clearColor, 0.0f);
     bound = Bound::Overlay;
 }
 
@@ -1418,6 +1418,18 @@ Texture Device::createTexture(const TextureInit& given) {
 
 u32 Device::depthTextureIndex(RenderTarget target) const { return target ? m->targets[target.id - 1].depthSlot : 0; }
 
+void Device::destroyTexture(Texture texture) {
+    if (!m || !texture || texture.id > m->textures.size() || m->inFrame) return;
+    Impl::TextureEntry& t = m->textures[texture.id - 1];
+    if (!t.image) return;
+    vkDeviceWaitIdle(m->device);
+    m->forgetView(t.view);
+    vkDestroyImageView(m->device, t.view, nullptr);
+    vmaDestroyImage(m->allocator, t.image, t.allocation);
+    m->freeTextureSlots.push_back(t.slot);
+    t = {};
+}
+
 u32 Device::textureIndex(Texture texture) const { return m->textures[texture.id - 1].slot; }
 
 Pipeline Device::createPipeline(const PipelineDesc& desc) {
@@ -1809,7 +1821,7 @@ GpuMemory Device::gpuMemory() const {
 
 // ---------------------------------------------------------------- CommandList
 
-void CommandList::beginOverlay() { m_device->impl()->beginOverlay(); }
+void CommandList::beginOverlay(const f32 clearColor[4]) { m_device->impl()->beginOverlay(clearColor); }
 
 void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth, bool keepDepth) {
     Device::Impl* m = m_device->impl();

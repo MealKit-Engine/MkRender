@@ -774,6 +774,15 @@ Texture Device::createTexture(const TextureInit& init) {
     return {static_cast<u32>(m->textures.size())};
 }
 
+void Device::destroyTexture(Texture texture) {
+    if (!m || !texture || texture.id > m->textures.size() || m->inFrame) return;
+    Impl::TextureEntry& t = m->textures[texture.id - 1];
+    if (!t.resource) return;
+    m->waitIdle();
+    m->freeTextureSlot(t.slot);
+    t = {};
+}
+
 u32 Device::textureIndex(Texture texture) const { return m->textures[texture.id - 1].slot - kMaxBuffers; }
 
 RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) {
@@ -1224,7 +1233,7 @@ void CommandList::endTimer(u32 timer) {
     d.list->EndQuery(d.queryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, d.queryBase() + 3 + 2 * timer);
 }
 
-void CommandList::beginOverlay() {
+void CommandList::beginOverlay(const f32 clearColor[4]) {
     Device::Impl* m = m_device->impl();
     ID3D12GraphicsCommandList* list = m->list.Get();
     if (!m->backBufferIsTarget) {
@@ -1235,6 +1244,7 @@ void CommandList::beginOverlay() {
     }
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv{m->rtvHeap->GetCPUDescriptorHandleForHeapStart().ptr + m->backBufferIndex * m->rtvStride};
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    if (clearColor) list->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
 }
 
 void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth, bool /*keepDepth: depth always stays in DX12*/) {

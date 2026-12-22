@@ -169,7 +169,7 @@ struct Device::Impl {
     void beginPass(VkRenderPass pass, VkImageView color, VkImageView depth, u32 width, u32 height, const f32* clearColor, f32 clearDepth);
     void forgetView(VkImageView view);
     std::string createSurface(void* window);
-    void beginOverlay();
+    void beginOverlay(const f32* clearColor = nullptr);
     VkCommandBuffer beginImmediate();
     void endImmediate(VkCommandBuffer cmd);
     u32 allocTextureSlot();

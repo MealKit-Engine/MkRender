@@ -48,7 +48,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("New scene"), .chord = kNew, .run = [this] { guarded(Pending::NewScene); }, .section = trn("File")},
         {.name = trn("Open project..."), .run = [this] { openProjectDialog(); }, .section = trn("File")},
         {.name = trn("Open scene..."), .chord = kOpen, .run = [this] { openSceneDialog(); }, .section = trn("File")},
-        {.name = trn("Save"), .chord = kSave, .run = [this] { save(); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
+        {.name = trn("Save"), .chord = kSave, .run = [this] { graphKeys() ? m_matGraph.save() : static_cast<void>(save()); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Save as..."), .run = [this] { saveAs(); }, .section = trn("File")},
         {.name = trn("Reload from disk"), .enabled = [this] { return !m_path.empty(); }, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
         {.name = trn("Reload models"),
@@ -59,9 +59,11 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("File")},
         {.name = trn("Save screenshot (3D only)"), .run = [this] { saveScreenshotToPrefs(); }, .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
-        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return m_edit.canStep(true); }, .run = [this] { undo(false); },
+        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return graphKeys() ? m_matGraph.canStep(true) : m_edit.canStep(true); },
+         .run = [this] { graphKeys() ? m_matGraph.step(true) : undo(false); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
-        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return m_edit.canStep(false); }, .run = [this] { undo(true); },
+        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return graphKeys() ? m_matGraph.canStep(false) : m_edit.canStep(false); },
+         .run = [this] { graphKeys() ? m_matGraph.step(false) : undo(true); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelected(); }, .section = trn("Edit")},
         {.name = trn("Delete path point"), .chord = kDelete, .enabled = [this] { return m_pathHot >= 0; }, .run = [this] { m_pathDelete = true; },
@@ -145,6 +147,17 @@ void App::buildCommands(const std::string& userDir) {
                                {trn("Orbit the camera"), trn("Alt + left drag")}, {trn("Go to camera bookmark"), "1 - 9"},
                                {trn("Save camera bookmark"), "Ctrl + 1 - 9"}, {trn("Snap while dragging a gizmo"), "Ctrl"},
                                {trn("Add a path point"), trn("Shift + click")}};
+    // With the material graph focused its own keys work (Delete, node editing) and save, undo and redo are the graph's; the scene's stay off
+    for (mkkit::Command& c : m_shell.commands.all()) {
+        const std::string name = c.name;
+        if (name == "Save" || name == "Undo" || name == "Redo") continue;
+        c.keysApply = [this, applies = std::move(c.keysApply)] { return !m_matGraph.focused() && (!applies || applies()); };
+    }
+}
+
+const char* App::bakeWhy() const {
+    if (m_project.empty()) return tr("Open a project first");
+    return bakingProbes() ? tr("Baking now") : tr("Renders the reflections the probe area shows, into the scene file's assets");
 }
 
 void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
@@ -249,7 +262,7 @@ void App::drawMenu() {
     mkkit::Commands& c = m_shell.commands;
     // Letter keys fly the camera while the right button is down
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); },
-                  ImGui::IsMouseDown(ImGuiMouseButton_Right) || m_matGraph.focused());
+                  ImGui::IsMouseDown(ImGuiMouseButton_Right));
     if (ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu(tr("File"))) {
             c.menuItem("New scene", false, glyph(kIconAdd));
@@ -490,33 +503,51 @@ void App::drawTreeNode(const Entity& e) {
     // Keep the selection visible: open the ancestors of the selected object
     if (hasChildren && m_selected && m_selected != e.id && isDescendant(m_scene, m_selected, e.id)) ImGui::SetNextItemOpen(true, ImGuiCond_Once);
     ImGui::PushID(static_cast<int>(e.id));
-    // Room for the kind icon before the name, drawn in the object's color (the editor's scene tree)
+    // The whole row is one item, so a click, a right click and a drag work anywhere on it; everything in it is drawn on top
     const char* glyph = iconFont ? entityIcon(e) : nullptr;
-    const bool open = ImGui::TreeNodeEx("##node", flags, glyph ? "      %s" : "%s", e.name.empty() ? "(unnamed)" : e.name.c_str());
-    if (glyph) {
-        f32 c[4];
-        colorToFloats(e.color, c);
-        if (c[0] * 0.3f + c[1] * 0.59f + c[2] * 0.11f < 0.25f) c[0] = c[1] = c[2] = 0.8f; // dark objects: a readable icon
-        const ImVec2 rowMin = ImGui::GetItemRectMin();
-        ImGui::GetWindowDrawList()->AddText({rowMin.x + ImGui::GetTreeNodeToLabelSpacing(), rowMin.y}, ImGui::ColorConvertFloat4ToU32({c[0], c[1], c[2], 1.0f}), glyph);
-    }
+    const bool open = ImGui::TreeNodeEx("##node", flags, "%s", "");
     const bool rowHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort);
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) clickSelect(e.id, ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl);
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         m_selected = e.id;
         frameSelected();
     }
-    // "!" after the name: a problem (red) or a warning (orange), the text on hover of the row or the mark
-    if (const auto badge = m_badges.find(e.id); badge != m_badges.end()) {
-        if (rowHovered) ImGui::SetTooltip("%s", badge->second.text.c_str());
-        ImGui::SameLine();
-        ImGui::TextColored(badge->second.error ? mkkit::danger() : mkkit::warning(), "!");
-        ImGui::SetItemTooltip("%s", badge->second.text.c_str());
+    const auto badge = m_badges.find(e.id);
+    if (ImGui::IsItemVisible()) {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        float x = rowMin.x + ImGui::GetTreeNodeToLabelSpacing();
+        // "..." where it doesn't fit; nothing where not even that does
+        const auto text = [&](const char* s, ImU32 color) {
+            if (x + ImGui::GetFontSize() >= rowMax.x) return;
+            ImGui::PushStyleColor(ImGuiCol_Text, color);
+            ImGui::RenderTextEllipsis(draw, {x, rowMin.y}, rowMax, rowMax.x, s, nullptr, nullptr);
+            ImGui::PopStyleColor();
+            x += ImGui::CalcTextSize(s).x + gap;
+        };
+        if (glyph) { // the kind, in the object's color (the editor's scene tree)
+            f32 c[4];
+            colorToFloats(e.color, c);
+            if (c[0] * 0.3f + c[1] * 0.59f + c[2] * 0.11f < 0.25f) c[0] = c[1] = c[2] = 0.8f; // dark objects: a readable icon
+            draw->AddText({x, rowMin.y}, ImGui::ColorConvertFloat4ToU32({c[0], c[1], c[2], 1.0f}), glyph);
+            x += ImGui::GetFontSize() + ImGui::GetStyle().ItemInnerSpacing.x * 0.5f;
+        }
+        text(e.name.empty() ? "(unnamed)" : e.name.c_str(), ImGui::GetColorU32(ImGuiCol_Text));
+        // "!": a problem (red) or a warning (orange), the text on hover of the row
+        if (badge != m_badges.end()) text("!", ImGui::ColorConvertFloat4ToU32(badge->second.error ? mkkit::danger() : mkkit::warning()));
+        const KindInfo* kindInfo = findKind(e.kind);
+        std::string kind = kindInfo && kindInfo->game ? kindInfo->label : e.kind;
+        if (m_hidden.count(e.id)) kind += tr("  (hidden)");
+        if (m_locked.count(e.id)) kind += tr("  (locked)");
+        text(kind.c_str(), ImGui::GetColorU32(ImGuiCol_TextDisabled));
+        if (rowHovered) {
+            const bool cut = x - gap > rowMax.x;
+            const std::string whole = cut ? e.name + "  " + kind : std::string();
+            if (badge != m_badges.end()) ImGui::SetTooltip("%s%s%s", whole.c_str(), cut ? "\n" : "", badge->second.text.c_str());
+            else if (cut) ImGui::SetTooltip("%s", whole.c_str());
+        }
     }
-    ImGui::SameLine();
-    const KindInfo* kindInfo = findKind(e.kind);
-    ImGui::TextDisabled("%s%s%s", kindInfo && kindInfo->game ? kindInfo->label.c_str() : e.kind.c_str(), m_hidden.count(e.id) ? tr("  (hidden)") : "",
-                        m_locked.count(e.id) ? tr("  (locked)") : "");
     if (ImGui::BeginDragDropSource()) {
         ImGui::SetDragDropPayload(kDragEntity, &e.id, sizeof(u32));
         ImGui::Text("%s", e.name.c_str());
@@ -548,8 +579,8 @@ void App::drawTreeNode(const Entity& e) {
     ImGui::PopID();
 }
 
-bool App::iconButton(const char* glyph, const char* name, const char* detail) {
-    return mkkit::iconButton(glyph, name, {.iconFont = iconFont, .detail = detail});
+bool App::iconButton(const char* glyph, const char* name, const char* detail, bool active) {
+    return mkkit::iconButton(glyph, name, {.iconFont = iconFont, .detail = detail, .active = active});
 }
 
 bool App::actionButton(const char* glyph, const char* label, bool primary) {

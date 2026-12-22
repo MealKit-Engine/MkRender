@@ -1,6 +1,9 @@
 #include "MatGraphPanel.h"
 
+#include "AppShared.h"
 #include "Strings.h"
+
+#include <mkkit/Controls.h>
 
 #include <imgui.h>
 #include <imgui_internal.h> // ImGui::GetCurrentContext for imnodes
@@ -173,7 +176,8 @@ void MatGraphPanel::drawToolbar(const std::string& project) {
     std::error_code ec;
     const bool taken = fs::exists(fs::path(folder) / (std::string(m_newName) + ".matgraph"), ec);
     ImGui::BeginDisabled(!fileName(m_newName) || taken);
-    if (ImGui::Button(tr("New")) || (enter && fileName(m_newName) && !taken)) {
+    const char* const newWhy = taken ? tr("A graph with this name is there already") : fileName(m_newName) ? tr("Makes a graph with this name") : tr("Type a name first");
+    if (mkkit::iconButton(kIconAdd, tr("New graph"), {.iconFont = iconFont, .detail = newWhy}) || (enter && fileName(m_newName) && !taken)) {
         m_folder = folder;
         m_shader.clear();
         m_name = m_newName;
@@ -184,17 +188,26 @@ void MatGraphPanel::drawToolbar(const std::string& project) {
     ImGui::EndDisabled();
     if (m_name.empty() || !m_shader.empty()) return; // a hand-written file has nothing to save or undo here
     ImGui::SameLine();
-    if (ImGui::Button(m_last != m_saved ? (std::string(tr("Save")) + " *###save").c_str() : (std::string(tr("Save")) + "###save").c_str())) save();
+    ImGui::BeginDisabled(m_last == m_saved);
+    if (mkkit::iconButton(kIconSave, tr("Save"), {.iconFont = iconFont, .detail = m_last == m_saved ? tr("Nothing to save") : tr("The graph and the shader it makes")})) save();
+    ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(m_undo.empty());
-    if (ImGui::Button(tr("Undo"))) step(m_undo, m_redo);
+    if (mkkit::iconButton(kIconDiscard, tr("Undo"), {.iconFont = iconFont})) step(true);
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(m_redo.empty());
-    if (ImGui::Button(tr("Redo"))) step(m_redo, m_undo);
+    if (mkkit::iconButton(kIconRedo, tr("Redo"), {.iconFont = iconFont})) step(false);
     ImGui::EndDisabled();
+    if (m_last != m_saved) {
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", tr("not saved"));
+    }
     ImGui::SameLine();
-    ImGui::TextDisabled("%s", tr("Right click: add a node. Delete: remove the selection."));
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", iconFont ? kIconInfo : "(?)");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("Right click: add a node. Delete: remove the selection."));
 }
 
 void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {

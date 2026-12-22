@@ -649,6 +649,7 @@ void App::frame(f64 dt) {
     drawEnvironment();
     drawComposition();
     drawLookDev();
+    m_matGraph.iconFont = iconFont;
     m_matGraph.draw(*m_renderer, m_assets, m_project, m_time, m_showMatGraph);
     drawStats();
     if (!viewCovered) {

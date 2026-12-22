@@ -77,6 +77,8 @@ public:
     // assets/probes/<scene>_<id>.mkprobe (the editor's files and names), and the object's "bake" field set. 0 = all
     void bakeProbes(u32 onlyId = 0);
     bool bakingProbes() const { return !m_probeQueue.empty(); }
+    const char* bakeWhy() const; // tooltip of the bake buttons: what they do, or why they are off
+    bool graphKeys() const { return m_matGraph.focused() && m_matGraph.hasGraph(); } // save, undo and redo are the material graph's
     // The view without LUT to art/grading/<scene>.png, with art/grading/neutral.cube beside it (grade it, export a .cube to assets/lut)
     void requestGradingCapture() { m_gradeRequested = true; }
     // Editor link (MealKit-Contract "Scene service"): the project's running MealKit editor plays the saved scene in its play view.
@@ -95,7 +97,7 @@ public:
 
 private:
     // Flat square icon button with its name in the tooltip (engine docs/TOOL_DESIGN.md section 1); the name as the label without the icon font
-    bool iconButton(const char* glyph, const char* name, const char* detail = nullptr);
+    bool iconButton(const char* glyph, const char* name, const char* detail = nullptr, bool active = false); // detail: what it does, or why it is off
     // Panel tab title "glyph  Name###Name" (engine docs/TOOL_DESIGN.md section 1 "Panel tabs"): the id after ### stays the same with or
     // without the icon font, so the saved dock layout and --window <Name> keep working
     std::string panelTitle(const char* glyph, const char* name) const;

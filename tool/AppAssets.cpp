@@ -266,21 +266,7 @@ void App::drawAssets() {
                 if (actionButton(kIconOpenProject, tr("Open project"), true)) openProjectDialog();
             });
         } else {
-            const auto panelItems = [&] {
-                if (menuItem(kIconRefresh, tr("Rescan"))) m_assets.rescan();
-                if (ImGui::MenuItem(tr("Pictures"), nullptr, &m_showThumbs)) savePrefs();
-            };
-            if (iconButton(kIconRefresh, tr("Rescan"))) m_assets.rescan();
-            if (ImGui::BeginPopupContextItem("rescanctx")) {
-                panelItems();
-                ImGui::EndPopup();
-            }
-            if (ImGui::BeginPopupContextWindow("assetspanelctx", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
-                panelItems();
-                ImGui::EndPopup();
-            }
-            ImGui::SameLine();
-            if (checkbox(tr("Pictures"), &m_showThumbs)) savePrefs();
+            if (iconButton(kIconImage, tr("Pictures"), tr("Shows a picture of each asset in the list"), m_showThumbs)) m_showThumbs = !m_showThumbs, savePrefs();
             ImGui::SameLine();
             mkkit::searchField("##assetfilter", tr("Search assets"), m_assetFilter, sizeof(m_assetFilter),
                                {.shown = m_assetsShown, .total = m_assetsTotal, .focus = m_focusSearch == 2});
@@ -288,15 +274,17 @@ void App::drawAssets() {
             const std::string filter = lower(m_assetFilter);
             if (ImGui::BeginTabBar("assetTabs")) {
                 const auto list = [&](const char* tab, const char* ext, const char* hint) {
-                    if (!ImGui::BeginTabItem(tab)) return;
+                    const bool shown = ImGui::BeginTabItem(tab);
+                    ImGui::SetItemTooltip("%s", hint);
+                    if (!shown) return;
                     // Scanned when the tab is shown, at most every 2 seconds
                     static std::map<std::string, std::pair<f64, std::vector<std::string>>> cache;
                     auto& [scanned, files] = cache[ext];
                     if (scanned == 0.0 || m_time - scanned > 2.0) {
                         scanned = m_time;
+                        m_assets.rescan(); // the object panel's model list follows too
                         files = std::string(ext) == ".glb" ? m_assets.modelFiles() : m_assets.files(ext);
                     }
-                    ImGui::TextDisabled("%s", hint);
                     const bool models = std::string(ext) == ".glb";
                     const bool grid = m_showThumbs &&(std::string(ext) == ".glb" || std::string(ext) == ".png");
                     const f32 cell = ImGui::GetFontSize() * 5.0f, textHeight = ImGui::GetTextLineHeight();

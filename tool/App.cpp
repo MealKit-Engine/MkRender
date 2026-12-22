@@ -148,7 +148,8 @@ bool App::loadScenePath(const std::string& path) {
     m_autosaveAt = m_time + m_autosaveMinutes * 60.0;
     loadViewState();
     addRecent(path);
-    say(trn("Opened %s (%u objects)"), path.c_str(), static_cast<unsigned>(m_scene.entities.size()));
+    const unsigned objects = static_cast<unsigned>(m_scene.entities.size()); // the log has the whole path, the notice only the name
+    post(mkkit::format("Opened %s (%u objects)", path.c_str(), objects), trf("Opened %s (%u objects)", utf8Of(pathOf(path).filename()).c_str(), objects));
     for (const std::string& w : warnings) log("  " + w);
     // Look at everything drawn
     Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
@@ -1205,14 +1206,13 @@ void App::drawBrushInspector(Entity& e) {
             return;
         }
         const std::string made = "terrain/" + sceneStem() + "_" + std::to_string(e.id) + (terrain ? ".png" : ".scatter"); // scene::terrainFileFor
-        if (iconButton(kIconAdd, terrain ? tr("New flat heightmap") : tr("New instance file")) && !coeditBlocks("A new brush file")) {
+        if (iconButton(kIconAdd, terrain ? tr("New flat heightmap") : tr("New instance file"), trf("%s (written when the scene is saved)", made.c_str()).c_str()) && !coeditBlocks("A new brush file")) {
             endEditStep();
             e.setField(key, made);
             if (terrain) m_assets.createHeightmap(made, flatHeightmap(129, 16384)); // 128 cells, a quarter up so brushes can dig
             else m_assets.scatterEdit(made);
             m_brushOn = true;
         }
-        ImGui::SetItemTooltip(tr("%s (written when the scene is saved)"), made.c_str());
         return;
     }
     if (terrain) {
@@ -1226,9 +1226,12 @@ void App::drawBrushInspector(Entity& e) {
         ImGui::TextDisabled(tr("%zu instances"), m_assets.scatter(path).items.size());
     }
     checkbox(tr("Brush (B)"), &m_brushOn);
+    ImGui::SetItemTooltip("%s", terrain ? (m_brush == kBrushPaintLayer ? tr("Left drag paints the layer (Shift paints layer 1 back); slopes and low ground add rock and wet mud by themselves")
+                                                                      : tr("Left drag paints; Flatten keeps the height under the stroke start; Ctrl+Z undoes a stroke"))
+                                        : tr("Left drag paints onto terrain and floors (Shift erases); density and sizes are fields below"));
     if (!terrain) {
         ImGui::SameLine();
-        if (iconButton(kIconClear, tr("Clear instances")) && !m_assets.scatter(path).items.empty()) {
+        if (iconButton(kIconDelete, tr("Clear instances"), tr("Removes every instance of this file; Ctrl+Z brings them back")) && !m_assets.scatter(path).items.empty()) {
             if (m_edit.session()) {
                 sendBrushBase(path, 't');
                 m_edit.applyStep(Op{OpType::Asset, 0, path, {}, 0, "c"});
@@ -1244,43 +1247,52 @@ void App::drawBrushInspector(Entity& e) {
         }
     }
     ImGui::BeginDisabled(!m_brushOn);
+    const auto radioWidth = [](const char* name) { return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(name).x; };
     if (terrain) {
-        const char* names[] = {tr("Raise"), tr("Lower"), tr("Flatten"), tr("Smooth"), tr("Noise"), tr("Paint layer")}; // per frame: follows a language change
+        const struct { const char *glyph, *name, *about; } brushes[] = {
+            {kIconUp, tr("Raise"), tr("Lifts the ground under the brush")},
+            {kIconDown, tr("Lower"), tr("Digs into the ground")},
+            {kIconFlatten, tr("Flatten"), tr("Levels the ground to the height where the stroke starts")},
+            {kIconSmooth, tr("Smooth"), tr("Evens out steps and spikes")},
+            {kIconNoise, tr("Noise"), tr("Adds small random bumps")},
+            {kIconPaint, tr("Paint layer"), tr("Paints one of the material layers; Shift paints layer 1 back")}};
         for (int i = 0; i < 6; ++i) {
-            if (i && i != 3) ImGui::SameLine();
-            if (radioButton(names[i], m_brush == i)) m_brush = i;
+            if (i) form::sameLineIfFits(ImGui::GetFrameHeight());
+            if (iconButton(brushes[i].glyph, brushes[i].name, brushes[i].about, m_brush == i)) m_brush = i;
         }
+        form::sameLineIfFits(ImGui::CalcTextSize(brushes[m_brush].name).x); // the picked one in words
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(brushes[m_brush].name);
         if (m_brush == kBrushPaintLayer) {
             std::string splat = e.field("splatmap");
             if (splat.empty()) {
                 const std::string made = "terrain/" + sceneStem() + "_" + std::to_string(e.id) + "_splat.png";
-                if (iconButton(kIconAdd, tr("New layer weights (all layer 0)")) && !coeditBlocks("A new brush file")) {
+                if (iconButton(kIconAdd, tr("New layer weights (all layer 0)"), trf("%s (written when the scene is saved)", made.c_str()).c_str()) && !coeditBlocks("A new brush file")) {
                     endEditStep();
                     e.setField("splatmap", made);
                     m_assets.createSplatmap(made, flatSplatmap(256));
                 }
-                ImGui::SetItemTooltip(tr("%s (written when the scene is saved)"), made.c_str());
             } else {
                 const char* layers[] = {tr("Layer 1"), tr("Layer 2"), tr("Layer 3"), tr("Layer 4")};
                 for (int i = 0; i < 4; ++i) {
-                    if (i) ImGui::SameLine();
+                    if (i) form::sameLineIfFits(radioWidth(layers[i]));
                     if (radioButton(layers[i], m_paintLayer == i)) m_paintLayer = i;
                 }
                 if (e.field("layers").empty()) ImGui::TextColored({1.0f, 0.6f, 0.2f, 1.0f}, "%s", tr("Set a layer material (layers field) to see the layers."));
             }
         }
     } else {
-        if (radioButton(tr("Paint"), !m_scatterErase)) m_scatterErase = false;
+        if (iconButton(kIconPaint, tr("Paint"), tr("Drag adds instances"), !m_scatterErase)) m_scatterErase = false;
         ImGui::SameLine();
-        if (radioButton(tr("Erase"), m_scatterErase)) m_scatterErase = true;
+        if (iconButton(kIconClear, tr("Erase"), tr("Drag removes instances; Shift does it while painting"), m_scatterErase)) m_scatterErase = true;
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(m_scatterErase ? tr("Erase") : tr("Paint"));
     }
     row(tr("Radius (m)"));
     form::slider("##bradius", &m_brushRadius, 0.5f, 64.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
     row(tr("Strength"));
     form::slider("##bstrength", &m_brushStrength, 0.01f, 1.0f, "%.2f");
-    ImGui::TextDisabled(terrain ? (m_brush == kBrushPaintLayer ? tr("Left drag paints the layer (Shift paints layer 1 back); slopes and low ground add rock and wet mud by themselves")
-                                                              : tr("Left drag paints; Flatten keeps the height under the stroke start; Ctrl+Z undoes a stroke"))
-                                : tr("Left drag paints onto terrain and floors (Shift erases); density and sizes are fields below"));
     ImGui::EndDisabled();
 }
 

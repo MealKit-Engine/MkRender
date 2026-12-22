@@ -256,9 +256,10 @@ void App::drawInspector() {
             if (e.parent) {
                 const Entity* parent = m_scene.find(e.parent);
                 row(tr("Parent"));
-                ImGui::TextUnformatted(parent ? parent->name.c_str() : "?");
+                if (iconButton(kIconUp, tr("Unparent"), tr("Moves the object to the top level; it stays where it is"))) reparent(e.id, 0);
                 ImGui::SameLine();
-                if (ImGui::SmallButton(tr("Unparent"))) reparent(e.id, 0);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(parent ? parent->name.c_str() : "?");
             } else {
                 row(tr("Folder"));
                 inputString("##folder", e.folder);
@@ -327,9 +328,10 @@ void App::drawInspector() {
             }
             if (e.is(kKindProbe)) {
                 ImGui::BeginDisabled(bakingProbes() || m_project.empty());
-                if (ImGui::Button(tr("Bake this probe"))) bakeProbes(e.id);
+                if (iconButton(kIconRefresh, tr("Bake this probe"), bakeWhy())) bakeProbes(e.id);
                 ImGui::EndDisabled();
                 ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextDisabled(e.field("bake").empty() ? tr("not baked") : tr("box = influence area"));
             }
 
@@ -465,12 +467,11 @@ void App::drawComposition() {
         if (m_systems.empty())
             ImGui::TextWrapped("%s", tr("No list of the game's systems yet: open the project in the MealKit editor once, or run <game>_headless --write-kinds."));
         ImGui::BeginDisabled(m_composeUndo.empty());
-        if (ImGui::Button(tr("Undo last change"))) {
+        if (iconButton(kIconDiscard, tr("Undo last change"), m_composeUndo.empty() ? tr("Nothing changed yet") : tr("Saved to assets/game.compose at once. Takes effect at the next play."))) {
             const std::string previous = m_composeUndo.back();
             m_composeUndo.pop_back();
             writeCompose(previous);
         }
-        ImGui::SetItemTooltip(tr("Saved to assets/game.compose at once. Takes effect at the next play."));
         ImGui::EndDisabled();
         const std::vector<ComposeKind> composed = composeKinds(m_compose); // a copy: edits below rewrite the text
         const auto info = [this](const std::string& name) -> const SystemInfo* {
@@ -584,7 +585,7 @@ void App::drawEnvironment() {
             if (e.is(kKindProbe)) ++probes, baked += e.field("bake").empty() ? 0u : 1u;
         ImGui::Text(tr("%u in the scene, %u baked, %u drawn"), probes, baked, static_cast<u32>(m_probeList.size()));
         ImGui::BeginDisabled(probes == 0 || bakingProbes() || m_project.empty());
-        if (ImGui::Button(tr("Bake probes"))) bakeProbes();
+        if (iconButton(kIconRefresh, tr("Bake probes"), probes == 0 ? tr("The scene has no reflection probe") : bakeWhy())) bakeProbes();
         ImGui::EndDisabled();
         if (ImGui::BeginPopupContextItem("bakectx")) {
             environmentMenuItems();
@@ -628,10 +629,10 @@ void App::drawEnvironment() {
         row(tr("Color LUT"));
         if (filePicker("##lut", lut, ".cube", "lut/")) env.setPost("lut", lut);
         ImGui::BeginDisabled(m_project.empty());
-        if (iconButton(kIconCamera, tr("Grading capture"), tr("The view without LUT to art/grading, to grade in an image editor"))) requestGradingCapture();
+        if (iconButton(kIconCamera, tr("Grading capture"),
+                       // One literal: the translation table and its test match whole strings
+                       tr("Saves the view without the LUT to art/grading/<scene>.png with a neutral.cube beside it:\ngrade both in Resolve or Photoshop, export a .cube into assets/lut and pick it here."))) requestGradingCapture();
         ImGui::EndDisabled();
-        // One literal: the translation table and its test match whole strings
-        ImGui::SetItemTooltip("%s", tr("Saves the view without the LUT to art/grading/<scene>.png with a neutral.cube beside it:\ngrade both in Resolve or Photoshop, export a .cube into assets/lut and pick it here."));
         if (ImGui::BeginPopupContextItem("gradingctx")) {
             environmentMenuItems();
             ImGui::EndPopup();
@@ -658,14 +659,16 @@ void App::drawStats() {
     if (!open) return;
     if (ImGui::Begin(panelTitle(kIconPerformance, "Stats").c_str(), open)) {
         const RenderStats& s = m_renderer->stats();
-        ImGui::Text(tr("%.0f fps, %u draw calls, %u instances"), m_fps, s.drawCalls, s.instances);
-        if (s.gpuValid) ImGui::Text(tr("GPU %.2f ms (opaque %.2f, shadow %.2f, post %.2f)"), s.gpuFrameMs, s.gpuPassMs[0], s.gpuPassMs[1], s.gpuPassMs[2]);
+        ImGui::TextWrapped(tr("%.0f fps, %u draw calls, %u instances"), m_fps, s.drawCalls, s.instances);
+        if (s.gpuValid) ImGui::TextWrapped(tr("GPU %.2f ms (opaque %.2f, shadow %.2f, post %.2f)"), s.gpuFrameMs, s.gpuPassMs[0], s.gpuPassMs[1], s.gpuPassMs[2]);
         bool vsync = m_renderer->vsync();
         if (checkbox(tr("VSync"), &vsync)) m_renderer->setVsync(vsync);
         form::section(tr("Log"));
         if (ImGui::BeginChild("log", {0, 0}, ImGuiChildFlags_Borders)) {
+            ImGui::PushTextWrapPos(0.0f);
             for (const std::string& w : m_warnings) ImGui::TextColored({1.0f, 0.75f, 0.3f, 1.0f}, "%s", w.c_str());
             for (const std::string& line : m_log) ImGui::TextUnformatted(line.c_str());
+            ImGui::PopTextWrapPos();
             if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
         }
         ImGui::EndChild();

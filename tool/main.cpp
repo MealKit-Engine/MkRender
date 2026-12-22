@@ -369,6 +369,7 @@ int main(int argc, char** argv) {
 
         mkrhi::imguiNewFrame();
         ImGui_ImplSDL3_NewFrame();
+        common.sendInputs(frame); // --click, --press
         ImGui::NewFrame();
         std::string goldenPng;
         if (!shots.empty()) { // graphics regression shot: open the scene, fixed camera, no UI

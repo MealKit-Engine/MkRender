@@ -63,7 +63,7 @@ inline constexpr const char* kIconHide = "\xEE\x97\xB5";        // eye_off
 inline constexpr const char* kIconShow = "\xEE\x97\xB2";        // eye
 inline constexpr const char* kIconLock = "\xEE\x9E\x8F";        // lock_closed
 inline constexpr const char* kIconUnlock = "\xEE\x9E\x95";      // lock_open
-inline constexpr const char* kIconUp = "\xEF\x86\x9B";          // arrow_up move to the top level
+inline constexpr const char* kIconUp = "\xEF\x86\x9B";          // arrow_up move to the top level, raise
 inline constexpr const char* kIconFrame = "\xEF\x9A\x8F";       // search Search: frame the selection, find uses
 // Panel tabs (engine docs/TOOL_DESIGN.md section 2 "Panels")
 inline constexpr const char* kIconTree = "\xEF\x9E\xAE";        // text_bullet_list_tree Hierarchy
@@ -71,7 +71,9 @@ inline constexpr const char* kIconInspector = "\xEE\xA2\xBD";   // panel_right
 inline constexpr const char* kIconFolder = "\xEF\x90\x98";      // folder Assets
 inline constexpr const char* kIconSave = "\xEF\x99\xBF"; // save
 inline constexpr const char* kIconCancel = "\xEF\x8D\xA9"; // dismiss
-inline constexpr const char* kIconDiscard = "\xEF\x86\x99"; // arrow_undo don't save
+inline constexpr const char* kIconDiscard = "\xEF\x86\x99"; // arrow_undo undo, don't save
+inline constexpr const char* kIconInfo = "\xEF\x92\xA3"; // info
+inline constexpr const char* kIconRedo = "\xEF\x85\xAE"; // arrow_redo
 inline constexpr const char* kIconConnect = "\xEE\xA6\x99"; // plug_connected
 inline constexpr const char* kIconBrightness = "\xEE\x87\xB7";  // brightness_high Environment
 inline constexpr const char* kIconPerformance = "\xEF\x93\x87"; // gauge Stats
@@ -84,7 +86,13 @@ inline constexpr const char* kIconArea = "\xEE\xAA\x85";   // select_all_off vol
 inline constexpr const char* kIconLight = "\xEF\x93\x96";  // lightbulb point light
 inline constexpr const char* kIconProbe = "\xEF\x8A\xBD";  // circle_half_fill reflection probe
 inline constexpr const char* kIconFlag = "\xEF\x90\x8B";   // flag other game kinds
-inline constexpr const char* kIconImage = "\xEF\x92\x88";  // image Photo: sprite
+inline constexpr const char* kIconImage = "\xEF\x92\x88";  // image Photo: sprite, pictures in the asset list
+// Brushes
+inline constexpr const char* kIconDown = "\xEF\x85\x88";    // arrow_down lower
+inline constexpr const char* kIconFlatten = "\xEF\x93\xA0"; // line_horizontal_1
+inline constexpr const char* kIconSmooth = "\xEF\xA3\xBA";  // blur
+inline constexpr const char* kIconNoise = "\xEE\x91\x99";   // data_scatter
+inline constexpr const char* kIconPaint = "\xEF\x96\x92";   // paint_brush
 
 // Orthographic projection with reversed z like perspectiveReversedZ (the engine's orthographicReversedZ): near maps to 1, far to 0
 inline Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFar) {

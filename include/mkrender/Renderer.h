@@ -413,7 +413,7 @@ struct UiQuad {
     u32 color0 = 0;                      // sRGB RGBA8 (rgba()), straight alpha
     u32 color1 = 0;
     u32 strokeColor = 0;
-    u32 flags = 0; // kUiShape/Image/Glyph/Shadow | kUiLinear/kUiRadial
+    u32 flags = 0; // kUiShape/Image/Glyph/Shadow | kUiLinear/kUiRadial | bits 6-15: the mask it shows through, quads[n - 1] (mkui/Ui.h kQuadMask)
     f32 strokeWidth = 0.0f;
     f32 rotation = 0.0f; // radians, around the box center
     f32 softness = 0.0f; // shadow blur (pixels)

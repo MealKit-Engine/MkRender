@@ -93,6 +93,7 @@ inline constexpr const char* kIconFlatten = "\xEF\x93\xA0"; // line_horizontal_1
 inline constexpr const char* kIconSmooth = "\xEF\xA3\xBA";  // blur
 inline constexpr const char* kIconNoise = "\xEE\x91\x99";   // data_scatter
 inline constexpr const char* kIconPaint = "\xEF\x96\x92";   // paint_brush
+inline constexpr const char* kIconSnap = "\xEE\x9B\x84";    // grid_dots
 
 // Orthographic projection with reversed z like perspectiveReversedZ (the engine's orthographicReversedZ): near maps to 1, far to 0
 inline Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFar) {

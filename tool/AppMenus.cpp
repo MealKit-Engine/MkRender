@@ -119,6 +119,12 @@ void App::buildCommands(const std::string& userDir) {
              savePrefs();
          },
          .section = trn("View")},
+        {.name = trn("Always snap"),
+         .run = [this] {
+             m_alwaysSnap = !m_alwaysSnap;
+             savePrefs();
+         },
+         .section = trn("View")},
         {.name = trn("Play animations"), .run = [this] { m_playAnims = !m_playAnims; }, .section = trn("View")},
         {.name = trn("Bake reflection probes"), .enabled = [this] { return !bakingProbes() && !m_project.empty(); },
          .run = [this] { bakeProbes(); }, .section = trn("View")},
@@ -364,7 +370,8 @@ void App::drawMenu() {
             c.menuItem("Markers and areas", m_showMarkers);
             c.menuItem("Grid", m_showGrid);
             if (ImGui::BeginMenu(tr("Grid and snap"))) {
-                bool changed = ImGui::MenuItem(tr("Always snap (Ctrl turns it off)"), nullptr, &m_alwaysSnap);
+                c.menuItem("Always snap", m_alwaysSnap);
+                bool changed = false;
                 ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
                 changed |= ImGui::DragFloat(tr("Grid step (m)"), &m_gridStep, 0.05f, 0.05f, 100.0f, "%.2f");
                 ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
@@ -653,9 +660,9 @@ void App::drawViewMode() {
     ImGui::SetNextWindowBgAlpha(0.0f);
     ImGui::Begin("##viewMode", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking |
                                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings);
-    // Glyphs from the icon font (the text font has no small triangle): View, the name, ChevronDown U+E70D
+    // Glyphs from the icon font (the text font has no small triangle): View, the name, chevron_down
     const char* name = tr(kViewModes[static_cast<u32>(m_debugView)].name);
-    const std::string label = iconFont ? std::string(kIconView) + "  " + name + "  \xEE\x9C\x8D##viewModePill" : std::string(name) + " v##viewModePill";
+    const std::string label = iconFont ? std::string(kIconView) + "  " + name + "  \xEF\x8A\xA3##viewModePill" : std::string(name) + " v##viewModePill";
     const ImGuiStyle& style = ImGui::GetStyle();
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {style.FramePadding.x * 1.5f, style.FramePadding.y});
@@ -666,6 +673,18 @@ void App::drawViewMode() {
     ImGui::PopStyleColor(3);
     ImGui::PopStyleVar(2);
     ImGui::SetItemTooltip("%s", tr("View Mode"));
+    // Snapping beside it, on the same dark glass (the button alone is clear, and white on a light sky is unreadable), accent-filled while on
+    ImGui::SameLine();
+    const ImVec2 snapAt = ImGui::GetCursorScreenPos();
+    const f32 side = ImGui::GetFrameHeight();
+    if (iconFont)
+        ImGui::GetWindowDrawList()->AddRectFilled(snapAt, {snapAt.x + side, snapAt.y + side},
+                                                  m_alwaysSnap ? ImGui::GetColorU32(mkkit::accent()) : IM_COL32(20, 20, 23, 209), side * 0.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, side * 0.5f);
+    if (mkkit::iconButton(kIconSnap, tr("Always snap"),
+                          {.iconFont = iconFont, .detail = tr("Move, rotate and scale in steps while dragging. Hold Ctrl for the opposite"), .active = !iconFont && m_alwaysSnap}))
+        m_shell.commands.run("Always snap");
+    ImGui::PopStyleVar();
     if (ImGui::BeginPopup("##viewModes")) {
         viewModeItems();
         ImGui::Separator();

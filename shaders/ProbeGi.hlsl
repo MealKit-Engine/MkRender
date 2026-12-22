@@ -47,7 +47,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 group : SV_GroupID)
         float3 d = dir * rsqrt(len2);
         float solid = texel * texel / (len2 * sqrt(len2)); // texel area over (1 + x^2 + y^2)^1.5
         float3 L = mkLoad2D(faces[f], int2(p), 0).rgb;
-        L = any(isnan(L)) || any(isinf(L)) ? 0.0 : min(L, 32.0);
+        L = all(abs(L) <= 65504.0) ? min(L, 32.0) : 0.0; // a NaN or infinity fails the comparison (Tint refuses isnan)
         [unroll] for (uint a = 0; a < 6; ++a)
             acc[a] += L * (max(dot(d, kForward[a]), 0.0) * solid * 0.3183099);
     }

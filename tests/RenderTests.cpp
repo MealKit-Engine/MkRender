@@ -1,14 +1,17 @@
 // MkRender tests without an engine. GPU checks only report when there's no GPU (CI machines without one still pass).
 #include "mkrender/Bake.h"
 #include "mkrender/Terrain.h"
+#include "mkrhi/BcDecode.h"
 #include "mkrhi/Rhi.h"
 #if MKRENDER_TESTS_RENDERER
 #include "mkrender/DrawList.h"
 #include "mkrender/Renderer.h"
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -108,6 +111,19 @@ void testBake() {
     if (compressTexture(rgba.data(), 8, 4, TextureUsage::Color, tex)) {
         check(tex.format == mkrhi::Format::Bc7Srgb && tex.mipLevels == 4 && tex.data.size() == 32 + 16 * 3, "BC7 sizes");
         check(readTextureFile(textureFileBytes(tex), texRead) && texRead.data == tex.data, "texture file round trip");
+        // An opaque dark gradient: alpha stays exactly 255 (254 lets a bright picture behind it through), colors stay close
+        std::vector<u8> dark(64 * 64 * 4), back(64 * 64 * 4);
+        for (u32 i = 0; i < 64 * 64; ++i) {
+            dark[i * 4] = static_cast<u8>(i % 64 / 2), dark[i * 4 + 1] = static_cast<u8>(i / 64), dark[i * 4 + 2] = 20, dark[i * 4 + 3] = 255;
+        }
+        bool opaque = compressTexture(dark.data(), 64, 64, TextureUsage::Color, tex);
+        mkrhi::decodeBcToRgba8(tex.format, 64, 64, tex.data.data(), back.data());
+        int off = 0;
+        for (size_t i = 0; i < back.size(); ++i) {
+            if (i % 4 == 3) opaque &= back[i] == 255;
+            else off = std::max(off, std::abs(back[i] - dark[i]));
+        }
+        check(opaque && off <= 4, "BC7 keeps an opaque picture opaque");
     } else {
         check(!hasTextureCompression(), "compressTexture fails only without MKBAKE_BC");
     }

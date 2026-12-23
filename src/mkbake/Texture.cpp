@@ -1,5 +1,7 @@
 #include "mkrender/Bake.h"
 
+#include "mkrhi/BcDecode.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -16,7 +18,7 @@ namespace {
 
 // Cache file: "MKTX", format version, platform format family (0 = BC; ASTC for mobile later), mkrhi::Format, size, mip count, data
 constexpr u32 kMagic = 0x58544B4D; // "MKTX"
-constexpr u32 kVersion = 1;        // bump when the compression changes (it's in the cache name, so old files aren't used)
+constexpr u32 kVersion = 2;        // bump when the compression changes (it's in the cache name, so old files aren't used). 2: opaque stays opaque
 constexpr u32 kFamilyBc = 0;
 
 struct Header {
@@ -34,6 +36,23 @@ u8 toSrgb(f32 v) {
 }
 
 #if MKBAKE_BC
+// A block without transparency. bc7enc leaves alpha out of its choice there, and its mode 6 (alpha shares a low bit with the colors) often
+// comes back as 254: drawn blended, a dark picture lets a bright one behind it through in blocks. So each mode is tried by itself, mode 6
+// held to the low bit that gives 255 (a negative weight makes that bit always win), and the closer one is kept
+void compressOpaque(u8* dst, const u8* block, bc7enc_compress_block_params params) {
+    u8 tried[2][16];
+    u32 error[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        params.m_mode_mask = i == 0 ? 1u << 1 : 1u << 6;
+        params.m_pbit1_weight = i == 0 ? 1.0f : -1.0f;
+        bc7enc_compress_block(tried[i], block, &params);
+        u8 back[16 * 4];
+        mkrhi::decodeBcToRgba8(mkrhi::Format::Bc7Unorm, 4, 4, tried[i], back);
+        for (int c = 0; c < 16 * 4; ++c) error[i] += static_cast<u32>((back[c] - block[c]) * (back[c] - block[c]));
+    }
+    std::memcpy(dst, tried[error[1] < error[0]], 16);
+}
+
 // Per 4x4 block, edges repeat the last pixel
 void compress(const std::vector<u8>& rgba, u32 w, u32 h, TextureUsage usage, std::vector<u8>& out) {
     static const bool ready = [] {
@@ -52,13 +71,16 @@ void compress(const std::vector<u8>& rgba, u32 w, u32 h, TextureUsage usage, std
     u8 block[16 * 4];
     for (u32 by = 0; by < bh; ++by) {
         for (u32 bx = 0; bx < bw; ++bx) {
+            bool opaque = true;
             for (u32 y = 0; y < 4; ++y)
                 for (u32 x = 0; x < 4; ++x) {
                     const u32 sx = std::min(bx * 4 + x, w - 1), sy = std::min(by * 4 + y, h - 1);
                     std::memcpy(block + (y * 4 + x) * 4, &rgba[(static_cast<size_t>(sy) * w + sx) * 4], 4);
+                    opaque &= block[(y * 4 + x) * 4 + 3] == 255;
                 }
             u8* dst = out.data() + start + (static_cast<size_t>(by) * bw + bx) * 16;
             if (usage == TextureUsage::Normal) rgbcx::encode_bc5_hq(dst, block, 0, 1, 4);
+            else if (opaque) compressOpaque(dst, block, params);
             else bc7enc_compress_block(dst, block, &params);
         }
     }
@@ -144,7 +166,7 @@ bool readTextureFile(const std::string& file, CompressedTexture& out) {
     if (file.size() < sizeof(Header)) return false;
     Header hd;
     std::memcpy(&hd, file.data(), sizeof(hd));
-    if (hd.magic != kMagic || hd.version != kVersion || hd.family != kFamilyBc || hd.mipLevels == 0 || hd.mipLevels > 16) return false;
+    if (hd.magic != kMagic || hd.version < 1 || hd.version > kVersion || hd.family != kFamilyBc || hd.mipLevels == 0 || hd.mipLevels > 16) return false;
     const mkrhi::Format format = static_cast<mkrhi::Format>(hd.format);
     if (!mkrhi::isBlockCompressed(format)) return false;
     u64 expect = 0;

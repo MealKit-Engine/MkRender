@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.22.1 LANGUAGES C CXX)
+project(mkrender VERSION 0.22.2 LANGUAGES C CXX)
 
 set(MKRHI_BACKEND "DX12" CACHE STRING "mkrhi graphics backend (DX12, Vulkan or WebGPU)")
 set_property(CACHE MKRHI_BACKEND PROPERTY STRINGS DX12 Vulkan WebGPU)
@@ -63,7 +63,7 @@ set(mkrhi_sources
     src/mkrhi/Files.h
     src/mkrhi/Files.cpp
     src/mkrhi/PipelineCache.h
-    src/mkrhi/BcDecode.h
+    include/mkrhi/BcDecode.h
     src/mkrhi/BcDecode.cpp)
 if(MKRHI_BACKEND STREQUAL "Vulkan")
     list(APPEND mkrhi_sources src/mkrhi/vulkan/Vk.h src/mkrhi/vulkan/VkDevice.cpp src/mkrhi/vulkan/VkLibs.cpp)

@@ -1,12 +1,12 @@
 // BC7/BC5 to RGBA8 on the CPU, for GPUs without BC texture compression (most phones): mkrhi backends call it when the device
 // lacks the format (Vulkan textureCompressionBC). Partition and anchor tables are from third_party/bc7enc (Richard Geldreich,
 // MIT or public domain), the block layout from the BC7 format description (Khronos Data Format Specification, BPTC).
-#include "BcDecode.h"
+#include "mkrhi/BcDecode.h"
 
 #include <algorithm>
 #include <cstring>
 
-namespace mkrhi::detail {
+namespace mkrhi {
 namespace {
 
 const uint8_t g_bc7_partition2[64 * 16] =
@@ -192,4 +192,4 @@ void decodeBcToRgba8(Format format, u32 width, u32 height, const void* data, u8*
         }
 }
 
-} // namespace mkrhi::detail
+} // namespace mkrhi

@@ -1,7 +1,7 @@
 #include "Vk.h"
 
 
-#include "../BcDecode.h"
+#include "mkrhi/BcDecode.h"
 #include "mkrhi/Files.h"
 #include "mkrhi/Log.h"
 
@@ -1335,7 +1335,7 @@ Texture Device::createTexture(const TextureInit& given) {
         for (u32 face = 0; face < faces; ++face)
             for (u32 mip = 0; mip < given.mipLevels; ++mip) {
                 const u32 w = std::max(1u, given.width >> mip), h = std::max(1u, given.height >> mip);
-                detail::decodeBcToRgba8(given.format, w, h, src, dst);
+                decodeBcToRgba8(given.format, w, h, src, dst);
                 src += textureMipBytes(given.format, w, h);
                 dst += textureMipBytes(init.format, w, h);
             }

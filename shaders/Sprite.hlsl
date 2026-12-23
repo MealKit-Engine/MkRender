@@ -241,8 +241,9 @@ float4 spreadTexel(VSOutput input, float2 dx, float2 dy)
     if (input.texFlags.y & 8) texel.rgb *= spriteLight(input.worldPos);
     if (input.glow.a > 0.0)
     {
-        // Smaller mips for a wide glow, so 20 reads show no dots; a sheet cell stays on its own mip (a smaller one mixes in its neighbours)
-        bool whole = all(input.uvRect == float4(0.0, 0.0, 1.0, 1.0));
+        // Smaller mips for a wide glow, so 20 reads show no dots; a sheet cell stays on its own mip (a smaller one mixes in its neighbours).
+        // A compressed picture may leave up to 3 texels of its last block unused at the far edges: still a whole image
+        bool whole = all(input.uvRect.xy == 0.0) && all((1.0 - input.uvRect.zw) * float2(mkTextureSize2D(input.texFlags.x)) < 3.5);
         float2 radius = input.spread.xy * texels;
         float wide = whole ? max(lod, log2(max(max(radius.x, radius.y) * 0.3, 1.0))) : lod;
         float sum = 0.0;

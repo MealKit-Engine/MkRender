@@ -155,6 +155,8 @@ struct PipelineDesc {
     // For editor view modes (render::DebugView): draw as lines, additive blend (overlap count = brightness), depth test/write off
     bool wireframe = false; // Vulkan draws filled faces if fillModeNonSolid is unavailable
     bool additiveBlend = false;
+    // src x (1 - dst) + dst x (1 - src): premultiplied white turns what is behind to its negative by its alpha (UI "blend invert")
+    bool invertBlend = false;
     bool depthTest = true; // Scene targets only
     bool depthWrite = true; // doesn't write even when depth testing (translucent particles)
 };

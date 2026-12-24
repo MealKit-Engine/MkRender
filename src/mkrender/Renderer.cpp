@@ -261,7 +261,8 @@ struct UiPush {
     u32 quadOffset = 0;
     u32 glyphAtlas = 0;
     u32 imageAtlas = 0;
-    u32 pad[2] = {};
+    u32 firstQuad = 0; // where this draw starts in the list
+    u32 pad = 0;
 };
 
 // shaders/Post.hlsl PostPush (48 bytes)
@@ -510,7 +511,7 @@ struct Renderer::Impl {
     mkrhi::Pipeline forwardDebug, forwardDebugSkin; // DebugView::BaseColor and later: the PBR shader with DEBUG_VIEWS=1 (g_ForwardDebugPS)
     mkrhi::PipelineDesc forwardDebugDesc, forwardDebugSkinDesc;
 #endif
-    mkrhi::Pipeline ui;
+    mkrhi::Pipeline ui, uiInvert; // normal quads, kUiInvert quads
     mkrhi::Pipeline particles; // shaders/Particle.hlsl (after opaque 3D, no depth writes)
     mkrhi::PipelineDesc particleDesc;
     mkrhi::Pipeline sprites; // shaders/Sprite.hlsl (after opaque 3D, before particles, no depth writes)
@@ -773,7 +774,7 @@ struct Renderer::Impl {
     DebugView debugView = DebugView::None;
     u32 highlight = 0; // FrameParams::highlightMaterial + 1 (0 = none)
     // Shader hot reload swaps only the bytecode and rebuilds. The VS of every forwardDesc[n] is the same
-    mkrhi::PipelineDesc forwardDesc[kLightingModelCount], outlineDesc, uiDesc;
+    mkrhi::PipelineDesc forwardDesc[kLightingModelCount], outlineDesc, uiDesc, uiInvertDesc;
     ShaderReloadAdd shaderReloadAdd; // RendererDesc::shaderReload (host's hot reload)
     ParallelFor parallelFor = nullptr;
     bool debugViews = false; // RendererDesc::debugViews: view mode pipelines exist
@@ -890,6 +891,7 @@ struct Renderer::Impl {
             {"ContactShadows.hlsl", &contactPipe, &contactDesc, "VSMain", "PSMain", ""},
             {"ContactShadows.hlsl", &contactHalf, &contactHalfDesc, "VSMain", "PSHalf", ""},
             {"Ui.hlsl", &ui, &uiDesc, "VSMain", "PSMain", ""},
+            {"Ui.hlsl", &uiInvert, &uiInvertDesc, "VSMain", "PSMain", ""},
             {"Post.hlsl", &bloomDown, &bloomDownDesc, "VSMain", "PSBloomDown", ""},
             {"Post.hlsl", &bloomUp, &bloomUpDesc, "VSMain", "PSBloomUp", ""},
             {"Post.hlsl", &uber, &uberDesc, "VSMain", "PSUber", ""},
@@ -1110,6 +1112,10 @@ bool Renderer::init(const RendererDesc& desc) {
     ui.premultipliedBlend = true; // premultiplied alpha
     m->ui = m->device.createPipeline(ui);
     m->uiDesc = ui;
+    ui.premultipliedBlend = false;
+    ui.invertBlend = true;
+    m->uiInvert = m->device.createPipeline(ui);
+    m->uiInvertDesc = ui;
     mkrhi::PipelineDesc sky;
     sky.vs = {g_SkyVS, sizeof(g_SkyVS)};
     sky.ps = {g_SkyPS, sizeof(g_SkyPS)};
@@ -3798,7 +3804,6 @@ void Renderer::drawUi(const UiQuad* quads, u32 count) {
     mkrhi::CommandList& cmd = m->device.cmd();
     cmd.beginOverlay();
     cmd.setViewport(0.0f, 0.0f, static_cast<f32>(width()), static_cast<f32>(height()));
-    cmd.setPipeline(m->ui);
     UiPush push;
     push.screenSize[0] = static_cast<f32>(width());
     push.screenSize[1] = static_cast<f32>(height());
@@ -3806,10 +3811,19 @@ void Renderer::drawUi(const UiQuad* quads, u32 count) {
     push.quadOffset = static_cast<u32>(offset);
     push.glyphAtlas = m->device.textureIndex(m->uiAtlas[0]);
     push.imageAtlas = m->device.textureIndex(m->uiAtlas[1]);
-    cmd.useTextures({push.glyphAtlas, push.imageAtlas});
-    cmd.pushConstants(&push, sizeof(push));
-    cmd.draw(6, count);
-    m->stats.drawCalls += 1;
+    // Runs of quads with the same blend. The whole list stays bound: masks are named by their place in it
+    for (u32 start = 0; start < count;) {
+        const u32 blend = quads[start].flags & kUiInvert;
+        u32 end = start + 1;
+        while (end < count && (quads[end].flags & kUiInvert) == blend) ++end;
+        cmd.setPipeline(blend ? m->uiInvert : m->ui);
+        cmd.useTextures({push.glyphAtlas, push.imageAtlas});
+        push.firstQuad = start;
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.draw(6, end - start);
+        m->stats.drawCalls += 1;
+        start = end;
+    }
 }
 
 void Renderer::waitIdle() {

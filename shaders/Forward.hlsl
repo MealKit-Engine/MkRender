@@ -470,7 +470,7 @@ float4 PSVelocityObj(VelocityOut input) : SV_Target
     }
     else
         code += 4.0;
-    code += (vel.x < 0.0 ? 1.0 : 0.0) + (vel.y < 0.0 ? 2.0 : 0.0);
+    code += (vel.x < 0.0 ? 1.0f : 0.0f) + (vel.y < 0.0 ? 2.0f : 0.0f); // f: DXC adds unsuffixed literals as doubles, which many GPUs (Intel) lack: no pipeline on DX12
     return float4(abs(vel), code, 1.0);
 }
 

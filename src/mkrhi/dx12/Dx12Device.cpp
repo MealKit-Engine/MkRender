@@ -932,6 +932,13 @@ Pipeline Device::createPipeline(const PipelineDesc& desc) {
         b.BlendEnable = TRUE;
         b.SrcBlend = b.DestBlend = b.SrcBlendAlpha = b.DestBlendAlpha = D3D12_BLEND_ONE;
         b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    } else if (desc.invertBlend) {
+        b.BlendEnable = TRUE;
+        b.SrcBlend = D3D12_BLEND_INV_DEST_COLOR;
+        b.DestBlend = D3D12_BLEND_INV_SRC_COLOR;
+        b.SrcBlendAlpha = D3D12_BLEND_ONE;
+        b.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        b.BlendOp = b.BlendOpAlpha = D3D12_BLEND_OP_ADD;
     } else if (desc.premultipliedBlend) {
         b.BlendEnable = TRUE;
         b.SrcBlend = D3D12_BLEND_ONE;

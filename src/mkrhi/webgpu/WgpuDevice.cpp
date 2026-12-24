@@ -1236,13 +1236,16 @@ wgpu::RenderPipeline buildPipeline(Device::Impl& m, const PipelineDesc& desc) {
     if (desc.additiveBlend) {
         blend.color = {wgpu::BlendOperation::Add, wgpu::BlendFactor::One, wgpu::BlendFactor::One};
         blend.alpha = blend.color;
+    } else if (desc.invertBlend) {
+        blend.color = {wgpu::BlendOperation::Add, wgpu::BlendFactor::OneMinusDst, wgpu::BlendFactor::OneMinusSrc};
+        blend.alpha = {wgpu::BlendOperation::Add, wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha};
     } else if (desc.premultipliedBlend) {
         blend.color = {wgpu::BlendOperation::Add, wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha};
         blend.alpha = blend.color;
     }
     wgpu::ColorTargetState color;
     color.format = desc.target == Target::Overlay ? m.swapFormat : kHdrFormat;
-    color.blend = desc.additiveBlend || desc.premultipliedBlend ? &blend : nullptr;
+    color.blend = desc.additiveBlend || desc.invertBlend || desc.premultipliedBlend ? &blend : nullptr;
     wgpu::FragmentState fragment;
     fragment.module = ps;
     fragment.entryPoint = "PSMain";

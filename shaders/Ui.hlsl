@@ -15,7 +15,7 @@ struct UiQuad // 112 bytes (render::UiQuad)
     uint color0;     // fill (gradient start)
     uint color1;     // gradient end
     uint strokeColor;
-    uint flags;      // 0-3 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask), 4-5 fill (0 solid, 1 linear, 2 radial), 6-15 mask
+    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask), 3 inverts (its pipeline's blend, not the shader's), 4-5 fill (0 solid, 1 linear, 2 radial), 6-15 mask
     float strokeWidth;
     float rotation;  // radians (around the box center)
     float softness;  // shadow blur (pixels)
@@ -29,7 +29,8 @@ struct PushConstants
     uint quadOffset; // UiQuad array offset
     uint glyphAtlas; // g_textures[] index: glyph SDF (R8)
     uint imageAtlas; // g_textures[] index: images (RGBA8)
-    uint2 pad;
+    uint firstQuad;  // where this draw starts in the array
+    uint pad;
 };
 [[vk::push_constant]] ConstantBuffer<PushConstants> pc : register(b0);
 
@@ -68,7 +69,8 @@ float4 unpack(uint c)
 
 VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 {
-    UiQuad q = loadQuad(instanceId);
+    uint index = pc.firstQuad + instanceId;
+    UiQuad q = loadQuad(index);
     const float2 corners[6] = { float2(0, 0), float2(1, 0), float2(0, 1), float2(1, 0), float2(1, 1), float2(0, 1) };
     float2 c = corners[vertexId];
     float margin = q.softness * 2.0 + 1.0; // half pixel outside the border + shadow blur
@@ -82,7 +84,7 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     VSOutput o;
     o.position = float4(pixel.x / pc.screenSize.x * 2.0 - 1.0, 1.0 - pixel.y / pc.screenSize.y * 2.0, 0.0, 1.0);
     o.local = local;
-    o.quad = instanceId;
+    o.quad = index;
     return o;
 }
 
@@ -134,7 +136,7 @@ float4 PSMain(VSOutput input) : SV_Target
     float2 screen = input.position.xy;
     if (screen.x < q.clip.x || screen.y < q.clip.y || screen.x >= q.clip.z || screen.y >= q.clip.w) discard;
 
-    uint kind = q.flags & 0xF;
+    uint kind = q.flags & 0x7;
     if (kind == 4) discard; // a mask
     float masked = maskCoverage(q.flags, screen);
     float2 half = q.rect.zw * 0.5;

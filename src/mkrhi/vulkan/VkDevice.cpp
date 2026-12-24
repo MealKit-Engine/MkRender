@@ -1493,6 +1493,13 @@ Pipeline Device::createPipeline(const PipelineDesc& desc) {
         blend.srcColorBlendFactor = blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         blend.dstColorBlendFactor = blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         blend.colorBlendOp = blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (desc.invertBlend) {
+        blend.blendEnable = VK_TRUE;
+        blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+        blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.colorBlendOp = blend.alphaBlendOp = VK_BLEND_OP_ADD;
     } else if (desc.premultipliedBlend) {
         blend.blendEnable = VK_TRUE;
         blend.srcColorBlendFactor = blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;

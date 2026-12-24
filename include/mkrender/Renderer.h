@@ -418,7 +418,7 @@ struct UiQuad {
     u32 color0 = 0;                      // sRGB RGBA8 (rgba()), straight alpha
     u32 color1 = 0;
     u32 strokeColor = 0;
-    u32 flags = 0; // kUiShape/Image/Glyph/Shadow | kUiLinear/kUiRadial | bits 6-15: the mask it shows through, quads[n - 1] (mkui/Ui.h kQuadMask)
+    u32 flags = 0; // kUiShape/Image/Glyph/Shadow | kUiInvert | kUiLinear/kUiRadial | bits 6-15: the mask it shows through, quads[n - 1] (mkui/Ui.h kQuadMask)
     f32 strokeWidth = 0.0f;
     f32 rotation = 0.0f; // radians, around the box center
     f32 softness = 0.0f; // shadow blur (pixels)
@@ -427,6 +427,7 @@ struct UiQuad {
 static_assert(sizeof(UiQuad) == 112, "UiQuad must match the HLSL layout");
 
 inline constexpr u32 kUiShape = 0, kUiImage = 1, kUiGlyph = 2, kUiShadow = 3;
+inline constexpr u32 kUiInvert = 1u << 3; // turns what is behind to its negative instead of covering it (mkui "blend invert")
 inline constexpr u32 kUiLinear = 1u << 4, kUiRadial = 2u << 4;
 
 enum class UiAtlas : u8 { Glyphs, Images }; // glyph SDF (1 byte), UI images (RGBA 4 bytes)
@@ -674,7 +675,8 @@ public:
     void beginOverlay();
     // Changes one region of a UI atlas (anytime; uploaded to the GPU before the next drawUi). pixels are w×h with no gaps between rows
     void updateUiAtlas(UiAtlas atlas, u32 x, u32 y, u32 w, u32 h, const u8* pixels);
-    // Draws 2D UI: after 3D, at native back buffer resolution (independent of dynamic resolution), no depth. One draw call
+    // Draws 2D UI: after 3D, at native back buffer resolution (independent of dynamic resolution), no depth. One draw call,
+    // and one more at each change between normal and kUiInvert quads
     void drawUi(const UiQuad* quads, u32 count);
     void endFrame();
     void waitIdle();

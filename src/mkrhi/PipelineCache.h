@@ -41,7 +41,7 @@ inline u64 pipelineKey(const PipelineDesc& desc) {
     }
     h.add(desc.vertexStride);
     h.add(desc.target);
-    const bool flags[] = {desc.cullBack, desc.cullFront, desc.premultipliedBlend, desc.wireframe, desc.additiveBlend, desc.depthTest, desc.depthWrite};
+    const bool flags[] = {desc.cullBack, desc.cullFront, desc.premultipliedBlend, desc.wireframe, desc.additiveBlend, desc.invertBlend, desc.depthTest, desc.depthWrite};
     h.bytes(flags, sizeof(flags));
     return h.value;
 }

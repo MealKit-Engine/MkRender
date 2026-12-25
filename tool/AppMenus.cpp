@@ -297,16 +297,9 @@ void App::drawMenu() {
                 std::error_code ec;
                 const std::string backup = autosavePath();
                 if (ImGui::MenuItem(tr("Recover autosave"), nullptr, false, !m_coedit.active() && !backup.empty() && std::filesystem::is_regular_file(pathOf(backup), ec))) {
-                    Scene scene;
-                    std::string error;
-                    if (loadScene(backup, scene, error, nullptr)) {
-                        m_edit.replace(scene);
-                        say(trn("Recovered %s (not saved yet)"), backup.c_str());
-                    } else {
-                        say(trn("Cannot read %s: %s"), backup.c_str(), error.c_str());
-                    }
+                    recoverAutosave();
                 }
-                ImGui::SetItemTooltip(tr("Replace the scene with its last autosave (build/editor/autosave); undo goes back"));
+                ImGui::SetItemTooltip(tr("Replace the scene and the painted files with the last autosave (build/editor/autosave). Undo brings back the scene only"));
             }
             c.menuItem("Reload models");
             ImGui::Separator();

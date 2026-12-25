@@ -2,6 +2,7 @@
 // the last check == the scene) must see no mismatch, and undoing all steps must give back the first scene byte for byte, redoing all the last.
 //   mkrender_sceneedit_test   PASS or FAILED at the end
 #include "AssetOps.h"
+#include "PaintedFiles.h"
 #include "SceneEdit.h"
 
 #include <mkcontract/CoeditSession.h>
@@ -10,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <random>
 #include <string>
 #include <vector>
@@ -610,9 +613,56 @@ void testSession(unsigned seed, int iterations = 3000, int deliverEvery = 6, int
                 static_cast<unsigned long long>(server.opsDropped()), a.conflicts + b.conflicts, a.reconnects + b.reconnects);
 }
 
+// The painted files of an autosave: what is written is read back byte for byte, and nothing unsaved leaves no folder
+void testPaintedFiles() {
+    namespace fs = std::filesystem;
+    const fs::path dir = "painted_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const std::string folder = (dir / "arena.scene.painted").string();
+    std::string error;
+    std::vector<PaintedFile> back;
+    CHECK(readPaintedFiles(folder, back, error) && back.empty()); // none yet
+
+    Heightmap map = flatHeightmap(33, 1000);
+    map.samples[40] = 54321;
+    const std::vector<u8> png = encodeHeightmap(map);
+    const std::vector<PaintedFile> files = {
+        {PaintedFile::Kind::Heightmap, "terrain/my arena.png", std::string(png.begin(), png.end())},
+        {PaintedFile::Kind::Splatmap, "terrain/splat.png", std::string("\x89PNG\0\r\n", 7)},
+        {PaintedFile::Kind::Scatter, "terrain/\xEB\x82\x98\xEB\xAC\xB4.scatter", ""},
+    };
+    const auto same = [&](const std::vector<PaintedFile>& a, const std::vector<PaintedFile>& b) {
+        bool ok = a.size() == b.size();
+        for (size_t i = 0; ok && i < a.size(); ++i) ok = a[i].kind == b[i].kind && a[i].path == b[i].path && a[i].bytes == b[i].bytes;
+        return ok;
+    };
+    CHECK(writePaintedFiles(folder, files, error) && error.empty());
+    CHECK(readPaintedFiles(folder, back, error) && same(files, back));
+    Heightmap again;
+    CHECK(!back.empty() && decodeHeightmap(reinterpret_cast<const u8*>(back[0].bytes.data()), back[0].bytes.size(), again, error) &&
+          again.samples == map.samples);
+
+    // A later autosave replaces the folder, one that ended before the last step is still read
+    const std::vector<PaintedFile> fewer = {files[0]};
+    CHECK(writePaintedFiles(folder, fewer, error) && readPaintedFiles(folder, back, error) && same(fewer, back));
+    fs::rename(folder, folder + ".tmp", ec);
+    CHECK(readPaintedFiles(folder, back, error) && same(fewer, back));
+    CHECK(writePaintedFiles(folder, {}, error) && !fs::exists(folder) && !fs::exists(folder + ".tmp"));
+    CHECK(readPaintedFiles(folder, back, error) && back.empty());
+
+    // A damaged folder is an error, not a silent loss
+    CHECK(writePaintedFiles(folder, files, error));
+    fs::remove(fs::path(folder) / "1", ec);
+    CHECK(!readPaintedFiles(folder, back, error) && !error.empty() && back.empty());
+    fs::remove_all(dir, ec);
+}
+
 } // namespace
 
 int main() {
+    std::printf("painted files\n");
+    testPaintedFiles();
     std::printf("every kind of change\n");
     testEveryKindOfChange();
     std::printf("drag\n");

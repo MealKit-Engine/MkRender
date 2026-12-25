@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Anim.h"
+#include "PaintedFiles.h"
 #include "mkrender/Bake.h"
 #include "mkrender/Renderer.h"
 #include "mkrender/Terrain.h"
@@ -105,6 +106,10 @@ public:
     bool hasUnsavedEdits() const;
     bool saveEdits(std::string& error);
     void discardEdits();
+    // For the autosave: the unsaved painted files as a save would write them, and back into memory as unsaved edits
+    std::vector<PaintedFile> paintedFiles() const;
+    bool restorePainted(const std::vector<PaintedFile>& files, std::string& error);
+    u64 paintedVersion() const { return m_paintedVersion; } // changes whenever paintedFiles() may give something else
 
     // Sprite quad of one cell of an image sheet (cached per image and cell layout)
     const SpriteEntry& sprite(const std::string& image, int columns, int rows, int cell, f32 pivotX, f32 pivotY, bool flipX, bool flipY);
@@ -186,6 +191,7 @@ private:
     };
     std::map<std::string, TimedEntry> m_environments, m_luts, m_probes, m_previews;
     bool m_compress = true;
+    u64 m_paintedVersion = 0;
     u32 uploadTexture(const TextureImage& image);
     MeshId m_box = kNoMesh;
     std::vector<std::string> m_modelFiles;

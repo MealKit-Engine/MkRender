@@ -430,6 +430,7 @@ ScatterEntry& Assets::scatterEdit(const std::string& file) {
     ScatterEntry& e = m_scatters[file].entry;
     e.error.clear(); // a missing file is a new layer
     e.dirty = true;
+    ++m_paintedVersion;
     return e;
 }
 
@@ -459,6 +460,7 @@ void Assets::createHeightmap(const std::string& path, Heightmap map) {
     h.map = std::move(map);
     h.error.clear();
     h.dirty = true;
+    ++m_paintedVersion;
     ++h.generation;
 }
 
@@ -486,6 +488,7 @@ void Assets::rebuildChunks(TerrainEntry& t, u32 x0, u32 z0, u32 x1, u32 z1) {
 void Assets::heightmapEdited(const std::string& path, const SampleRect& rect) {
     HeightmapFile& h = m_heightmaps[path];
     h.dirty = true;
+    ++m_paintedVersion;
     u32 x0, z0, x1, z1;
     if (!chunksOf(h.map, rect, x0, z0, x1, z1)) return;
     for (auto& [id, t] : m_terrains)
@@ -518,12 +521,14 @@ void Assets::createSplatmap(const std::string& path, Splatmap map) {
     s.map = std::move(map);
     s.error.clear();
     s.dirty = true;
+    ++m_paintedVersion;
     ++s.generation;
 }
 
 void Assets::splatmapEdited(const std::string& path, const SampleRect& rect) {
     SplatFile& s = m_splats[path];
     s.dirty = true;
+    ++m_paintedVersion;
     for (auto& [id, t] : m_terrains) {
         if (t.look.splatmap != path || t.splatGeneration != s.generation || !t.view.map) continue;
         u32 x0, z0, x1, z1;
@@ -543,6 +548,7 @@ bool Assets::hasUnsavedEdits() const {
 
 bool Assets::saveEdits(std::string& error) {
     bool ok = true;
+    ++m_paintedVersion;
     for (auto& [path, h] : m_heightmaps) {
         if (!h.dirty || !h.map.valid()) continue;
         const std::vector<u8> png = encodeHeightmap(h.map);
@@ -578,7 +584,48 @@ bool Assets::saveEdits(std::string& error) {
     return ok;
 }
 
+std::vector<PaintedFile> Assets::paintedFiles() const {
+    std::vector<PaintedFile> files;
+    for (const auto& [path, h] : m_heightmaps) {
+        if (!h.dirty || !h.map.valid()) continue;
+        const std::vector<u8> png = encodeHeightmap(h.map);
+        files.push_back({PaintedFile::Kind::Heightmap, path, std::string(png.begin(), png.end())});
+    }
+    for (const auto& [path, s] : m_splats) {
+        if (!s.dirty || !s.map.valid()) continue;
+        const std::vector<u8> png = encodeSplatmap(s.map);
+        files.push_back({PaintedFile::Kind::Splatmap, path, std::string(png.begin(), png.end())});
+    }
+    for (const auto& [path, f] : m_scatters)
+        if (f.entry.dirty) files.push_back({PaintedFile::Kind::Scatter, path, scatterText(f.entry.items)});
+    return files;
+}
+
+bool Assets::restorePainted(const std::vector<PaintedFile>& files, std::string& error) {
+    bool ok = true;
+    for (const PaintedFile& f : files) {
+        const u8* bytes = reinterpret_cast<const u8*>(f.bytes.data());
+        std::string why;
+        if (f.kind == PaintedFile::Kind::Heightmap) {
+            Heightmap map;
+            if (decodeHeightmap(bytes, f.bytes.size(), map, why)) createHeightmap(f.path, std::move(map));
+        } else if (f.kind == PaintedFile::Kind::Splatmap) {
+            Splatmap map;
+            if (decodeSplatmap(bytes, f.bytes.size(), map, why)) createSplatmap(f.path, std::move(map));
+        } else {
+            std::vector<ScatterInstance> items;
+            if (readScatter(f.bytes, items, why)) scatterEdit(f.path).items = std::move(items);
+            else if (why.empty()) why = "cannot be read";
+        }
+        if (why.empty()) continue;
+        error += f.path + ": " + why + "\n";
+        ok = false;
+    }
+    return ok;
+}
+
 void Assets::discardEdits() {
+    ++m_paintedVersion;
     for (auto it = m_heightmaps.begin(); it != m_heightmaps.end();) it = it->second.dirty ? m_heightmaps.erase(it) : std::next(it);
     for (auto it = m_scatters.begin(); it != m_scatters.end();) it = it->second.entry.dirty ? m_scatters.erase(it) : std::next(it);
     for (auto it = m_splats.begin(); it != m_splats.end();) it = it->second.dirty ? m_splats.erase(it) : std::next(it);

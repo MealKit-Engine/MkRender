@@ -375,6 +375,11 @@ void App::coeditFrame() {
         if (!mkcontract::coedit::parseOp(text, op, error)) log("Script: bad op: " + error);
         else if (!m_edit.applyStep(op)) log("Script: the op changes nothing: " + text);
         done();
+    } else if (word == "wait-autosave") { // until an autosave with painted files was written
+        if (!m_autosavedPainted.empty()) done();
+    } else if (word == "recover") {
+        recoverAutosave();
+        done();
     } else if (word == "undo" || word == "redo") {
         undo(word == "redo");
         done();

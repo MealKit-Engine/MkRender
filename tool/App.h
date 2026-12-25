@@ -162,6 +162,7 @@ private:
     void addRecent(const std::string& path);
     std::string autosavePath() const;
     void autosave();
+    void recoverAutosave(); // the scene and the painted files of the last autosave, as unsaved changes
     // Assets
     void drawAssets();
     void placeAsset(const std::string& path, Vec3 at);
@@ -399,6 +400,8 @@ private:
     f32 m_gridStep = 1.0f, m_snapMove = 0.5f, m_snapRotate = 15.0f, m_snapScale = 0.1f;
     f32 m_autosaveMinutes = 2.0f; // 0 = off
     f64 m_autosaveAt = 0.0;
+    std::string m_autosavedPainted;      // the folder of the last autosave with painted files
+    u64 m_autosavedPaintedVersion = 0;   // Assets::paintedVersion then: painting that hasn't changed isn't encoded again
     std::vector<std::string> m_recent;
     char m_assetFilter[64] = {};
     char m_prefabName[64] = {};

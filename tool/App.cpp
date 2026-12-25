@@ -661,8 +661,30 @@ void App::autosave() {
     std::error_code ec;
     std::filesystem::create_directories(pathOf(path).parent_path(), ec);
     std::string error;
-    if (saveScene(path, m_scene, error)) m_notices.add(trf("Autosaved to %s", path.c_str()));
+    // Painted heightmaps, splat maps and scatter count as unsaved too (dirty), so they go beside it
+    const std::string painted = path + ".painted";
+    bool ok = saveScene(path, m_scene, error);
+    if (ok && (painted != m_autosavedPainted || m_assets.paintedVersion() != m_autosavedPaintedVersion)) {
+        ok = writePaintedFiles(painted, m_assets.paintedFiles(), error);
+        if (ok) m_autosavedPainted = painted, m_autosavedPaintedVersion = m_assets.paintedVersion();
+    }
+    if (ok) m_notices.add(trf("Autosaved to %s", path.c_str()));
     else say(trn("Autosave failed: %s"), error.c_str());
+}
+
+void App::recoverAutosave() {
+    const std::string backup = autosavePath();
+    Scene scene;
+    std::string error;
+    if (!loadScene(backup, scene, error, nullptr)) {
+        say(trn("Cannot read %s: %s"), backup.c_str(), error.c_str());
+        return;
+    }
+    m_edit.replace(scene);
+    std::vector<PaintedFile> painted;
+    const bool read = readPaintedFiles(backup + ".painted", painted, error);
+    if (m_assets.restorePainted(painted, error) && read) say(trn("Recovered %s (not saved yet)"), backup.c_str());
+    else say(trn("Cannot recover painted files: %s"), error.c_str());
 }
 
 void App::reparent(u32 id, u32 parent) {

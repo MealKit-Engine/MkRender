@@ -1239,13 +1239,17 @@ wgpu::RenderPipeline buildPipeline(Device::Impl& m, const PipelineDesc& desc) {
     } else if (desc.invertBlend) {
         blend.color = {wgpu::BlendOperation::Add, wgpu::BlendFactor::OneMinusDst, wgpu::BlendFactor::OneMinusSrc};
         blend.alpha = {wgpu::BlendOperation::Add, wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha};
+    } else if (desc.multiplyBlend || desc.screenBlend) {
+        blend.color = desc.multiplyBlend ? wgpu::BlendComponent{wgpu::BlendOperation::Add, wgpu::BlendFactor::Dst, wgpu::BlendFactor::OneMinusSrcAlpha}
+                                         : wgpu::BlendComponent{wgpu::BlendOperation::Add, wgpu::BlendFactor::OneMinusDst, wgpu::BlendFactor::One};
+        blend.alpha = {wgpu::BlendOperation::Add, wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha};
     } else if (desc.premultipliedBlend) {
         blend.color = {wgpu::BlendOperation::Add, wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha};
         blend.alpha = blend.color;
     }
     wgpu::ColorTargetState color;
     color.format = desc.target == Target::Overlay ? m.swapFormat : kHdrFormat;
-    color.blend = desc.additiveBlend || desc.invertBlend || desc.premultipliedBlend ? &blend : nullptr;
+    color.blend = desc.additiveBlend || desc.invertBlend || desc.multiplyBlend || desc.screenBlend || desc.premultipliedBlend ? &blend : nullptr;
     wgpu::FragmentState fragment;
     fragment.module = ps;
     fragment.entryPoint = "PSMain";

@@ -15,7 +15,8 @@ struct UiQuad // 112 bytes (render::UiQuad)
     uint color0;     // fill (gradient start)
     uint color1;     // gradient end
     uint strokeColor;
-    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask), 3 inverts (its pipeline's blend, not the shader's), 4-5 fill (0 solid, 1 linear, 2 radial), 6-15 mask
+    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask, 5 backdrop blur: not drawn), 3 inverts and 16-17 add/multiply/screen (their
+                     // pipelines' blend, not the shader's), 4-5 fill (0 solid, 1 linear, 2 radial), 6-15 mask, 18-31 shear (signed, 1/2500)
     float strokeWidth;
     float rotation;  // radians (around the box center)
     float softness;  // shadow blur (pixels)
@@ -76,7 +77,7 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     float margin = q.softness * 2.0 + 1.0; // half pixel outside the border + shadow blur
     float2 half = q.rect.zw * 0.5;
     float2 local = lerp(-half - margin, half + margin, c);
-    float shear = float(asint(q.flags) >> 16) / 10000.0; // flags 16-31: italic shear (mkui::quadShear); the pixel shader works unsheared
+    float shear = float(asint(q.flags) >> 18) / 2500.0; // flags 18-31: italic shear (mkui::quadShear); the pixel shader works unsheared
     float2 sheared = float2(local.x - shear * local.y, local.y);
     float s = sin(q.rotation), co = cos(q.rotation);
     float2 rotated = float2(sheared.x * co - sheared.y * s, sheared.x * s + sheared.y * co);
@@ -112,6 +113,7 @@ float maskCoverage(uint flags, float2 screen)
         float2 off = screen - m.rect.xy - half;
         float s = sin(m.rotation), co = cos(m.rotation);
         float2 p = float2(off.x * co + off.y * s, off.y * co - off.x * s);
+        p.x += float(asint(m.flags) >> 18) / 2500.0 * p.y;
         a *= saturate(0.5 - roundBox(p, half, m.radii));
         uint kind = (m.flags >> 4) & 0x3;
         if (kind == 1)
@@ -137,7 +139,7 @@ float4 PSMain(VSOutput input) : SV_Target
     if (screen.x < q.clip.x || screen.y < q.clip.y || screen.x >= q.clip.z || screen.y >= q.clip.w) discard;
 
     uint kind = q.flags & 0x7;
-    if (kind == 4) discard; // a mask
+    if (kind == 4 || kind == 5) discard; // a mask, a backdrop blur
     float masked = maskCoverage(q.flags, screen);
     float2 half = q.rect.zw * 0.5;
     float2 box01 = (input.local + half) / max(q.rect.zw, 1e-3);
@@ -153,11 +155,16 @@ float4 PSMain(VSOutput input) : SV_Target
     }
     if (kind == 2) // text (SDF, 0.5 = edge)
     {
-        float2 uv = lerp(q.uv.xy, q.uv.zw, box01);
+        float2 uv = lerp(q.uv.xy, q.uv.zw, saturate(box01)); // the margin around the box would reach into the next glyph
         float s = mkSampleLevel2D(pc.glyphAtlas, g_linearClamp, uv, 0).r;
         float inside = (s - 0.5) * q.sdfScale; // screen px inside the edge
         float a = saturate(inside + 0.5);
         float4 c = unpack(q.color0);
+        if (((q.flags >> 4) & 0x3) == 1) // linear, over the glyph's box (mkui textFill)
+        {
+            float2 from = q.gradient.xy, along = q.gradient.zw - q.gradient.xy;
+            c = lerp(c, unpack(q.color1), saturate(dot(box01 - from, along) / max(dot(along, along), 1e-6)));
+        }
         if (q.strokeWidth > 0.0) // outline (mkui text `outline`): strokeWidth screen px outside the edge in strokeColor
         {
             float o = saturate(inside + 0.5 + q.strokeWidth) - a;
@@ -170,7 +177,7 @@ float4 PSMain(VSOutput input) : SV_Target
     float4 fill;
     if (kind == 1) // image (multiplied by color)
     {
-        float2 uv = lerp(q.uv.xy, q.uv.zw, box01);
+        float2 uv = lerp(q.uv.xy, q.uv.zw, saturate(box01));
         float4 tint = unpack(q.color0);
         if (((q.flags >> 4) & 0x3) == 1) // linear: the tint runs from color0 to strokeColor (mkui gradientField)
         {

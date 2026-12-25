@@ -157,6 +157,9 @@ struct PipelineDesc {
     bool additiveBlend = false;
     // src x (1 - dst) + dst x (1 - src): premultiplied white turns what is behind to its negative by its alpha (UI "blend invert")
     bool invertBlend = false;
+    // src x dst + dst x (1 - src alpha), and src x (1 - dst) + dst, both of a premultiplied source: the UI's "blend multiply" and "blend screen"
+    bool multiplyBlend = false;
+    bool screenBlend = false;
     bool depthTest = true; // Scene targets only
     bool depthWrite = true; // doesn't write even when depth testing (translucent particles)
 };

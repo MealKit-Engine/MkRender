@@ -451,6 +451,27 @@ std::vector<UiQuad> uiQuads() {
     return quads;
 }
 
+// Every blend of a UI quad over a light and a dark box, and a slanted one through a slanted mask
+std::vector<UiQuad> uiBlendQuads() {
+    std::vector<UiQuad> quads;
+    const auto box = [&](f32 x, f32 y, f32 w, f32 h, u32 color, u32 flags, f32 radius = 0.0f) {
+        UiQuad q;
+        q.rect[0] = x, q.rect[1] = y, q.rect[2] = w, q.rect[3] = h;
+        for (f32& r : q.radii) r = radius;
+        q.color0 = color, q.flags = flags;
+        quads.push_back(q);
+    };
+    const auto shear = [](f32 amount) { return static_cast<u32>(static_cast<i32>(amount * 2500.0f)) << 18; };
+    box(40, 150, 120, 60, 0, 4u | shear(0.4f), 12); // the mask: kind 4
+    box(20, 20, 280, 50, rgba(200, 180, 140, 255), kUiShape);
+    box(20, 70, 280, 50, rgba(40, 60, 110, 255), kUiShape);
+    const u32 blends[] = {0, kUiInvert, kUiAdd, kUiMultiply, kUiScreen};
+    for (u32 i = 0; i < 5; ++i) box(28.0f + 54.0f * static_cast<f32>(i), 30, 44, 80, rgba(230, 120, 60, 200), kUiShape | blends[i], 8);
+    box(20, 140, 160, 80, rgba(90, 200, 160, 255), kUiShape | (1u << 6));
+    box(200, 150, 80, 60, rgba(250, 210, 90, 255), kUiShape | shear(-0.3f), 6);
+    return quads;
+}
+
 struct Shot {
     const char* name;
     LightingModel lighting;
@@ -488,6 +509,7 @@ struct Shot {
     u32 waterCase = 0;            // with water: 1 = ripples on the sheet, 2 = the camera below the sheet, looking up, 3 = a water area with planar
                                   // reflection, 4 = the same area with a current, caustics and a wet band
     bool spread = false;          // sprites: glow and motion blur
+    bool uiBlends = false;        // uiBlendQuads instead of the panel
 };
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
@@ -498,6 +520,7 @@ constexpr Shot kShots[] = {
     {"sprites", LightingModel::Unlit, true},
     {"sprite_effects", LightingModel::Unlit, true, DebugView{}, true},
     {.name = "sprite_spread", .lighting = LightingModel::Unlit, .sprites = true, .effects = true, .spread = true},
+    {.name = "ui_blends", .lighting = LightingModel::Unlit, .sprites = true, .uiBlends = true},
     {"particles_hard", LightingModel::Pbr, false, DebugView{}, false, true, false},
     {"particles_soft", LightingModel::Pbr, false, DebugView{}, false, true, true},
     {"double_sided", LightingModel::Pbr, false, DebugView{}, false, false, false, true},
@@ -880,7 +903,7 @@ int main(int argc, char** argv) {
         std::printf("FAIL mkrender_golden: createSurfaceShader with a vertex function\n");
         return 1;
     }
-    const std::vector<UiQuad> ui = uiQuads();
+    const std::vector<UiQuad> panel = uiQuads(), blends = uiBlendQuads();
     const std::filesystem::path goldenDir = MKRENDER_GOLDEN_DIR, outDir = std::filesystem::current_path() / "golden";
 
     struct Captured {
@@ -992,6 +1015,7 @@ int main(int argc, char** argv) {
         }
         renderer.setForwardPlus(forwardPlus);
         captured = {};
+        const std::vector<UiQuad>& ui = shot.uiBlends ? blends : panel;
         const int frames = shot.gi ? 20 : kFrames; // the probes refresh 16 per frame: 16 frames for all 256, then a few for the bounces
         for (int frame = 0; frame < frames; ++frame) {
             pumpMessages(window);

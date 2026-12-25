@@ -1500,6 +1500,13 @@ Pipeline Device::createPipeline(const PipelineDesc& desc) {
         blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blend.colorBlendOp = blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (desc.multiplyBlend || desc.screenBlend) {
+        blend.blendEnable = VK_TRUE;
+        blend.srcColorBlendFactor = desc.multiplyBlend ? VK_BLEND_FACTOR_DST_COLOR : VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+        blend.dstColorBlendFactor = desc.multiplyBlend ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
+        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.colorBlendOp = blend.alphaBlendOp = VK_BLEND_OP_ADD;
     } else if (desc.premultipliedBlend) {
         blend.blendEnable = VK_TRUE;
         blend.srcColorBlendFactor = blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;

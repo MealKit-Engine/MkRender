@@ -9,7 +9,8 @@
 
 // A MealKit project's assets/game.compose (engine docs/MODULES.md "Composition"): which object kind has which system, with which
 // settings. Edits change single lines, so comments and the rest of the file stay. The order of the systems is edited in the MealKit
-// editor; here a system joins the end of the order (before `flow`) when first used and leaves it when no kind uses it.
+// editor; here a system joins the end of the order (before `flow`) when first used and leaves it when no kind uses it. A view system
+// (settings only) is never in the order.
 namespace mkrender::tool {
 
 struct ComposeUse {
@@ -22,7 +23,7 @@ struct ComposeKind {
 };
 std::vector<ComposeKind> composeKinds(const std::string& text);
 std::vector<std::string> composeOrder(const std::string& text);
-std::string composeAdd(const std::string& text, const std::string& kind, const std::string& system);
+std::string composeAdd(const std::string& text, const std::string& kind, const std::string& system, bool ordered = true); // false: a view system
 std::string composeRemove(const std::string& text, const std::string& kind, const std::string& system); // with its settings and the comments above it
 // value nullptr: the setting line is removed (the system's default)
 std::string composeSet(const std::string& text, const std::string& kind, const std::string& system, const std::string& field,

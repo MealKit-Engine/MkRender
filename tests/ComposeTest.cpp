@@ -25,6 +25,8 @@ int main() {
     check(text.find("  use game.speed\n  use cooldown\n\nkind Zone") != std::string::npos, "added to its kind");
     check(composeOrder(text) == std::vector<std::string>{"game.speed", "objects.trigger", "cooldown", "flow"}, "added before flow");
     check(composeAdd(text, "Player", "cooldown") == text, "not twice");
+    const std::string view = composeAdd(source, "Zone", "screens", false);
+    check(view.find("  use screens\n") != std::string::npos && composeOrder(view) == composeOrder(source), "a view system stays out of the order");
 
     const std::string half = "0.5", two = "2";
     std::string set = composeSet(text, "Player", "cooldown", "length", &half);

@@ -131,11 +131,12 @@ std::vector<std::string> composeOrder(const std::string& text) {
     return order;
 }
 
-std::string composeAdd(const std::string& text, const std::string& kind, const std::string& system) {
+std::string composeAdd(const std::string& text, const std::string& kind, const std::string& system, bool ordered) {
     std::vector<Line> lines = split(text);
     const Range k = block(lines, "kind", kind);
     if (!k || use(lines, kind, system)) return text;
     insert(lines, k.end, "  use " + system);
+    if (!ordered) return join(lines);
     Range order = block(lines, "order", "");
     if (!order) {
         lines.push_back(parseLine(""));

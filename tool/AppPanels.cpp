@@ -496,7 +496,7 @@ void App::drawComposition() {
                     m_composeUndo.push_back(m_compose);
                     writeCompose(composeRemove(m_compose, kind.name, use.system));
                 }
-                if (!m_systems.empty() && (!system || !system->component))
+                if (!m_systems.empty() && (!system || (!system->component && !system->view)))
                     ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", tr("The game code has no such system"));
                 if (open) {
                     if (system) {
@@ -518,7 +518,7 @@ void App::drawComposition() {
                     const bool used = std::any_of(kind.uses.begin(), kind.uses.end(), [&](const ComposeUse& u) { return u.system == s.name; });
                     if (systemFitsKind(s, kind.name) && !used && ImGui::Selectable(s.name.c_str())) {
                         m_composeUndo.push_back(m_compose);
-                        writeCompose(composeAdd(m_compose, kind.name, s.name));
+                        writeCompose(composeAdd(m_compose, kind.name, s.name, !s.view));
                     }
                 }
                 ImGui::EndCombo();

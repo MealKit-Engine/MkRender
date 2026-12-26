@@ -1,7 +1,7 @@
 #pragma once
 
 // The Material Graph window: edits assets/shaders/<name>.matgraph (MatGraph.h) and writes <name>.surface.hlsl beside it on save.
-// The MealKit editor hot reloads that file, so a running editor shows the material as it is saved
+// MkEditor hot reloads that file, so a running editor shows the material as it is saved
 #include "MatCost.h"
 #include "MatGraph.h"
 #include "MatPreview.h"

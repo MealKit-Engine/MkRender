@@ -442,7 +442,7 @@ void App::drawComposition() {
         m_composeUndo.clear();
     }
     if (m_project.empty()) return;
-    // Both files change outside: the MealKit editor reorders the one and writes the other
+    // Both files change outside: MkEditor reorders the one and writes the other
     const std::string composePath = utf8Of(pathOf(m_project) / "assets" / "game.compose");
     if (const auto time = fileTime(composePath); time != m_composeTime) {
         m_composeTime = time;
@@ -465,7 +465,7 @@ void App::drawComposition() {
         ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
     if (ImGui::Begin(panelTitle(kIconTree, "Composition").c_str(), open)) {
         if (m_systems.empty())
-            ImGui::TextWrapped("%s", tr("No list of the game's systems yet: open the project in the MealKit editor once, or run <game>_headless --write-kinds."));
+            ImGui::TextWrapped("%s", tr("No list of the game's systems yet: open the project in MkEditor once, or run <game>_headless --write-kinds."));
         ImGui::BeginDisabled(m_composeUndo.empty());
         if (iconButton(kIconDiscard, tr("Undo last change"), m_composeUndo.empty() ? tr("Nothing changed yet") : tr("Saved to assets/game.compose at once. Takes effect at the next play."))) {
             const std::string previous = m_composeUndo.back();

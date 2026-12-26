@@ -43,7 +43,7 @@ void App::pollLink() {
         m_linkDirty = jsonValue(r.body, "dirty") == "true";
         break;
     }
-    if (m_linkFound != was) say(m_linkFound ? trn("MealKit editor found (pid %u): F5 plays the saved scene there") : trn("MealKit editor link lost"), static_cast<unsigned>(m_editor.pid));
+    if (m_linkFound != was) say(m_linkFound ? trn("MkEditor found (pid %u): F5 plays the saved scene there") : trn("MkEditor link lost"), static_cast<unsigned>(m_editor.pid));
     if (m_linkFound && linkPlayWhenReady && m_linkGame) {
         linkPlayWhenReady = false;
         linkPlay(false);
@@ -52,7 +52,7 @@ void App::pollLink() {
 
 bool App::linkPost(const char* path, const std::string& body) {
     if (!m_linkFound) {
-        say(trn("No MealKit editor is running for this project (open the project in the editor)"));
+        say(trn("No MkEditor is running for this project (open the project in the editor)"));
         return false;
     }
     const mkcontract::live::HttpResult r = mkcontract::live::request(m_editor, "POST", path, body, 2000);
@@ -96,8 +96,8 @@ void App::linkLook(u32 cameraId, const std::string& cutscene) {
 
 void App::drawLinkMenu() {
     if (!ImGui::BeginMenu(tr("Editor"))) return;
-    if (m_project.empty()) ImGui::TextDisabled(tr("Open a project: MkRender looks for its running MealKit editor"));
-    else if (!m_linkFound) ImGui::TextDisabled(tr("No MealKit editor running for this project"));
+    if (m_project.empty()) ImGui::TextDisabled(tr("Open a project: MkRender looks for its running MkEditor"));
+    else if (!m_linkFound) ImGui::TextDisabled(tr("No MkEditor running for this project"));
     else {
         ImGui::TextDisabled(tr("Editor (pid %u): %s, %s%s"), m_editor.pid, m_linkMode == "play" ? tr("playing") : tr("editing"),
                             m_linkScene.empty() ? tr("no scene") : m_linkScene.c_str(), m_linkDirty ? tr(" (unsaved there)") : "");
@@ -596,7 +596,7 @@ void App::frame(f64 dt) {
     syncSelection();
     m_selectionHistory.record(m_selection);
     checkExternalChange();
-    if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
+    if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
     autosave();
     if (!m_project.empty() && fileTime(kindsPath()) != m_kindsTime) reloadKinds();
     pollLink();

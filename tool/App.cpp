@@ -524,7 +524,7 @@ std::string App::viewStatePath() const {
     return utf8Of(pathOf(m_project) / "build" / "editor" / (utf8Of(pathOf(m_path).stem()) + ".view"));
 }
 
-// The MealKit editor's format: "hidden 3 5" / "locked 7" + "camera <1~9> x y z yaw pitch"
+// MkEditor's format: "hidden 3 5" / "locked 7" + "camera <1~9> x y z yaw pitch"
 void App::loadViewState() {
     m_hidden.clear();
     m_locked.clear();

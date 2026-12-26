@@ -20,20 +20,19 @@ constexpr auto kSilence = std::chrono::seconds(3); // no word from the host whil
 
 bool CoeditLink::host(const std::string& sceneText, const std::string& hash, uint16_t port, bool lan, std::string token, std::string& error) {
     stop();
-    if (lan && token.empty()) token = randomText(6);
+    if (lan && token.empty()) token = net::roomToken();
     auto server = std::make_unique<Server>(sceneText, hash, 1000, token);
     if (!server->valid()) {
         error = server->error();
         return false;
     }
-    if (!m_listener.listen(port, error, lan)) return false;
+    if (!m_host.listen(port, error, lan)) return false;
     m_server = std::move(server);
     m_mode = Mode::Host;
-    m_port = m_listener.port();
+    m_port = m_host.port();
     m_lan = lan;
     m_token = token;
     m_hash = hash;
-    m_nextPeer = 1;
     route(m_server->receive(0, helloLine(hash, "Host", token, "host"))); // the host takes part as transport peer 0
     return true;
 }
@@ -115,8 +114,7 @@ void CoeditLink::stop() {
     }
     if (m_mode == Mode::Join && m_link.open()) m_link.send(byeLine());
     m_link.close();
-    m_remote.clear();
-    m_listener.close();
+    m_host.close();
     m_server.reset();
     m_events.clear();
     m_ids.clear();
@@ -166,10 +164,7 @@ void CoeditLink::pushLine(const std::string& line) {
 }
 
 void CoeditLink::route(const std::vector<Server::Out>& out) {
-    for (const Server::Out& o : out) {
-        if (o.peer == 0) pushLine(o.line);
-        else if (const auto it = m_remote.find(o.peer); it != m_remote.end()) it->second.send(o.line);
-    }
+    m_host.route(out, [this](const std::string& line) { pushLine(line); });
 }
 
 void CoeditLink::sendLine(const std::string& line) {
@@ -234,19 +229,7 @@ void CoeditLink::tryReconnect() {
 void CoeditLink::poll() {
     const auto now = Clock::now();
     if (m_mode == Mode::Host && m_server) {
-        for (net::Connection& c : m_listener.accept()) m_remote[m_nextPeer++] = std::move(c);
-        for (auto it = m_remote.begin(); it != m_remote.end();) {
-            const uint32_t peer = it->first;
-            std::vector<std::string> lines = it->second.poll();
-            const bool open = it->second.open();
-            for (const std::string& line : lines) route(m_server->receive(peer, line));
-            if (!open) {
-                it = m_remote.erase(it);
-                route(m_server->disconnect(peer));
-            } else {
-                ++it;
-            }
-        }
+        m_host.poll(*m_server, [this](const std::string& line) { pushLine(line); });
         m_peers = static_cast<uint32_t>(m_server->participants());
     } else if (m_mode == Mode::Join) {
         if (m_link.open()) {

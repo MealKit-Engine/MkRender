@@ -17,7 +17,7 @@ The editor's scene editing left in MkRender step 10, so these items of the engin
 
 ## 5. What MkRender does not cover (2026-11-22)
 
-By design it stays with the MealKit editor, which MkRender reaches over the live link (checked on Linux with `--editor-play`): playing (solo, from here, multi-player, game code hot reload, sim debug), the look-through and cutscene previews drawn by the running game's camera brain, the feedback, tables and tuning panels, event light previews, and building and exporting.
+By design it stays with MkEditor, which MkRender reaches over the live link (checked on Linux with `--editor-play`): playing (solo, from here, multi-player, game code hot reload, sim debug), the look-through and cutscene previews drawn by the running game's camera brain, the feedback, tables and tuning panels, event light previews, and building and exporting.
 Not covered yet and not scheduled: viewing the scene through a virtual camera or a cutscene with no editor running (item 31 would cover the camera), and the items of section 4.
 
 ## 6. Commercial level (proposed 2026-12-25)

@@ -639,7 +639,7 @@ bool App::viewModeItems() {
             m_debugView = view;
             picked = true;
         }
-        if (lodOnly) ImGui::SetItemTooltip("%s", tr("MkRender draws each model's full mesh: LOD levels show in the MealKit editor"));
+        if (lodOnly) ImGui::SetItemTooltip("%s", tr("MkRender draws each model's full mesh: LOD levels show in MkEditor"));
         if (i == 0) ImGui::Separator();
     }
     return picked;

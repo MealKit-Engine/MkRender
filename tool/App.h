@@ -81,7 +81,7 @@ public:
     bool graphKeys() const { return m_matGraph.focused() && m_matGraph.hasGraph(); } // save, undo and redo are the material graph's
     // The view without LUT to art/grading/<scene>.png, with art/grading/neutral.cube beside it (grade it, export a .cube to assets/lut)
     void requestGradingCapture() { m_gradeRequested = true; }
-    // Editor link (MealKit-Contract "Scene service"): the project's running MealKit editor plays the saved scene in its play view.
+    // Editor link (MealKit-Contract "Scene service"): the project's running MkEditor plays the saved scene in its play view.
     // Play saves first; fromHere plays from this view's camera (solo), with the selected spawn point if one is selected
     void linkPlay(bool fromHere);
     void linkStop();
@@ -150,7 +150,7 @@ private:
     void alignSelection(int axis, int mode);  // mode 0 min, 1 center, 2 max (to the primary object)
     void distributeSelection(int axis);
     void dropToFloor();
-    // Hidden/locked objects and camera bookmarks: build/editor/<scene>.view, shared with the MealKit editor
+    // Hidden/locked objects and camera bookmarks: build/editor/<scene>.view, shared with MkEditor
     std::string viewStatePath() const;
     void loadViewState();
     void saveViewState() const;
@@ -276,7 +276,7 @@ private:
     DrawList m_sheetList;
     FrameParams m_sheetFrame;
 
-    // 2D projects (mealkit.project view2d, like the MealKit editor): orthographic, looking along +z at the XY plane, no turning,
+    // 2D projects (mealkit.project view2d, like MkEditor): orthographic, looking along +z at the XY plane, no turning,
     // the grid on z = 0 and the rotate gizmo about z only
     bool m_view2d = false;
     f32 orthoHalfHeight() const { return m_distance * std::tan(m_fov * 0.5f * 3.14159265f / 180.0f); }

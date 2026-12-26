@@ -77,9 +77,7 @@ private:
     Clock::time_point m_presenceSent{};
     // host
     std::unique_ptr<mkcontract::coedit::Server> m_server;
-    mkcontract::coedit::net::Listener m_listener;
-    std::map<uint32_t, mkcontract::coedit::net::Connection> m_remote;
-    uint32_t m_nextPeer = 1;
+    mkcontract::coedit::net::Host m_host;
     // join
     mkcontract::coedit::net::Connection m_link;
     Clock::time_point m_lastHeard, m_lastPing, m_nextTry, m_lostAt;

@@ -1,6 +1,6 @@
 # MkRender (exe MkRender): scene editor for MealKit .scene files. SDL3 window + mkrender + Dear ImGui (docking) + ImGuizmo.
 # Build output goes to <build folder>/bin/ with the executable and the manifest mealkit-tool.txt together: put that folder in
-# %LOCALAPPDATA%\MealKit\tools\render\, or open the MealKit editor with --tool-path <build folder>/bin and it appears in the [Tools] menu.
+# %LOCALAPPDATA%\MealKit\tools\render\, or open MkEditor with --tool-path <build folder>/bin and it appears in the [Tools] menu.
 # Libraries (SDL3, ImGui) come from Libs.cmake, included before mkrhi.
 
 set(imguizmo ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo/ImGuizmo.cpp)

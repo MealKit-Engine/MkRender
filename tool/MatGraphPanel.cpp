@@ -6,8 +6,6 @@
 #include <mkkit/Controls.h>
 
 #include <imgui.h>
-#include <imgui_internal.h> // ImGui::GetCurrentContext for imnodes
-#include <imnodes.h>
 
 #include <algorithm>
 #include <cmath>
@@ -24,12 +22,6 @@ using matgraph::Graph;
 using matgraph::Kind;
 using matgraph::Link;
 using matgraph::Node;
-
-// Node positions are kept in 16 px font units, so a graph looks the same at any UI scale
-float unit() { return ImGui::GetFontSize() / 16.0f; }
-
-// Pin ids for imnodes: node * 64 + pin, outputs from 32
-constexpr int kPins = 64, kOutputs = 32;
 
 bool readAll(const fs::path& path, std::string& out) {
     std::ifstream in(path, std::ios::binary);
@@ -52,17 +44,10 @@ bool fileName(const std::string& s) {
 
 } // namespace
 
-MatGraphPanel::~MatGraphPanel() {
-    if (!m_editor) return;
-    ImNodes::EditorContextFree(m_editor);
-    ImNodes::DestroyContext();
-}
-
 void MatGraphPanel::reset(const Graph& graph) {
     m_graph = graph;
     m_last = matgraph::save(graph);
-    m_undo.clear();
-    m_redo.clear();
+    m_history.clear();
     m_notice.clear();
     m_place = true;
     m_closed.clear();
@@ -76,8 +61,7 @@ void MatGraphPanel::openShader(const std::string& project, const std::string& na
     m_shader = (fs::path(m_folder) / (name + ".surface.hlsl")).string();
     m_name = name;
     m_notice.clear();
-    m_undo.clear();
-    m_redo.clear();
+    m_history.clear();
 }
 
 bool MatGraphPanel::openGraph(const std::string& project, const std::string& name) {
@@ -128,14 +112,12 @@ void MatGraphPanel::save() {
     else m_notice = m_name + ".surface.hlsl " + tr("written");
 }
 
-void MatGraphPanel::step(std::vector<std::string>& from, std::vector<std::string>& to) {
-    if (from.empty()) return;
+void MatGraphPanel::step(bool back) {
+    const std::string* next = m_history.peek(back);
     Graph graph;
     std::string error;
-    if (!matgraph::load(from.back(), graph, error)) return;
-    to.push_back(m_last);
-    m_last = from.back();
-    from.pop_back();
+    if (!next || !matgraph::load(*next, graph, error)) return;
+    m_history.step(back, m_last);
     m_graph = graph;
     m_place = true;
 }
@@ -192,11 +174,11 @@ void MatGraphPanel::drawToolbar(const std::string& project) {
     if (mkkit::iconButton(kIconSave, tr("Save"), {.iconFont = iconFont, .detail = m_last == m_saved ? tr("Nothing to save") : tr("The graph and the shader it makes")})) save();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(m_undo.empty());
+    ImGui::BeginDisabled(!canStep(true));
     if (mkkit::iconButton(kIconDiscard, tr("Undo"), {.iconFont = iconFont})) step(true);
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(m_redo.empty());
+    ImGui::BeginDisabled(!canStep(false));
     if (mkkit::iconButton(kIconRedo, tr("Redo"), {.iconFont = iconFont})) step(false);
     ImGui::EndDisabled();
     if (m_last != m_saved) {
@@ -213,10 +195,6 @@ void MatGraphPanel::drawToolbar(const std::string& project) {
 void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
     const Kind& k = *matgraph::findKind(n.kind);
     const float width = ImGui::GetFontSize() * 8.0f;
-    ImNodes::BeginNode(n.id);
-    ImNodes::BeginNodeTitleBar();
-    ImGui::TextUnformatted(tr(k.label));
-    ImNodes::EndNodeTitleBar();
     ImGui::PushItemWidth(width);
     if (k.named) {
         char name[48];
@@ -243,30 +221,23 @@ void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
     for (size_t i = 0; i < k.in.size(); ++i) {
         const int pin = static_cast<int>(i);
         const bool fed = std::any_of(m_graph.links.begin(), m_graph.links.end(), [&](const Link& l) { return l.to == n.id && l.in == pin; });
-        ImNodes::BeginInputAttribute(n.id * kPins + pin);
-        ImGui::TextUnformatted(k.in[i].name);
-        // A number where nothing is connected (pins with a built-in source have none, nor the output: there the material's stays)
-        if (!fed && !k.in[i].unset[0] && n.kind != "output") {
-            ImGui::SameLine();
-            ImGui::PushID(pin);
-            ImGui::SetNextItemWidth(width * 0.5f);
-            ImGui::DragFloat("##in", &n.in[i], 0.01f);
-            ImGui::PopID();
-        }
-        // The most the offset moves, in meters: culling keeps the object by it (the engine clamps to it)
-        if (fed && n.kind == "output" && pin == matgraph::kOffsetPin) {
-            ImGui::SetNextItemWidth(width * 0.75f);
-            ImGui::DragFloat(tr("max m"), &n.value[0], 0.01f, 0.01f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        }
-        ImNodes::EndInputAttribute();
+        m_canvas.input(pin, k.in[i].name, [&] {
+            // A number where nothing is connected (pins with a built-in source have none, nor the output: there the material's stays)
+            if (!fed && !k.in[i].unset[0] && n.kind != "output") {
+                ImGui::SameLine();
+                ImGui::PushID(pin);
+                ImGui::SetNextItemWidth(width * 0.5f);
+                ImGui::DragFloat("##in", &n.in[i], 0.01f);
+                ImGui::PopID();
+            }
+            // The most the offset moves, in meters: culling keeps the object by it (the engine clamps to it)
+            if (fed && n.kind == "output" && pin == matgraph::kOffsetPin) {
+                ImGui::SetNextItemWidth(width * 0.75f);
+                ImGui::DragFloat(tr("max m"), &n.value[0], 0.01f, 0.01f, 100.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            }
+        });
     }
-    for (size_t o = 0; o < k.out.size(); ++o) {
-        ImNodes::BeginOutputAttribute(n.id * kPins + kOutputs + static_cast<int>(o));
-        ImGui::Indent(width - ImGui::CalcTextSize(k.out[o].name).x);
-        ImGui::TextUnformatted(k.out[o].name);
-        ImGui::Unindent(width - ImGui::CalcTextSize(k.out[o].name).x);
-        ImNodes::EndOutputAttribute();
-    }
+    for (size_t o = 0; o < k.out.size(); ++o) m_canvas.output(static_cast<int>(o), k.out[o].name, width);
     if (const matgraph::ShaderCounts* cost = m_cost.node(n.id)) {
         ImGui::TextDisabled(tr("%d instr, %d samples"), cost->instructions, cost->samples);
         ImGui::SetItemTooltip("%s", tr("This node and everything feeding it, added to the plain material"));
@@ -282,71 +253,36 @@ void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
         ImGui::PopID();
         if (!closed) m_preview.drawNode(renderer, n.id, width * 0.75f);
     }
-    ImNodes::EndNode();
 }
 
 void MatGraphPanel::drawCanvas(Renderer& renderer) {
-    ImNodes::EditorContextSet(m_editor);
-    ImNodes::BeginNodeEditor();
+    m_canvas.begin();
     for (auto& [id, n] : m_graph.nodes) {
-        if (m_place) ImNodes::SetNodeGridSpacePos(id, ImVec2(n.x * unit(), n.y * unit()));
-        drawNode(renderer, n);
+        if (m_place) m_canvas.place(id, ImVec2(n.x, n.y));
+        m_canvas.node(id, tr(matgraph::findKind(n.kind)->label), [&, &n = n] { drawNode(renderer, n); });
     }
-    for (size_t i = 0; i < m_graph.links.size(); ++i) {
-        const Link& l = m_graph.links[i];
-        ImNodes::Link(static_cast<int>(i), l.from * kPins + kOutputs + l.out, l.to * kPins + l.in);
-    }
-
-    const bool hovered = ImNodes::IsEditorHovered();
-    if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("add");
-    if (ImGui::BeginPopup("add")) {
-        if (ImGui::IsWindowAppearing()) {
-            m_addX = ImGui::GetMousePosOnOpeningCurrentPopup().x;
-            m_addY = ImGui::GetMousePosOnOpeningCurrentPopup().y;
-        }
+    m_place = false;
+    for (const Link& l : m_graph.links) m_canvas.link({l.from, l.out, l.to, l.in});
+    const auto addMenu = [this] {
+        int added = 0;
         for (const char* group : {"Input", "Value", "Math", "Pattern"}) {
             if (!ImGui::BeginMenu(tr(group))) continue;
-            for (const Kind& k : matgraph::kinds()) {
-                if (std::strcmp(k.group, group) != 0 || !ImGui::MenuItem(tr(k.label))) continue;
-                const int id = m_graph.add(k.key, 0.0f, 0.0f);
-                ImNodes::SetNodeScreenSpacePos(id, ImVec2(m_addX, m_addY));
-            }
+            for (const Kind& k : matgraph::kinds())
+                if (std::strcmp(k.group, group) == 0 && ImGui::MenuItem(tr(k.label))) added = m_graph.add(k.key, 0.0f, 0.0f);
             ImGui::EndMenu();
         }
-        ImGui::EndPopup();
-    }
-    ImNodes::MiniMap(0.15f, ImNodesMiniMapLocation_BottomRight);
-    ImNodes::EndNodeEditor();
-    m_place = false;
-
-    if (ImNodes::NumSelectedNodes() == 1) {
-        int picked = 0;
-        ImNodes::GetSelectedNodes(&picked);
-        const auto it = m_graph.nodes.find(picked);
-        if (it != m_graph.nodes.end() && it->second.kind == "custom") m_codeNode = picked;
-    }
-
-    int start = 0, end = 0;
-    if (ImNodes::IsLinkCreated(&start, &end)) {
-        if (start % kPins < kOutputs) std::swap(start, end);
-        m_graph.connect({start / kPins, start % kPins - kOutputs, end / kPins, end % kPins});
-    }
-    if (m_focused && !ImGui::GetIO().WantTextInput && (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))) {
-        std::vector<int> links(static_cast<size_t>(ImNodes::NumSelectedLinks()));
-        std::vector<int> nodes(static_cast<size_t>(ImNodes::NumSelectedNodes()));
-        if (!links.empty()) ImNodes::GetSelectedLinks(links.data());
-        if (!nodes.empty()) ImNodes::GetSelectedNodes(nodes.data());
-        std::sort(links.rbegin(), links.rend()); // from the back: the ids are indices
-        for (const int i : links)
-            if (i >= 0 && i < static_cast<int>(m_graph.links.size())) m_graph.links.erase(m_graph.links.begin() + i);
-        for (const int id : nodes) m_graph.remove(id);
-        ImNodes::ClearNodeSelection();
-        ImNodes::ClearLinkSelection();
-    }
+        return added;
+    };
+    const mkkit::NodeCanvas::Result done = m_canvas.end(addMenu, m_focused);
+    if (const auto it = m_graph.nodes.find(done.picked); it != m_graph.nodes.end() && it->second.kind == "custom") m_codeNode = done.picked;
+    for (const mkkit::NodeLink& l : done.connected) m_graph.connect({l.from, l.out, l.to, l.in});
+    for (const mkkit::NodeLink& l : done.removedLinks)
+        std::erase_if(m_graph.links, [&](const Link& own) { return mkkit::NodeLink{own.from, own.out, own.to, own.in} == l; });
+    for (const int id : done.removedNodes) m_graph.remove(id);
     for (auto& [id, n] : m_graph.nodes) {
-        const ImVec2 at = ImNodes::GetNodeGridSpacePos(id);
-        n.x = std::round(at.x / unit());
-        n.y = std::round(at.y / unit());
+        const ImVec2 at = m_canvas.position(id);
+        n.x = at.x;
+        n.y = at.y;
     }
 }
 
@@ -426,12 +362,6 @@ void MatGraphPanel::draw(Renderer& renderer, Assets& assets, const std::string& 
         if (project.empty()) {
             ImGui::TextDisabled("%s", tr("Open a project to edit its material graphs."));
         } else {
-            if (!m_editor) {
-                ImNodes::SetImGuiContext(ImGui::GetCurrentContext());
-                ImNodes::CreateContext();
-                m_editor = ImNodes::EditorContextCreate();
-                ImNodes::GetIO().EmulateThreeButtonMouse.Modifier = &ImGui::GetIO().KeyAlt;
-            }
             // Another project: its graphs are not this one's
             if (!m_name.empty() && fs::path(m_folder) != fs::path(project) / "assets" / "shaders") m_name.clear(), m_shader.clear();
             drawToolbar(project);
@@ -454,9 +384,7 @@ void MatGraphPanel::draw(Renderer& renderer, Assets& assets, const std::string& 
                 if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive()) {
                     std::string now = matgraph::save(m_graph);
                     if (now != m_last) {
-                        m_undo.push_back(std::move(m_last));
-                        if (m_undo.size() > 200) m_undo.erase(m_undo.begin());
-                        m_redo.clear();
+                        m_history.push(std::move(m_last));
                         m_last = std::move(now);
                         m_notice.clear();
                     }

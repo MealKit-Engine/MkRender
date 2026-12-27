@@ -6,15 +6,15 @@
 #include "MatGraph.h"
 #include "MatPreview.h"
 
-#include <set>
+#include <mkkit/NodeCanvas.h>
+#include <mkkit/UndoStack.h>
 
-struct ImNodesEditorContext;
+#include <set>
 
 namespace mkrender::tool {
 
 class MatGraphPanel {
 public:
-    ~MatGraphPanel();
     // project = the folder with mealkit.project ("" without one). open = the window's close button
     void draw(Renderer& renderer, Assets& assets, const std::string& project, f64 time, bool& open);
     void render(Renderer& renderer, LightingModel lighting) { m_preview.render(renderer, lighting); } // inside the frame, with the offscreen targets
@@ -23,8 +23,8 @@ public:
     bool openGraph(const std::string& project, const std::string& name); // --graph
     bool hasGraph() const { return !m_name.empty() && m_shader.empty(); }
     void save(); // the graph, and its shader when the graph makes one
-    bool canStep(bool back) const { return !(back ? m_undo : m_redo).empty(); }
-    void step(bool back) { back ? step(m_undo, m_redo) : step(m_redo, m_undo); } // undo, redo
+    bool canStep(bool back) const { return m_history.canStep(back); }
+    void step(bool back); // undo, redo
     bool iconFont = false;
 
 private:
@@ -41,13 +41,12 @@ private:
     MatCost m_cost; // after m_preview: its compile ends before the preview removes the temp folder
     void drawCost();
     void reset(const matgraph::Graph& graph);
-    void step(std::vector<std::string>& from, std::vector<std::string>& to); // undo, redo
 
-    ImNodesEditorContext* m_editor = nullptr;
+    mkkit::NodeCanvas m_canvas;
     matgraph::Graph m_graph;
     std::string m_folder, m_name; // assets/shaders, and the open graph's name ("" = none)
     std::string m_last, m_saved;  // the graph as of the last finished change, and as on disk
-    std::vector<std::string> m_undo, m_redo;
+    mkkit::History<std::string> m_history;
     std::string m_code, m_error, m_notice;
     char m_newName[48] = "";
     float m_addX = 0.0f, m_addY = 0.0f;

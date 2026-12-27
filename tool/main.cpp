@@ -10,6 +10,7 @@
 #include "App.h"
 
 
+#include <mkkit/Crash.h>
 #include <mkkit/AppFrame.h>
 #include <mkkit/Caption.h>
 #include "kAppIconPng.h" // the app icon PNG (CMakeLists.txt mkkit_embed_file)
@@ -210,6 +211,9 @@ int main(int argc, char** argv) {
 #if defined(__linux__)
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11"); // mkrhi's Vulkan surface is VK_KHR_xlib_surface (XWayland on Wayland desktops)
 #endif
+    // Not in the runs that only take pictures: scripts read how those end
+    const bool forUser = common.frames == 0 && goldenShots.empty();
+    const std::string crashReport = forUser ? mkkit::installCrashReports("MkRender", MKRENDER_VERSION, mkkit::prefDir("MkRender")) : std::string();
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return 1;
@@ -264,7 +268,7 @@ int main(int argc, char** argv) {
 
     mkkit::ContextDesc context;
     context.docking = true;
-    context.keepLayout = common.frames == 0 && goldenShots.empty();
+    context.keepLayout = forUser;
     context.layoutDir = prefDir;
     context.scale = scale;
     const mkkit::Fonts& fonts = mkkit::createContext(context);
@@ -276,7 +280,7 @@ int main(int argc, char** argv) {
     app.iconFont = fonts.icons;
     app.languageOverride = common.lang; // before init: it loads the language
     app.init(window, renderer);
-    app.buildCommands(common.frames == 0 && goldenShots.empty() ? prefDir : std::string());
+    app.buildCommands(forUser ? prefDir : std::string());
     app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
     app.log(std::string("MkRender ") + MKRENDER_VERSION + ", " + mkrhi::backendName() + ", " + renderer.adapterName());
     // Hosts pass `--file` relative to the project's assets folder (MealKit-Contract "Opening a tool"), and start us in our own folder
@@ -311,6 +315,7 @@ int main(int argc, char** argv) {
     app.linkPlayWhenReady = editorPlay;
     app.focusWindow = focusWindow;
     if (!graphName.empty()) app.showMatGraph(graphName);
+    app.showCrash(crashReport);
 
     // --render-golden: "name scene x y z yaw pitch [pbr|toon|unlit]" lines (MealKit engine/tests/golden/shots.txt), scenes relative to the project's assets
     struct Shot {

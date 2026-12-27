@@ -14,6 +14,7 @@ void App::layoutDocks(unsigned dockspace) {
     const ImGuiID right = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.27f, nullptr, &rest);
     const ImGuiID leftBottom = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.3f, nullptr, &left);
     ImGui::DockBuilderDockWindow("###Hierarchy", left);
+    ImGui::DockBuilderDockWindow("###History", left);
     ImGui::DockBuilderDockWindow("###Stats", leftBottom);
     ImGui::DockBuilderDockWindow("###Assets", leftBottom);
     ImGui::DockBuilderDockWindow("###Inspector", right);
@@ -139,6 +140,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Assets")),
         window(trn("Stats")),
         window(trn("Look Dev")),
+        window(trn("History")),
         {.name = trn("Material Graph"), .enabled = project, .run = [this] { m_showMatGraph = !m_showMatGraph; }, .section = trn("View")},
         {.name = trn("Save material graph"), .enabled = [this] { return m_showMatGraph && m_matGraph.hasGraph(); },
          .run = [this] { m_matGraph.save(); }, .section = trn("View")},
@@ -413,7 +415,7 @@ void App::drawMenu() {
             c.menuItem("Play animations", m_playAnims);
             ImGui::SetItemTooltip(tr("Skinned models loop the clip of their anim field (off: the clip's first frame plus its offset)"));
             if (ImGui::BeginMenu(c.label("Panels"))) {
-                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Composition", "Assets", "Stats", "Look Dev"});
+                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Composition", "Assets", "Stats", "Look Dev", "History"});
                 ImGui::EndMenu();
             }
             c.menuItem("Maximize Panel", m_shell.dock.maximized());

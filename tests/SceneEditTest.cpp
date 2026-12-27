@@ -97,6 +97,33 @@ struct Bench {
 };
 
 // Every line kind of an object and of the environment, once, through the widget path (a copy, then update)
+// What the History panel calls the steps
+void testStepNames() {
+    Bench b;
+    const auto last = [&] { return b.edit.stepNames().back(); };
+    const std::string name = b.scene.find(2)->name;
+    for (int i = 1; i <= 3; ++i) b.edit.setTransform(2, {{static_cast<f32>(i), 0, 0}, b.scene.find(2)->rotation, b.scene.find(2)->scale}); // a drag
+    b.edit.commit();
+    CHECK(last().rfind(name + ": position ", 0) == 0 && last().find(" → 3 0 0") != std::string::npos);
+    b.edit.setField(2, "mass", "3.5");
+    b.edit.commit();
+    b.edit.setField(2, "mass", "4");
+    b.edit.commit();
+    CHECK(last() == name + ": mass 3.5 → 4");
+    Entity lamp;
+    lamp.name = "Lamp", lamp.kind = "decoration";
+    const u32 id = b.edit.create(lamp);
+    b.edit.commit();
+    CHECK(last() == "+ Lamp" && b.edit.stepsDone() == 4);
+    b.edit.remove(id);
+    b.edit.commit();
+    CHECK(last() == "- Lamp");
+    int brush = -1;
+    CHECK(b.edit.step(true, &brush) && b.edit.stepsDone() == 4 && b.edit.stepNames().size() == 5 && last() == "- Lamp");
+    b.edit.pushBrush(0, "terrain/hills.r16");
+    CHECK(last() == "terrain/hills.r16" && b.edit.stepNames().size() == 5);
+}
+
 void testEveryKindOfChange() {
     Bench b;
     const std::string first = b.states.front();
@@ -666,6 +693,7 @@ void testPaintedFiles() {
 } // namespace
 
 int main() {
+    testStepNames();
     std::printf("painted files\n");
     testPaintedFiles();
     std::printf("every kind of change\n");

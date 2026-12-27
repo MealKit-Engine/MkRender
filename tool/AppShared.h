@@ -8,11 +8,15 @@
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Dialogs.h>
 #include <mkkit/Launch.h>
+#include <mkkit/PropertyGrid.h>
 #include <mkkit/StatusBar.h>
 #include <mkkit/Controls.h>
+#include <mkkit/Crash.h>
+#include <mkkit/CrashNotice.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/FuzzyMatch.h>
 #include <mkkit/Form.h>
+#include <mkkit/HistoryPanel.h>
 #include <mkkit/Language.h>
 #include <mkkit/Style.h>
 

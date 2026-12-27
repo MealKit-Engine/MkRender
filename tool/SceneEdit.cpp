@@ -1,5 +1,7 @@
 #include "SceneEdit.h"
 
+#include <mkkit/TextChange.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -536,19 +538,65 @@ void SceneEdit::replace(const Scene& next) {
 
 // ---------------------------------------------------------------- Undo
 
+std::string SceneEdit::nameOf(const std::vector<Change>& step) const {
+    // The name an object has now, or had when it was deleted
+    const auto objectName = [&](u32 id) {
+        if (const Entity* e = m_scene.find(id)) return mkkit::shortText(e->name, 28);
+        for (const Change& c : step) {
+            const std::string& block = c.fwd.type == OpType::Create ? c.fwd.value : c.inv.value;
+            if (c.fwd.id != id || (c.fwd.type != OpType::Create && c.fwd.type != OpType::Delete)) continue;
+            const size_t at = block.find("name ");
+            if (at != std::string::npos) return mkkit::shortText(std::string_view(block).substr(at + 5, block.find('\n', at) - at - 5), 28);
+        }
+        return "#" + std::to_string(id);
+    };
+    std::vector<u32> created, deleted, objects;
+    std::vector<std::string> keys;
+    const auto addOnce = [](auto& list, const auto& item) {
+        if (std::find(list.begin(), list.end(), item) == list.end()) list.push_back(item);
+    };
+    const auto wordOf = [](const std::string& key) { return key.rfind("field ", 0) == 0 ? key.substr(6) : key; };
+    for (const Change& c : step) {
+        if (c.fwd.type == OpType::Create) addOnce(created, c.fwd.id);
+        else if (c.fwd.type == OpType::Delete) addOnce(deleted, c.fwd.id);
+        else if (c.fwd.type == OpType::Asset || c.fwd.type == OpType::Table) addOnce(keys, c.fwd.key);
+        else {
+            addOnce(objects, c.fwd.id);
+            addOnce(keys, c.fwd.type == OpType::Move ? std::string("order") : wordOf(c.fwd.key));
+        }
+    }
+    const auto listed = [&](const char* sign, const std::vector<u32>& ids, u32 first) {
+        return sign + objectName(first) + (ids.size() > 1 ? " (" + std::to_string(ids.size()) + ")" : std::string());
+    };
+    if (!created.empty()) return listed("+ ", created, created.front());
+    if (!deleted.empty()) return listed("- ", deleted, deleted.back()); // children go first: the last one is what was deleted
+    std::string out;
+    for (size_t i = 0; i < objects.size() && i < 2; ++i) out += (i ? ", " : "") + (objects[i] ? objectName(objects[i]) : std::string("scene"));
+    if (objects.size() > 2) out += "... (" + std::to_string(objects.size()) + ")";
+    if (!objects.empty()) out += ": ";
+    for (size_t i = 0; i < keys.size() && i < 3; ++i) out += (i ? ", " : "") + keys[i];
+    if (keys.size() > 3) out += "...";
+    // One value: from what to what. A drag recorded it many times: the first and the last count
+    const Op &from = step.front().inv, &to = step.back().fwd;
+    if (objects.size() == 1 && keys.size() == 1 && keys[0] != "rotation" && to.type == OpType::Set && from.type != OpType::Elem)
+        out += " " + (from.type == OpType::Set ? mkkit::shortText(from.value, 28) + " → " : std::string()) + mkkit::shortText(to.value, 28);
+    return out;
+}
+
 void SceneEdit::commit() {
     if (m_pending.empty()) return;
     Step step;
     step.changes = std::move(m_pending);
     m_pending.clear();
-    m_history.push(std::move(step));
+    std::string name = nameOf(step.changes);
+    m_history.push(std::move(step), std::move(name));
 }
 
-void SceneEdit::pushBrush(int index) {
+void SceneEdit::pushBrush(int index, const std::string& file) {
     commit();
     Step step;
     step.brush = index;
-    m_history.push(std::move(step));
+    m_history.push(std::move(step), file);
 }
 
 bool SceneEdit::canStep(bool back) const { return m_history.canStep(back) || (back && !m_pending.empty()); }

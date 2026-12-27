@@ -264,7 +264,8 @@ constexpr mkkit::Translation kKorean[] = {
     {"field name", "필드 이름"},
     {"Select an object in the hierarchy or the viewport.", "계층이나 뷰포트에서 오브젝트를 고르세요."},
     {"%zu objects in the scene", "씬의 오브젝트 %zu개"},
-    {"%zu objects selected (editing the last one; the gizmo moves all)", "오브젝트 %zu개 선택됨 (마지막 것을 편집하고, 기즈모는 모두 움직여요)"},
+    {"%zu objects selected", "오브젝트 %zu개 선택됨"},
+    {"Fields that not all of them have are left out.", "일부 오브젝트에만 있는 필드는 보이지 않아요."},
     {"id %u", "id %u"},
     {"Name", "이름"},
     {"Kind", "종류"},
@@ -351,6 +352,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Stats", "통계"},
     {"Assets", "에셋"},
     {"Look Dev", "룩데브"},
+    {"History", "작업 내역"},
     // Material Graph
     {"Material Graph", "머티리얼 그래프"},
     {"Sphere", "구"},

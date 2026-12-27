@@ -223,10 +223,12 @@ float4 PSLook(LookVSOutput input) : SV_Target
     float4 color = input.color;
     if (input.what.y != kNoTexture)
     {
-        float4 texel = mkSample2D(input.what.y, g_linearClamp, input.uv.xy);
+        // A ribbon's picture repeats along it, not across
+        float4 texel = segment ? mkSample2D(input.what.y, g_linearWrap, float2(clamp(input.uv.x, 0.002, 0.998), input.uv.y))
+                               : mkSample2D(input.what.y, g_linearClamp, input.uv.xy);
         if (input.style.y > 0.0)
             texel = lerp(texel, mkSample2D(input.what.y, g_linearClamp, input.uv.zw), input.style.y);
-        color *= texel;
+        color *= float4(texel.a > 0.0 ? texel.rgb / texel.a : texel.rgb, texel.a); // pictures hold premultiplied alpha (render/Sprites.h)
     }
     else
         color.a *= edge;

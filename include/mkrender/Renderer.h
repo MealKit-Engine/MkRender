@@ -126,7 +126,7 @@ struct ParticleLook {
     u32 rotation = 0;    // particleBits(radians); kLookSegment: packDirection of the path at its start
     f32 softness = 0.5f; // edge blur, 0..1 (without a picture)
     u32 flags = 0;       // kLook*; bits 16..31 = soft fade distance (particleSoftFlags)
-    u32 texture = ~0u;   // Renderer::createTexture, ~0 = none
+    u32 texture = ~0u;   // textureIndex of a picture with premultiplied alpha, ~0 = none
     u32 frameMix = 0;    // particleBits(0..1) of the second cell; kLookSegment: packDirection of the path at its end
     u32 life = 0;        // particleLife
     f32 uv0[4] = {0, 0, 1, 1}, uv1[4] = {0, 0, 1, 1}; // left, top, right, bottom of the cells

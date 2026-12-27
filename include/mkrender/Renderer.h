@@ -114,6 +114,92 @@ inline constexpr u32 kParticleSoftShift = 16u; // flags >> 16: distance (mm, up 
 inline constexpr u32 particleSoftFlags(f32 meters) { return meters <= 0.0f ? 0u : (meters >= 65.5f ? 65500u : static_cast<u32>(meters * 1000.0f + 0.5f)) << kParticleSoftShift; }
 inline constexpr u32 kMaxParticlesPerFrame = 16384; // beyond this, from the front (upload ring 512 KB)
 
+// A particle that needs more than a round quad (96 bytes like HLSL Look, shaders/ParticleLook.hlsl): a picture or two cells of a flipbook, a stretched
+// one, a piece of a ribbon or beam, light from the scene, multiply blending, or a shader of the project's. Costs more than Particle, so plain ones stay that
+struct ParticleLook {
+    Vec3 position;       // center
+    f32 size = 0.1f;     // across; along an axis: at its start
+    Vec3 axis;           // half of the way from its start to its end; 0: a square that faces the camera
+    f32 sizeEnd = 0.1f;  // across, at its end
+    u32 color = 0xFFFFFFFFu;    // RGBA8 (sRGB), straight alpha, at its start (the bottom of a square)
+    u32 colorEnd = 0xFFFFFFFFu; // at its end
+    u32 rotation = 0;    // particleBits(radians); kLookSegment: packDirection of the path at its start
+    f32 softness = 0.5f; // edge blur, 0..1 (without a picture)
+    u32 flags = 0;       // kLook*; bits 16..31 = soft fade distance (particleSoftFlags)
+    u32 texture = ~0u;   // textureIndex of a picture with premultiplied alpha, ~0 = none
+    u32 frameMix = 0;    // particleBits(0..1) of the second cell; kLookSegment: packDirection of the path at its end
+    u32 life = 0;        // particleLife
+    f32 uv0[4] = {0, 0, 1, 1}, uv1[4] = {0, 0, 1, 1}; // left, top, right, bottom of the cells
+};
+static_assert(sizeof(ParticleLook) == 96, "ParticleLook must match the HLSL layout");
+inline constexpr u32 kLookAdditive = 1u;
+inline constexpr u32 kLookMultiply = 2u; // darkens what is behind by its color (white changes nothing)
+inline constexpr u32 kLookLit = 4u;      // lit by the sun (with its shadow), the sky and the point lights
+inline constexpr u32 kLookSegment = 8u;  // a piece of a ribbon: soft across only, and its ends turn with the path so that pieces meet
+inline constexpr u32 kMaxParticleLooksPerFrame = 32768; // beyond this, from the front (upload ring 3 MB)
+
+// GPU particles: one emitter whose particles live in a buffer of the graphics card and are moved there (shaders/GpuParticles.hlsl), for counts the CPU
+// can't move (kMaxGpuParticles). 896 bytes like the shader reads them. Give it every frame while its particles live; it steps once per frame, whatever
+// the number of views. Particles hit the depth buffer, so only what the camera sees
+struct GpuParticles {
+    Vec3 position;                 // of the effect, now
+    f32 dt = 0.0f;                 // seconds to step (0: paused)
+    f32 rotation[4] = {0, 0, 0, 1};
+    Vec3 inheritedVelocity;        // added to a new particle's
+    f32 spare0 = 0.0f;
+    f32 shape = 0.0f;              // 0 sphere, 1 cone, 2 box, 3 ring, 4 edge
+    f32 radius = 0.1f, spread = 0.6f, speed = 4.0f;
+    Vec3 shapeSize{1.0f, 1.0f, 1.0f};
+    f32 speedRandom = 0.0f;
+    Vec3 direction{0.0f, 1.0f, 0.0f}; // length 1; u and v lie across it
+    f32 lifetime = 1.0f;
+    Vec3 u{1.0f, 0.0f, 0.0f};
+    f32 lifetimeRandom = 0.0f;
+    Vec3 v{0.0f, 0.0f, 1.0f};
+    f32 spare1 = 0.0f;
+    Vec3 wind;
+    f32 time = 0.0f;               // of the turbulence, seconds
+    Vec3 attractTo;                // in the particles' space
+    f32 attract = 0.0f;
+    f32 vortex = 0.0f, noise = 0.0f, noiseSize = 1.0f, noiseSpeed = 0.5f;
+    f32 bounce = 0.4f, friction = 0.2f, hitLoss = 0.0f, floorHeight = 0.0f; // floorHeight: world y
+    f32 stretch = 0.0f;            // seconds of its way a particle is drawn along (0: a square that faces the camera)
+    f32 softness = 0.5f;
+    f32 cells = 1.0f, cellRate = 0.0f; // of the flipbook; cells per second, 0 = once over a particle's life
+    u32 look = 0;                  // kLook* and particleSoftFlags
+    u32 texture = ~0u;
+    u32 state = 0;                 // kGpuParticles*
+    u32 grid = 1u | 1u << 16;      // columns | rows << 16
+    u32 capacity = 0;              // set by drawGpuParticles
+    u32 firstBirth = 0;            // born before this step
+    u32 births = 0;                // in this step
+    u32 seed = 0;
+    Vec3 before;                   // the effect's position one step ago
+    f32 spare2 = 0.0f;
+    f32 sizeGravity[16][4] = {};   // over a particle's life: size and its other side, gravity and its other side (each particle takes its own mix)
+    f32 dragSpin[16][4] = {};      // drag, spin (turns per second)
+    u32 color[16][2] = {};         // RGBA8 (sRGB), straight alpha
+};
+static_assert(sizeof(GpuParticles) == 896, "GpuParticles must match GpuParticles.hlsli");
+inline constexpr u32 kGpuParticlesLocal = 1u;      // they move and turn with the effect
+inline constexpr u32 kGpuParticlesReset = 2u;      // the buffer had another emitter: forget what is in it
+inline constexpr u32 kGpuParticlesFloor = 4u;      // bounce off floorHeight
+inline constexpr u32 kGpuParticlesDepth = 8u;      // bounce off the scene the camera sees
+inline constexpr u32 kGpuParticlesCellBlend = 64u; // cells fade into each other
+inline constexpr u32 kGpuParticlesCellRandom = 128u; // each starts at a cell of its own
+inline constexpr u32 kGpuParticlesUpright = 256u;    // they start as the picture is drawn, not turned by chance
+inline constexpr u32 kMaxGpuParticles = 262144;    // of one emitter (12 MB)
+struct GpuParticlesDraw {
+    u32 buffer = 0; // Renderer::createGpuParticles
+    u32 shader = 0; // Renderer::createParticleShader
+    GpuParticles emitter;
+};
+
+u32 particleBits(f32 value); // a number in ParticleLook::rotation and frameMix
+u32 packDirection(Vec3 direction);
+u32 particleLife(f32 life, f32 random); // both 0..1: what a project's particle shader reads
+ParticleLook particleLook(const Particle& particle); // the same picture as the plain particle, for drawing both kinds in one order
+
 // One sprite (96 bytes like HLSL Sprite, shaders/Sprite.hlsl): a textured quad in the world on the plane of its rotation
 // (identity = facing -z, the 2D camera's view). Drawn after opaque 3D and before particles, depth tested without writes,
 // back to front (DrawList::submit sorts by layer, then distance). The texture holds premultiplied alpha (render/Sprites.h).
@@ -474,6 +560,16 @@ public:
     u32 createSurfaceShader(const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex = nullptr);
     // Hot reload: new bytecode for an existing id. false = a pipeline couldn't be built (the old one stays)
     bool updateSurfaceShader(u32 surface, const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex = nullptr);
+    // Room for this many GPU particles (0 = failed, or not supported). Outside a frame, like destroying (which waits for the GPU: keep them for reuse)
+    u32 createGpuParticles(u32 capacity);
+    void destroyGpuParticles(u32 buffer);
+    bool gpuParticlesSupported() const; // needs compute and a readable scene depth: not on WebGPU
+    // Steps and draws them (DrawList::submit, after the other particles)
+    void drawGpuParticles(const GpuParticlesDraw* draws, u32 count);
+    // Project particle shaders (shaders/ParticleSurface.hlsli). ps = ParticleLook.hlsl PSLook compiled with the project's surfParticle() (cmake
+    // mkrender_particle_shader). 0 = failed
+    u32 createParticleShader(const mkrhi::ShaderCode& ps);
+    bool updateParticleShader(u32 shader, const mkrhi::ShaderCode& ps);
     // Draws a material with a surface shader (0 = back to the built-in). Ignored for terrain and blended (water, magic) materials
     void setMaterialSurface(u32 material, u32 surface);
     // The values a surface shader reads as input.params (MK_SURFACE_PARAMS, shaders/Surface.hlsli): 4 float4 per material
@@ -642,6 +738,9 @@ public:
     bool meshSkinned(MeshId mesh) const;
     // Particles (DrawList::submit calls it after opaque 3D): one draw call, GPU pass Vfx
     void drawParticles(const Particle* particles, u32 count);
+    // ParticleLook in the order given, a draw call per run of the same blending (multiply or not) and shader. shaders: createParticleShader ids, one per
+    // particle, null = all built in
+    void drawParticleLooks(const ParticleLook* looks, const u16* shaders, u32 count);
     // Sprites in draw order (DrawList::submit sorts them and calls this after opaque 3D, before particles): one draw call, GPU pass Vfx
     void drawSprites(const Sprite* sprites, u32 count);
     // Decals in draw order (DrawList::submit calls it after opaque 3D, before sprites): one draw call, GPU pass Vfx. Needs setDecals(true) from an earlier frame

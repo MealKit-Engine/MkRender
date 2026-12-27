@@ -17,7 +17,7 @@ struct Particle // 32 bytes (render::Particle)
 struct PushConstants // same layout as Renderer.cpp ForwardPush
 {
     uint ring;
-    uint frameOffset;    // FrameConstants (Forward.hlsl): viewProj 0, cameraPos 64, fogColor 160, depthParams 672
+    uint frameOffset;    // FrameConstants (Forward.hlsl): viewProj 0, cameraPos 64, fogColor 144, depthParams 672
     uint particleOffset; // Particle array offset
     uint depthTexture;   // soft particles: scene depth (g_textures index), 0 = not readable this draw
     uint3 pad;
@@ -57,7 +57,7 @@ VSOutput VSMain(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     uint f = pc.frameOffset;
     float4x4 viewProj = float4x4(loadFloat4(b, f), loadFloat4(b, f + 16), loadFloat4(b, f + 32), loadFloat4(b, f + 48));
     float3 cameraPos = loadFloat4(b, f + 64).xyz;
-    float fogDensity = loadFloat4(b, f + 160).w;
+    float fogDensity = loadFloat4(b, f + 144).w;
 
     Particle p = loadParticle(instanceId);
     const float2 corners[6] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, -1), float2(1, 1), float2(-1, 1) };

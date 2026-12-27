@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.22.3 LANGUAGES C CXX)
+project(mkrender VERSION 0.23.0 LANGUAGES C CXX)
 
 set(MKRHI_BACKEND "DX12" CACHE STRING "mkrhi graphics backend (DX12, Vulkan or WebGPU)")
 set_property(CACHE MKRHI_BACKEND PROPERTY STRINGS DX12 Vulkan WebGPU)
@@ -314,6 +314,16 @@ if(MKRENDER_DXC)
         set(mkrender_shader_headers ${mkrender_shader_headers} PARENT_SCOPE)
     endfunction()
 
+    # A project particle shader (shaders/ParticleSurface.hlsli): ParticleLook.hlsl PSLook with the file's surfParticle(), as the header <name>_Look
+    function(mkrender_particle_shader file name)
+        set(wrapper ${MKRENDER_SHADER_OUT}/${name}.wrapper.hlsl)
+        file(CONFIGURE OUTPUT ${wrapper} CONTENT "#include \"ParticleSurface.hlsli\"\n#include \"${file}\"\n#define MK_PARTICLE_FILE 1\n#include \"ParticleLook.hlsl\"\n")
+        set(MKRENDER_SHADER_DEPS ${file} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ParticleLook.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/ParticleSurface.hlsli
+                                  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Forward.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/GpuParticles.hlsli)
+        mkrender_shader(${wrapper} PSLook ps_6_6 ${name}_Look)
+        set(mkrender_shader_headers ${mkrender_shader_headers} PARENT_SCOPE)
+    endfunction()
+
     # SM 6.6 (minimum spec). One pixel shader per lighting model (LightingModel) + outline, shadow, sky, particle, sprite, post and UI passes
     mkrender_shader(Forward.hlsl VSMain vs_6_6 g_ForwardVS)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardPbrPS LIGHTING_MODEL=0)
@@ -341,6 +351,12 @@ if(MKRENDER_DXC)
     mkrender_shader(Forward.hlsl PSSky ps_6_6 g_SkyPS)
     mkrender_shader(Particle.hlsl VSMain vs_6_6 g_ParticleVS)
     mkrender_shader(Particle.hlsl PSMain ps_6_6 g_ParticlePS)
+    set(MKRENDER_SHADER_DEPS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Forward.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/GpuParticles.hlsli)
+    mkrender_shader(GpuParticles.hlsl CSMain cs_6_6 g_GpuParticlesCS)
+    mkrender_shader(ParticleLook.hlsl VSGpu vs_6_6 g_ParticleGpuVS)
+    mkrender_shader(ParticleLook.hlsl VSLook vs_6_6 g_ParticleLookVS)
+    mkrender_shader(ParticleLook.hlsl PSLook ps_6_6 g_ParticleLookPS)
+    set(MKRENDER_SHADER_DEPS)
     mkrender_shader(Sprite.hlsl VSMain vs_6_6 g_SpriteVS)
     mkrender_shader(Sprite.hlsl PSMain ps_6_6 g_SpritePS)
     mkrender_shader(Decal.hlsl VSMain vs_6_6 g_DecalVS)
@@ -438,6 +454,7 @@ if(MKRENDER_BUILD_TESTS)
         set(mkrender_shader_headers "")
         mkrender_surface_shader(${CMAKE_CURRENT_SOURCE_DIR}/tests/surfaces/Stripes.surface.hlsl g_Stripes)
         mkrender_surface_shader(${CMAKE_CURRENT_SOURCE_DIR}/tests/surfaces/Waves.surface.hlsl g_Waves)
+        mkrender_particle_shader(${CMAKE_CURRENT_SOURCE_DIR}/tests/surfaces/Rings.particle.hlsl g_Rings)
         add_custom_target(mkrender_test_surfaces DEPENDS ${mkrender_shader_headers})
         add_dependencies(mkrender_test_surfaces mkrender)
         add_executable(mkrender_golden tests/GoldenTest.cpp)

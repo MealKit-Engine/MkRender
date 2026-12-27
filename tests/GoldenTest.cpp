@@ -9,6 +9,7 @@
 #include "mkrender/Renderer.h"
 #include "mkrhi/Rhi.h"
 
+#include "g_Rings_Look.h"
 #include "g_Stripes_Pbr.h"
 #include "g_Stripes_Toon.h"
 #include "g_Stripes_Unlit.h"
@@ -175,6 +176,7 @@ Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFar) {
 // ---------------------------------------------------------------- scene
 
 struct SceneIds {
+    u32 gpuParticles[2] = {}; // gpu_particles: made for that shot
     MeshId quadOne = kNoMesh, quadTwo = kNoMesh, quadMixed = kNoMesh; // back faces: single-sided, double-sided, one mesh with both
     MeshId skinBox = kNoMesh; // a box skinned to one joint (skin_mover)
     MeshId box = kNoMesh, ball = kNoMesh, metalBall = kNoMesh, toonBox = kNoMesh, glowBox = kNoMesh;
@@ -302,7 +304,7 @@ SceneIds makeScene(Renderer& r) {
     return ids;
 }
 
-void fill3d(DrawList& list, const SceneIds& ids) {
+void fill3d(DrawList& list, const SceneIds& ids, bool withParticles = true) {
     // floor (checker), boxes, a rough and a metal ball, a toon box with outline and rim, a glowing box for bloom
     list.add(ids.box, {{0, -0.25f, 0}, rgba(200, 200, 205), {}, {12, 0.5f, 12}, kInstanceChecker});
     list.add(ids.box, {{-1.6f, 0.5f, 0.4f}, rgba(220, 90, 70), axisAngle({0, 1, 0}, 0.5f), {1, 1, 1}});
@@ -311,6 +313,7 @@ void fill3d(DrawList& list, const SceneIds& ids) {
     list.add(ids.metalBall, {{1.6f, 0.45f, 0.6f}, rgba(255, 255, 255), {}, {0.9f, 0.9f, 0.9f}});
     list.add(ids.toonBox, {{1.2f, 0.4f, -1.4f}, rgba(255, 255, 255), axisAngle({0, 1, 0}, 0.8f), {0.8f, 0.8f, 0.8f}});
     list.add(ids.glowBox, {{-1.4f, 0.2f, -1.3f}, rgba(255, 255, 255), {}, {0.4f, 0.4f, 0.4f}});
+    if (!withParticles) return;
     // particles: normal and additive, soft and hard
     std::vector<Particle> particles;
     for (int i = 0; i < 12; ++i) {
@@ -324,6 +327,73 @@ void fill3d(DrawList& list, const SceneIds& ids) {
         particles.push_back(p);
     }
     list.addParticles(particles.data(), particles.size());
+}
+
+u32 gRings = 0;      // tests/surfaces/Rings.particle.hlsl
+u32 gSpriteIndex = ~0u; // SceneIds::spriteTexture as ParticleLook takes it
+
+// Every kind of ParticleLook in front of the usual scene
+void fillLooks(DrawList& list, const SceneIds&) {
+    // a flipbook: 2 x 2 cells of the sprite picture, the second one half way in; turned, then plain
+    for (int i = 0; i < 2; ++i) {
+        ParticleLook p;
+        p.position = {-3.4f + 1.1f * static_cast<f32>(i), 1.6f, -1.5f};
+        p.size = p.sizeEnd = 0.9f;
+        p.color = p.colorEnd = rgba(255, 255, 255, 255);
+        p.texture = gSpriteIndex;
+        p.rotation = particleBits(i ? 0.0f : 0.6f);
+        p.frameMix = particleBits(i ? 0.5f : 0.0f);
+        const f32 a[4] = {0.0f, 0.0f, 0.5f, 0.5f}, b[4] = {0.5f, 0.0f, 1.0f, 0.5f};
+        std::copy(a, a + 4, p.uv0), std::copy(b, b + 4, p.uv1);
+        list.addParticleLook(p);
+    }
+    // stretched sparks, glowing, hot at the front
+    for (int i = 0; i < 6; ++i) {
+        ParticleLook p;
+        const f32 t = static_cast<f32>(i) / 6.0f * 2.0f * kPi;
+        p.position = {-0.6f + 0.7f * std::cos(t), 2.1f + 0.5f * std::sin(t), -1.0f};
+        p.axis = {0.25f * std::cos(t), 0.18f * std::sin(t), 0.0f};
+        p.size = 0.02f, p.sizeEnd = 0.1f;
+        p.color = rgba(255, 80, 20, 40), p.colorEnd = rgba(255, 230, 160, 255);
+        p.flags = kLookAdditive;
+        list.addParticleLook(p);
+    }
+    // a ribbon in a wave: the pieces meet
+    const auto path = [](f32 t) { return Vec3{0.8f + 2.2f * t, 1.9f + 0.35f * std::sin(t * 9.0f), -0.8f + 0.6f * t}; };
+    for (int i = 0; i < 16; ++i) {
+        const f32 t0 = static_cast<f32>(i) / 16.0f, t1 = static_cast<f32>(i + 1) / 16.0f;
+        const Vec3 a = path(t0), b = path(t1);
+        ParticleLook p;
+        p.position = (a + b) * 0.5f, p.axis = (b - a) * 0.5f;
+        p.size = 0.28f * (1.0f - t0), p.sizeEnd = 0.28f * (1.0f - t1);
+        p.color = p.colorEnd = rgba(90, 200, 255, 190);
+        p.rotation = packDirection(path(t0 + 0.01f) - path(t0 - 0.01f)), p.frameMix = packDirection(path(t1 + 0.01f) - path(t1 - 0.01f));
+        p.flags = kLookSegment;
+        p.softness = 0.3f;
+        list.addParticleLook(p);
+    }
+    // lit smoke that fades into the floor, a shade that multiplies, and a project's shader
+    for (int i = 0; i < 3; ++i) {
+        ParticleLook p;
+        p.position = {2.6f, 0.4f + 0.45f * static_cast<f32>(i), -1.9f + 0.2f * static_cast<f32>(i)};
+        p.size = p.sizeEnd = 1.1f;
+        p.color = p.colorEnd = rgba(200, 200, 200, 160);
+        p.flags = kLookLit | particleSoftFlags(0.4f);
+        p.softness = 0.8f;
+        list.addParticleLook(p);
+    }
+    ParticleLook shade;
+    shade.position = {-2.6f, 0.4f, -2.4f};
+    shade.size = shade.sizeEnd = 1.5f;
+    shade.color = shade.colorEnd = rgba(120, 60, 200, 220);
+    shade.flags = kLookMultiply;
+    list.addParticleLook(shade);
+    ParticleLook rings;
+    rings.position = {0.6f, 0.5f, -2.4f};
+    rings.size = rings.sizeEnd = 1.0f;
+    rings.color = rings.colorEnd = rgba(120, 255, 140, 255);
+    rings.life = particleLife(0.5f, 0.3f);
+    list.addParticleLook(rings, gRings);
 }
 
 void fillDoubleSided(DrawList& list, const SceneIds& ids) {
@@ -510,7 +580,16 @@ struct Shot {
                                   // reflection, 4 = the same area with a current, caustics and a wet band
     bool spread = false;          // sprites: glow and motion blur
     bool uiBlends = false;        // uiBlendQuads instead of the panel
+    u32 looks = 0;                // 3D: 1 = particles with a look (ParticleLook), 2 = the plain ones drawn as looks (the same picture as lit_pbr),
+                                  // 3 = two emitters of GPU particles that hit the floor and the boxes, 4 = 1 in fog
 };
+constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
+    Shot s{name, LightingModel::Pbr, false, view};
+    s.looks = looks;
+    s.soft = looks != 2;
+    return s;
+}
+
 constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
     {"lit_toon", LightingModel::Toon, false},
@@ -523,6 +602,10 @@ constexpr Shot kShots[] = {
     {.name = "ui_blends", .lighting = LightingModel::Unlit, .sprites = true, .uiBlends = true},
     {"particles_hard", LightingModel::Pbr, false, DebugView{}, false, true, false},
     {"particles_soft", LightingModel::Pbr, false, DebugView{}, false, true, true},
+    lookShot("particle_looks", 1),
+    lookShot("particles_as_looks", 2),
+    lookShot("particle_looks_fog", 4),
+    lookShot("gpu_particles", 3),
     {"double_sided", LightingModel::Pbr, false, DebugView{}, false, false, false, true},
     {"double_sided_toon", LightingModel::Toon, false, DebugView{}, false, false, false, true},
     {"lit_clusters", LightingModel::Pbr, false, DebugView{}, false, false, false, false, true},       // = lit_pbr (two lights fit the per-object picks)
@@ -568,6 +651,7 @@ constexpr Shot kShots[] = {
     {"subsurface", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 2},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
     {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
+    lookShot("view_overdraw_particles", 1, DebugView::Overdraw),
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -660,16 +744,76 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.reflectionHeight = 0.6f;
     }
     f.debugView = shot.view;
+    if (shot.looks == 4) f.fogDensity = 0.12f;
     f.time = shot.glowTime >= 0.0f ? shot.glowTime : shot.water ? 3.0f : 0.0f; // wind and anything time based stay still, except the pulse shots
     return f;
 }
 
-void fill(DrawList& list, const SceneIds& ids, const Shot& shot) {
+constexpr int kGpuParticleFrames = 40;
+
+// A fountain in the world that bounces off what the camera sees, and a turned one that keeps to its place, stretched. frame < 0: paused
+void fillGpuParticles(DrawList& list, const SceneIds& ids, int frame) {
+    if (!ids.gpuParticles[0] || !ids.gpuParticles[1]) return;
+    const auto curve = [](f32 (&to)[16][4], int at, f32 from, f32 end) {
+        for (int i = 0; i < 16; ++i) to[i][at] = to[i][at + 1] = from + (end - from) * static_cast<f32>(i) / 15.0f;
+    };
+    GpuParticlesDraw d;
+    d.buffer = ids.gpuParticles[0];
+    GpuParticles& e = d.emitter;
+    e.position = e.before = {0.0f, 2.2f, 0.5f};
+    e.dt = frame < 0 ? 0.0f : 1.0f / 30.0f;
+    e.births = frame < 0 ? 0 : 60;
+    e.firstBirth = static_cast<u32>(frame < 0 ? 0 : frame) * 60;
+    e.seed = 7;
+    e.spread = 1.0f;
+    e.speed = 2.5f;
+    e.speedRandom = 0.5f;
+    e.lifetime = 1.6f;
+    e.lifetimeRandom = 0.3f;
+    e.bounce = 0.5f;
+    e.look = kLookAdditive;
+    e.state = kGpuParticlesDepth;
+    curve(e.sizeGravity, 0, 0.09f, 0.03f);
+    curve(e.sizeGravity, 2, 9.0f, 9.0f);
+    for (auto& c : e.color) c[0] = rgba(255, 170, 60), c[1] = rgba(255, 60, 20);
+    list.addGpuParticles(d);
+
+    d = {};
+    d.buffer = ids.gpuParticles[1];
+    e.position = e.before = {-2.4f, 1.6f, 0.0f};
+    e.rotation[2] = -0.3827f; // turned 45 degrees to the right
+    e.rotation[3] = 0.9239f;
+    e.dt = frame < 0 ? 0.0f : 1.0f / 30.0f;
+    e.births = frame < 0 ? 0 : 20;
+    e.firstBirth = static_cast<u32>(frame < 0 ? 0 : frame) * 20;
+    e.seed = 11;
+    e.shape = 1.0f;
+    e.radius = 0.15f;
+    e.spread = 0.15f;
+    e.speed = 3.0f;
+    e.lifetime = 0.8f;
+    e.stretch = 0.05f;
+    e.noise = 6.0f;
+    e.noiseSize = 0.5f;
+    e.state = kGpuParticlesLocal;
+    curve(e.sizeGravity, 0, 0.06f, 0.02f);
+    for (int i = 0; i < 16; ++i) e.color[i][0] = e.color[i][1] = rgba(60, 200, 255, static_cast<u8>(255 - i * 16));
+    list.addGpuParticles(d);
+}
+
+void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1) {
     if (shot.doubleSided) fillDoubleSided(list, ids);
     else if (shot.spread) fillSpriteSpread(list, ids);
     else if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
-    else fill3d(list, ids);
+    else if (shot.looks == 2) {
+        DrawList plain;
+        fill3d(plain, ids);
+        fill3d(list, ids, false);
+        for (const Particle& p : plain.particles()) list.addParticleLook(particleLook(p));
+    } else fill3d(list, ids);
+    if (shot.looks == 1 || shot.looks == 4) fillLooks(list, ids);
+    if (shot.looks == 3) fillGpuParticles(list, ids, frame);
     if (shot.movers) {
         InstanceData mover{{1.0f, 0.3f, -2.0f}, rgba(240, 200, 60), {}, {0.6f, 0.6f, 0.6f}};
         if (shot.movers == 2) { // skinned: the palette moved the box 1 m (in the mesh's units: 1 / scale) since the last frame, the instance didn't
@@ -866,6 +1010,7 @@ void destroyWindow(NativeWindow& window) {
 
 int main(int argc, char** argv) {
     const bool update = argc > 1 && std::strcmp(argv[1], "--update") == 0;
+    const std::vector<std::string> only(argv + std::min(argc, update ? 2 : 1), argv + argc); // shot names: only these
     mkrhi::setLog([](mkrhi::LogLevel level, const char* text, void*) {
         if (level != mkrhi::LogLevel::Info) std::printf("[rhi] %s\n", text);
     });
@@ -882,7 +1027,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     std::printf("mkrender_golden: %s, %s, %ux%u\n", mkrhi::backendName(), renderer.adapterName(), kWidth, kHeight);
-    const SceneIds ids = makeScene(renderer);
+    SceneIds ids = makeScene(renderer);
     const mkrhi::ShaderCode stripesPs[kLightingModelCount] = {{g_Stripes_Pbr, sizeof(g_Stripes_Pbr)}, {g_Stripes_Toon, sizeof(g_Stripes_Toon)}, {g_Stripes_Unlit, sizeof(g_Stripes_Unlit)}};
     const u32 stripes = renderer.createSurfaceShader(stripesPs);
     if (!stripes) {
@@ -901,6 +1046,12 @@ int main(int argc, char** argv) {
     const u32 waves = renderer.createSurfaceShader(wavesPs, &wavesVs);
     if (!waves) {
         std::printf("FAIL mkrender_golden: createSurfaceShader with a vertex function\n");
+        return 1;
+    }
+    gRings = renderer.createParticleShader({g_Rings_Look, sizeof(g_Rings_Look)});
+    gSpriteIndex = ids.spriteTexture;
+    if (!gRings) {
+        std::printf("FAIL mkrender_golden: createParticleShader\n");
         return 1;
     }
     const std::vector<UiQuad> panel = uiQuads(), blends = uiBlendQuads();
@@ -932,7 +1083,9 @@ int main(int argc, char** argv) {
     };
     DrawList list;
     std::vector<PointLight> lights;
+    if (renderer.beginFrame(FrameParams{})) renderer.endFrame(); // makes the scene target the *Supported questions below look at
     for (const Shot& shot : kShots) {
+        if (!only.empty() && std::find(only.begin(), only.end(), shot.name) == only.end()) continue;
         if (shot.soft && !renderer.softParticlesSupported()) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
@@ -1014,13 +1167,15 @@ int main(int argc, char** argv) {
             forwardPlus.maxPerCluster = 256;
         }
         renderer.setForwardPlus(forwardPlus);
+        if (shot.looks == 3)
+            for (u32& b : ids.gpuParticles) b = renderer.createGpuParticles(4096);
         captured = {};
         const std::vector<UiQuad>& ui = shot.uiBlends ? blends : panel;
-        const int frames = shot.gi ? 20 : kFrames; // the probes refresh 16 per frame: 16 frames for all 256, then a few for the bounces
+        const int frames = shot.gi ? 20 : shot.looks == 3 ? kGpuParticleFrames : kFrames; // the probes refresh 16 per frame: 16 frames for all 256, then a few for the bounces
         for (int frame = 0; frame < frames; ++frame) {
             pumpMessages(window);
             list.clear();
-            fill(list, ids, shot);
+            fill(list, ids, shot, frame);
             if (!renderer.beginFrame(frameFor(shot, lights))) continue;
             list.submit(renderer);
             renderer.beginOverlay();
@@ -1413,8 +1568,8 @@ int main(int argc, char** argv) {
             std::printf("%s particles_soft: %zu pixels differ from particles_hard (expected 300 up to a quarter of the image)\n", changed ? "OK  " : "FAIL", differing);
             failures += changed ? 0 : 1;
         }
-        const std::filesystem::path golden = goldenDir / (std::string(shot.name) + ".png");
-        if (update) {
+        const std::filesystem::path golden = goldenDir / (std::string(shot.looks == 2 ? "lit_pbr" : shot.name) + ".png");
+        if (update && shot.looks != 2) {
             const bool ok = writePng(golden, captured.image);
             std::printf("%s %s -> %s\n", ok ? "UPDATED" : "FAIL", shot.name, golden.string().c_str());
             failures += ok ? 0 : 1;

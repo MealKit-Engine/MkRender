@@ -66,6 +66,9 @@ public:
         m_skinned.clear();
         m_bones.clear();
         m_particles.clear();
+        m_looks.clear();
+        m_lookShaders.clear();
+        m_gpuParticles.clear();
         m_sprites.clear();
         m_decals.clear();
         m_distortions.clear();
@@ -74,6 +77,15 @@ public:
     // Particles: drawn all at once after opaque 3D
     void addParticles(const Particle* particles, size_t count) { m_particles.insert(m_particles.end(), particles, particles + count); }
     const std::vector<Particle>& particles() const { return m_particles; }
+    // Particles with a look (ParticleLook), drawn in the order added, after the plain ones. shader: Renderer::createParticleShader, 0 = built in
+    void addParticleLook(const ParticleLook& look, u32 shader = 0) {
+        if (shader && m_lookShaders.empty()) m_lookShaders.resize(m_looks.size());
+        m_looks.push_back(look);
+        if (!m_lookShaders.empty() || shader) m_lookShaders.push_back(static_cast<u16>(shader));
+    }
+    const std::vector<ParticleLook>& particleLooks() const { return m_looks; }
+    void addGpuParticles(const GpuParticlesDraw& draw) { m_gpuParticles.push_back(draw); } // after all others
+    const std::vector<GpuParticlesDraw>& gpuParticles() const { return m_gpuParticles; }
 
     // Decals: projected onto opaque 3D after it, before sprites, in the order added (needs Renderer::setDecals)
     void addDecal(const Decal& decal) { m_decals.push_back(decal); }
@@ -169,6 +181,8 @@ public:
         for (size_t i = translucent; i < m_order.size(); ++i) drawBucket(renderer, m_order[i].mesh);
         if (!m_sprites.empty()) submitSprites(renderer, frustum);
         if (!m_particles.empty()) renderer.drawParticles(m_particles.data(), static_cast<u32>(m_particles.size()));
+        if (!m_looks.empty()) renderer.drawParticleLooks(m_looks.data(), m_lookShaders.empty() ? nullptr : m_lookShaders.data(), static_cast<u32>(m_looks.size()));
+        if (!m_gpuParticles.empty()) renderer.drawGpuParticles(m_gpuParticles.data(), static_cast<u32>(m_gpuParticles.size()));
     }
 
     // Mesh index = bucket index (read by the shadow pass)
@@ -228,6 +242,9 @@ private:
     std::vector<SkinnedItem> m_skinned;
     std::vector<BoneMatrix> m_bones;
     std::vector<Particle> m_particles;
+    std::vector<ParticleLook> m_looks;
+    std::vector<GpuParticlesDraw> m_gpuParticles;
+    std::vector<u16> m_lookShaders; // empty: all built in
     mutable CullScratch m_cull; // submit's culling buffers (reused between frames)
     struct Order {
         u32 rank;  // 0 opaque, 1 alpha clip, 2 translucent

@@ -1289,13 +1289,24 @@ void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 
 }
 
 // Soft particles: the depth becomes readable by pixel shaders while still bound read-only for the depth test
+// Sampled while it is bound read-only: by pixels, and by a dispatch in between (resumeDepthRead)
+constexpr D3D12_RESOURCE_STATES kDepthReadState =
+    D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
 void CommandList::beginDepthRead(RenderTarget target) {
     Device::Impl* m = m_device->impl();
     const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
     if (!t.dsvReadHeap) return;
     const D3D12_RESOURCE_BARRIER toRead = transition(t.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                                                     D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                                                     kDepthReadState);
     m->list->ResourceBarrier(1, &toRead);
+    resumeDepthRead(target);
+}
+
+void CommandList::resumeDepthRead(RenderTarget target) {
+    Device::Impl* m = m_device->impl();
+    const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
+    if (!t.dsvReadHeap) return;
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv = t.rtvHeap->GetCPUDescriptorHandleForHeapStart();
     const D3D12_CPU_DESCRIPTOR_HANDLE dsv = t.dsvReadHeap->GetCPUDescriptorHandleForHeapStart();
     m->list->OMSetRenderTargets(1, &rtv, FALSE, &dsv);
@@ -1305,7 +1316,7 @@ void CommandList::endDepthRead(RenderTarget target) {
     Device::Impl* m = m_device->impl();
     const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
     if (!t.dsvReadHeap) return;
-    const D3D12_RESOURCE_BARRIER toWrite = transition(t.depth.Get(), D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+    const D3D12_RESOURCE_BARRIER toWrite = transition(t.depth.Get(), kDepthReadState,
                                                       D3D12_RESOURCE_STATE_DEPTH_WRITE);
     m->list->ResourceBarrier(1, &toWrite);
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv = t.rtvHeap->GetCPUDescriptorHandleForHeapStart();

@@ -14,6 +14,7 @@
 
 #include <mkcontract/Live.h>
 #include <mkkit/Projects.h>
+#include <mkkit/Recovery.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
 #include <mkkit/UndoStack.h>
@@ -163,6 +164,18 @@ private:
     std::string autosavePath() const;
     void autosave();
     void recoverAutosave(); // the scene and the painted files of the last autosave, as unsaved changes
+    // Unsaved work kept for a crash, and the question about what one left (mkkit/Recovery.h). The autosave above is older and stays:
+    // it also works without a project, and it is still there after the question was answered
+    mkkit::Recovery m_recovery;
+    std::string m_userDir;                        // the user's MkRender folder; empty in a --frames run: nothing is kept
+    std::vector<mkkit::RecoveryFile> m_keptPainted; // the painted files as they were last encoded
+    u64 m_keptPaintedVersion = ~0ull;             // Assets::paintedVersion then
+    u32 m_keptPaintedSettled = 0;                 // Assets::paintedSettled then
+    f64 m_keptPaintedNext = 0.0;                  // not encoded again before: big maps take a moment
+    std::vector<mkkit::RecoveryFile> unsavedWork();
+    void keepUnsaved();
+    void recoverUnsaved(const std::vector<mkkit::RecoveryFile>& files);
+    std::string sceneUsing(const std::vector<PaintedFile>& painted); // the first scene of the project that names one of them, "" if none
     // Assets
     void drawAssets();
     void placeAsset(const std::string& path, Vec3 at);
@@ -247,7 +260,10 @@ private:
     bool entityBounds(const Entity& e, Vec3& lo, Vec3& hi); // model-space box drawn for e
     bool isMarker(const Entity& e) const;
     bool isArea(const Entity& e) const;
-    f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir); // distance to e's surface (box, or terrain heights), -1 if missed
+    // Distance to e's surface, -1 if missed: a model's triangles, terrain heights, the box of everything else. posed: a skinned model
+    // as its animation shows it now, else its box
+    f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false);
+    const std::vector<BoneMatrix>& posePalette(const Entity& e, const ModelEntry& model); // the skin as drawn now
     bool raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance); // nearest solid surface (not markers, areas, scatter, sprites)
 
     // Brushes (a selected terrain or scatter layer with the brush on): terrain raise/lower/flatten/smooth into its 16-bit PNG,

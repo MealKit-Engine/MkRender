@@ -21,6 +21,7 @@
 #include <imgui_internal.h> // DockBuilder (first layout)
 #include <ImGuizmo.h>
 #include <mkcontract/Client.h>
+#include <mkcontract/Files.h>
 #include <mkcontract/User.h>
 
 #include <algorithm>

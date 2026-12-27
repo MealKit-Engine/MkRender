@@ -22,7 +22,7 @@ bool App::init(void* sdlWindow, Renderer& renderer) {
     return true;
 }
 
-void App::shutdown() {}
+void App::shutdown() { m_recovery.close(); }
 
 void App::post(const std::string& line, const std::string& notice) {
     SDL_Log("%s", line.c_str());
@@ -60,6 +60,7 @@ void App::setLightingModel(LightingModel model) {
 void App::projectOpened() {
     mkcontract::readProject(m_project, m_info);
     if (m_remember && m_info.valid) mkcontract::addRecentProject(m_project);
+    m_recovery.open(m_userDir, m_project);
 }
 
 bool App::openProject(const std::string& dir) {
@@ -687,6 +688,98 @@ void App::recoverAutosave() {
     else say(trn("Cannot recover painted files: %s"), error.c_str());
 }
 
+namespace {
+constexpr const char* kNewSceneFile = "untitled.scene"; // a scene without a file yet, under the name the window's title gives it
+}
+
+// The documents with unsaved changes as their files would be written, by their path in the project
+std::vector<mkkit::RecoveryFile> App::unsavedWork() {
+    std::error_code ec;
+    const std::filesystem::path project = std::filesystem::absolute(pathOf(m_project), ec).lexically_normal();
+    const auto inProject = [&](const std::string& path) {
+        const std::filesystem::path full = std::filesystem::absolute(pathOf(path), ec).lexically_normal();
+        const std::filesystem::path relative = full.lexically_relative(project);
+        return utf8Of((relative.empty() ? full : relative).generic_u8string()); // empty: on another drive
+    };
+    std::vector<mkkit::RecoveryFile> files;
+    std::string text = writeScene(m_scene);
+    if (text != m_savedText) files.push_back({m_path.empty() ? std::string(kNewSceneFile) : inProject(m_path), std::move(text)});
+    // Painting that hasn't changed isn't encoded again, and encoding takes at most a hundredth of the time (a 2049 x 2049 map: once a minute)
+    const bool settled = m_keptPaintedSettled != m_assets.paintedSettled();
+    if (m_keptPaintedVersion != m_assets.paintedVersion() && (settled || m_time >= m_keptPaintedNext)) {
+        const Uint64 start = SDL_GetTicksNS();
+        m_keptPaintedVersion = m_assets.paintedVersion();
+        m_keptPaintedSettled = m_assets.paintedSettled();
+        m_keptPainted.clear();
+        for (PaintedFile& f : m_assets.paintedFiles()) m_keptPainted.push_back({inProject(m_assets.resolve(f.path)), std::move(f.bytes)});
+        m_keptPaintedNext = m_time + static_cast<f64>(SDL_GetTicksNS() - start) * 1e-9 * 100.0;
+    }
+    files.insert(files.end(), m_keptPainted.begin(), m_keptPainted.end());
+    return files;
+}
+
+void App::keepUnsaved() {
+    // A session has the scene of its host: what a crash left waits for the next start
+    if (m_coedit.active() && !m_recovery.found().empty()) m_recovery.later();
+    if (!m_brushStroke && !m_recovery.update(m_time, [this] { return unsavedWork(); })) m_notices.warn(mkkit::recoveryWriteProblem()); // not under the brush
+    if (mkkit::recoveryDialog(m_recovery, iconFont) == mkkit::RecoveryAnswer::Recover) recoverUnsaved(m_recovery.take());
+}
+
+std::string App::sceneUsing(const std::vector<PaintedFile>& painted) {
+    const auto uses = [&](const Scene& scene) {
+        for (const Entity& e : scene.entities)
+            for (const auto& [key, value] : e.fields)
+                for (const PaintedFile& f : painted)
+                    if (value == f.path) return true;
+        return false;
+    };
+    if (uses(m_scene)) return m_path;
+    for (const std::string& file : m_assets.files(".scene")) {
+        Scene scene;
+        std::string error;
+        const std::string path = m_assets.resolve(file);
+        if (loadScene(path, scene, error, nullptr) && uses(scene)) return path;
+    }
+    return {};
+}
+
+// Opens the scene the work belongs to and puts the work into it as unsaved changes: the scene as one undo step
+void App::recoverUnsaved(const std::vector<mkkit::RecoveryFile>& files) {
+    const mkkit::RecoveryFile* scene = nullptr;
+    std::vector<PaintedFile> painted;
+    for (const mkkit::RecoveryFile& f : files) {
+        if (lower(utf8Of(pathOf(f.path).extension())) == ".scene") scene = &f;
+        else painted.push_back({paintedKind(f.text), f.path.rfind("assets/", 0) == 0 ? f.path.substr(7) : m_assets.relative(mkcontract::joinPath(m_project, f.path)), f.text});
+    }
+    std::string error;
+    bool ok = true;
+    if (scene) {
+        const std::string path = utf8Of(pathOf(mkcontract::joinPath(m_project, scene->path)).lexically_normal());
+        Scene recovered;
+        std::error_code ec;
+        if (!readScene(scene->text, recovered, error, nullptr)) {
+            say(trn("Cannot read %s: %s"), scene->path.c_str(), error.c_str());
+            ok = false;
+        } else {
+            const bool isNew = scene->path == kNewSceneFile;
+            if (isNew || !std::filesystem::is_regular_file(pathOf(path), ec) || !loadScenePath(path)) { // or its file is gone
+                newScene();
+                if (!isNew) m_path = path;
+                m_blankScene = true;
+            }
+            m_edit.replace(recovered);
+        }
+    } else if (const std::string path = sceneUsing(painted); !path.empty() && path != m_path) {
+        loadScenePath(path);
+    }
+    error.clear();
+    if (!m_assets.restorePainted(painted, error)) {
+        say(trn("Cannot recover painted files: %s"), error.c_str());
+        ok = false;
+    }
+    if (ok) say(trn("Recovered %s (not saved yet)"), scene ? scene->path.c_str() : files.empty() ? "" : files.front().path.c_str());
+}
+
 void App::reparent(u32 id, u32 parent) {
     Entity* e = m_scene.find(id);
     if (!e || (parent && isDescendant(m_scene, parent, id))) return;
@@ -816,21 +909,28 @@ void App::mouseRay(f32 mx, f32 my, Vec3& eye, Vec3& dir) const {
     eye = cameraEye();
 }
 
-f32 App::rayEntity(const Entity& e, Vec3 eye, Vec3 dir) {
+f32 App::rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed) {
     const Transform w = worldTransform(m_scene, e);
     if (e.is(kKindTerrain)) { // the heights, not the box
     const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale, terrainLook(e));
     return t.map ? raycastTerrain(*t.map, w.position, w.scale, eye, dir, 1e5f) : -1.0f;
     }
-    Vec3 lo, hi;
-    if (!entityBounds(e, lo, hi)) return -1.0f;
-    // Ray in the object's space (scale divided out), slab test against its box
+    // Ray in the object's space (scale divided out)
     const Quat inv{-w.rotation.x, -w.rotation.y, -w.rotation.z, w.rotation.w};
     const auto toLocal = [&](Vec3 v) {
         const Vec3 r = rotate(inv, v);
         return Vec3{r.x / (w.scale.x != 0 ? w.scale.x : 1), r.y / (w.scale.y != 0 ? w.scale.y : 1), r.z / (w.scale.z != 0 ? w.scale.z : 1)};
     };
     const Vec3 o = toLocal(eye - w.position), d = toLocal(dir);
+    if (!e.model.empty() && !isArea(e) && !e.is(kKindTilemap) && !e.is(kKindSprite)) { // drawn as its model: its triangles
+        const ModelEntry& m = m_assets.model(e.model);
+        const bool mirrored = w.scale.x * w.scale.y * w.scale.z < 0.0f;
+        if (m.ok && !m.pick.empty() && (posed || !m.skinned())) // dir has length 1, so the ray's t is the distance
+            return m.skinned() ? m.pick.raySkinned(o, d, posePalette(e, m), mirrored) : m.pick.ray(o, d, mirrored);
+    }
+    // Everything else: slab test against its box
+    Vec3 lo, hi;
+    if (!entityBounds(e, lo, hi)) return -1.0f;
     f32 t0 = 0.0f, t1 = 1e30f;
     bool hit = true;
     for (int a = 0; a < 3 && hit; ++a) {
@@ -932,7 +1032,7 @@ u32 App::pick(f32 mx, f32 my, f32* hitDistance) {
             }
             continue;
         }
-        const f32 dist = rayEntity(e, eye, dir);
+        const f32 dist = rayEntity(e, eye, dir, true);
         if (dist < 0.0f) continue;
         if (dist < bestT) bestT = dist, best = e.id;
     }

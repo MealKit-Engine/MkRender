@@ -437,6 +437,21 @@ void App::prepareThumbnail() {
     }
 }
 
+// The "anim" field: "<clip> [offset seconds]", looping (render::addModel); no clip = rest pose
+const std::vector<BoneMatrix>& App::posePalette(const Entity& e, const ModelEntry& model) {
+    const std::string anim = e.field("anim");
+    const size_t space = anim.find(' ');
+    const AnimationClip* clip = anim.empty() ? nullptr : findClip(model.clips, anim.substr(0, space));
+    if (clip) {
+        const f64 offset = space == std::string::npos ? 0.0 : std::atof(anim.c_str() + space + 1);
+        samplePose(model.skeleton, *clip, static_cast<f32>(std::fmod((m_playAnims ? m_time : 0.0) + offset, 4096.0)), true, m_pose);
+    } else {
+        restPose(model.skeleton, m_pose);
+    }
+    skinPalette(model.skeleton, m_pose, m_palette);
+    return m_palette;
+}
+
 void App::addScene(DrawList& list) {
     m_lights.clear();
     for (const Entity& e : m_scene.entities) {
@@ -549,21 +564,12 @@ void App::addScene(DrawList& list) {
         MeshId mesh = m_assets.box();
         if (!e.model.empty()) {
             const ModelEntry& m = m_assets.model(e.model);
-            if (m.ok && m.skinned()) { // the "anim" field: "<clip> [offset seconds]", looping (render::addModel); no clip = rest pose
-                const std::string anim = e.field("anim");
-                const size_t space = anim.find(' ');
-                const AnimationClip* clip = anim.empty() ? nullptr : findClip(m.clips, anim.substr(0, space));
-                if (clip) {
-                    const f64 offset = space == std::string::npos ? 0.0 : std::atof(anim.c_str() + space + 1);
-                    samplePose(m.skeleton, *clip, static_cast<f32>(std::fmod((m_playAnims ? m_time : 0.0) + offset, 4096.0)), true, m_pose);
-                } else {
-                    restPose(m.skeleton, m_pose);
-                }
-                skinPalette(m.skeleton, m_pose, m_palette);
+            if (m.ok && m.skinned()) {
+                const std::vector<BoneMatrix>& palette = posePalette(e, m);
                 inst.position = w.position;
                 inst.rotation = w.rotation;
                 inst.scale = w.scale;
-                list.addSkinned(m.mesh, inst, m_palette.data(), static_cast<u32>(m_palette.size()));
+                list.addSkinned(m.mesh, inst, palette.data(), static_cast<u32>(palette.size()));
                 continue;
             }
             if (m.ok) {
@@ -665,6 +671,7 @@ void App::frame(f64 dt) {
         drawEmptyView();
     }
     drawSaveDialog();
+    keepUnsaved();
     std::function<void()> baking;
     if (bakingProbes())
         baking = [this] {

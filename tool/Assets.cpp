@@ -240,6 +240,7 @@ const ModelEntry& Assets::model(const std::string& path) {
         d.emissiveTexture = tex(d.emissiveTexture);
         materials.push_back(r.createMaterial(d));
     }
+    entry.pick = PickMesh(data.mesh, data.materials);
     for (Vertex& v : data.mesh.vertices) v.material = static_cast<u16>(v.material < materials.size() ? materials[v.material] : 0);
     entry.mesh = r.createMesh(data.mesh);
     entry.boundsMin = data.boundsMin;
@@ -547,6 +548,7 @@ bool Assets::hasUnsavedEdits() const {
 }
 
 bool Assets::saveEdits(std::string& error) {
+    ++m_paintedSettled;
     bool ok = true;
     ++m_paintedVersion;
     for (auto& [path, h] : m_heightmaps) {
@@ -625,6 +627,7 @@ bool Assets::restorePainted(const std::vector<PaintedFile>& files, std::string& 
 }
 
 void Assets::discardEdits() {
+    ++m_paintedSettled;
     ++m_paintedVersion;
     for (auto it = m_heightmaps.begin(); it != m_heightmaps.end();) it = it->second.dirty ? m_heightmaps.erase(it) : std::next(it);
     for (auto it = m_scatters.begin(); it != m_scatters.end();) it = it->second.entry.dirty ? m_scatters.erase(it) : std::next(it);

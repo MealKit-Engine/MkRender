@@ -639,6 +639,11 @@ void testPaintedFiles() {
     };
     CHECK(writePaintedFiles(folder, files, error) && error.empty());
     CHECK(readPaintedFiles(folder, back, error) && same(files, back));
+    // Without the index (kept for a crash) the content says what a file is
+    const std::vector<u8> splat = encodeSplatmap(flatSplatmap(32));
+    CHECK(paintedKind(files[0].bytes) == PaintedFile::Kind::Heightmap);
+    CHECK(paintedKind(std::string(splat.begin(), splat.end())) == PaintedFile::Kind::Splatmap);
+    CHECK(paintedKind(scatterText({ScatterInstance{}})) == PaintedFile::Kind::Scatter && paintedKind("") == PaintedFile::Kind::Scatter);
     Heightmap again;
     CHECK(!back.empty() && decodeHeightmap(reinterpret_cast<const u8*>(back[0].bytes.data()), back[0].bytes.size(), again, error) &&
           again.samples == map.samples);

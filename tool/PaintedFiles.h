@@ -16,6 +16,8 @@ struct PaintedFile {
 
 // Replaces the folder as a whole; no files removes it
 bool writePaintedFiles(const std::string& folder, const std::vector<PaintedFile>& files, std::string& error);
+// What a file is by its content, for a copy that has no index (kept for a crash): a heightmap is a 16-bit PNG, a splat map an 8-bit one
+PaintedFile::Kind paintedKind(const std::string& bytes);
 // No folder: true and no files
 bool readPaintedFiles(const std::string& folder, std::vector<PaintedFile>& files, std::string& error);
 

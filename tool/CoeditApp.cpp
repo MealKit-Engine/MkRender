@@ -389,6 +389,10 @@ void App::coeditFrame() {
     } else if (word == "recover") {
         recoverAutosave();
         done();
+    } else if (word == "recover-unsaved") { // [Recover] of the question about the work a crash left (tests/recovery_e2e.py)
+        if (m_recovery.found().empty()) std::printf("SCRIPT nothing to recover\n");
+        else recoverUnsaved(m_recovery.take());
+        done();
     } else if (word == "undo" || word == "redo") {
         undo(word == "redo");
         done();

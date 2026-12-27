@@ -2,6 +2,7 @@
 
 #include "Anim.h"
 #include "PaintedFiles.h"
+#include "PickMesh.h"
 #include "mkrender/Bake.h"
 #include "mkrender/Renderer.h"
 #include "mkrender/Terrain.h"
@@ -28,6 +29,7 @@ struct ModelEntry {
     u32 textureSize = 0, bones = 0; // longest texture side (pixels) and joints (shown in the asset list)
     Skeleton skeleton; // skinned model: drawn with a pose of one of its clips
     std::vector<AnimationClip> clips;
+    PickMesh pick; // its triangles, for clicking in the view
     bool skinned() const { return skeleton.valid(); }
 };
 
@@ -111,6 +113,7 @@ public:
     std::vector<PaintedFile> paintedFiles() const;
     bool restorePainted(const std::vector<PaintedFile>& files, std::string& error);
     u64 paintedVersion() const { return m_paintedVersion; } // changes whenever paintedFiles() may give something else
+    u32 paintedSettled() const { return m_paintedSettled; } // counts saves and drops: what paintedFiles() gave before is no unsaved work any more
 
     // Sprite quad of one cell of an image sheet (cached per image and cell layout)
     const SpriteEntry& sprite(const std::string& image, int columns, int rows, int cell, f32 pivotX, f32 pivotY, bool flipX, bool flipY);
@@ -193,6 +196,7 @@ private:
     std::map<std::string, TimedEntry> m_environments, m_luts, m_probes, m_previews;
     bool m_compress = true;
     u64 m_paintedVersion = 0;
+    u32 m_paintedSettled = 0;
     u32 uploadTexture(const TextureImage& image);
     MeshId m_box = kNoMesh;
     std::vector<std::string> m_modelFiles;

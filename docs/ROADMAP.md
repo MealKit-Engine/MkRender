@@ -5,7 +5,7 @@ Sources: engine `docs/ROADMAP.md` "Scene editing in MkRender, leftovers", "MkRen
 
 Only work an agent can do without a person is listed here. MkRender's hand checks (the screenshot beside the editor at the same DPI for TOOL_DESIGN section 6 item 7, dragging a `gizmo=radius` handle, dragging, Shift+click adding and Delete removing the points of a `path` object) and the decision whether to publish MkRender as a product of its own are in the engine's `docs/ROADMAP_HUMAN.md` (moved 2026-11-24).
 
-**Suggested order**: RD0 of section 6, then 4 one piece at a time when scenes grow (FuseTag maps), then RD1-RD4.
+**Suggested order**: section 4 one piece at a time when scenes grow (FuseTag maps), then RD1-RD4 of section 6.
 
 ## 4. Usability items moved from the editor (2026-11-22)
 
@@ -24,7 +24,6 @@ Not covered yet and not scheduled: viewing the scene through a virtual camera or
 
 What the scene editor and the renderer still lack next to the Unreal and Unity level editors, from a read of the code. **Only the lines marked "decided" are decided** (engine `docs/DECISIONS.md` 2026-12-25): pick the others before work starts. The rules for every line and the order between the tools are in the engine's `docs/ROADMAP.md` "Suite tools at commercial level"; "row first" means an engine `docs/DECISIONS.md` row decided with the user. Items of section 4 are not repeated.
 
-- [ ] **RD0. Fixes**: an offer to recover after a crash (now a menu item); clicking tests triangles, not bounding boxes.
 - [ ] **RD1. The view matches the game**: the project's shadow, ambient occlusion, TAA, reflection, fog and depth of field settings applied in the view (the tool turns on none of them), LODs by distance (the engine makes them at import, the tool draws the full mesh), water, decals, particles and the scatter draw distance.
 - [ ] **RD2. Prefab instances** (row first: scene format): a link to the prefab, overrides shown and applied or reverted, nested prefabs and variants. Now a placed prefab is a plain copy.
 - [ ] **RD3. Editing**: a field changed on all selected objects at once, copy and paste between scenes, vertex and surface snapping with align to normal, a movable pivot, a measuring tool, replacing the selected objects, layers, top, front and side views beside the 3D view.

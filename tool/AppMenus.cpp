@@ -36,6 +36,7 @@ void App::buildCommands(const std::string& userDir) {
         return mkkit::Command{.name = name, .run = [this, name] { m_shell.dock.show(name); }, .section = trn("View")};
     };
     m_remember = !userDir.empty();
+    m_userDir = userDir;
     m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return static_cast<ImTextureID>(projectIcon(p)); };
     m_picker.iconFont = iconFont;
     m_picker.self = "MkRender";

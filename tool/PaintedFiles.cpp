@@ -31,6 +31,12 @@ bool readAll(const fs::path& path, std::string& out) {
 
 } // namespace
 
+PaintedFile::Kind paintedKind(const std::string& bytes) {
+    if (bytes.rfind("\x89PNG", 0) != 0) return PaintedFile::Kind::Scatter;
+    constexpr size_t kBitDepth = 24; // signature 8, chunk length and name 8, width and height 8
+    return bytes.size() > kBitDepth && bytes[kBitDepth] == 16 ? PaintedFile::Kind::Heightmap : PaintedFile::Kind::Splatmap;
+}
+
 bool writePaintedFiles(const std::string& folder, const std::vector<PaintedFile>& files, std::string& error) {
     const fs::path target = pathOf(folder), temp = pathOf(folder + ".tmp");
     std::error_code ec;

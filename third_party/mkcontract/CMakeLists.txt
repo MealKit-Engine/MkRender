@@ -5,7 +5,7 @@
 #   mkcontract          text files, user folder, tool manifests, live connection info, module list, co-edit ops (standard library only)
 #   mkcontract_client   live connection client (sockets). Tools link it; the engine doesn't
 cmake_minimum_required(VERSION 3.25)
-project(mkcontract VERSION 0.14.0 LANGUAGES CXX)
+project(mkcontract VERSION 0.16.0 LANGUAGES CXX)
 
 option(MKCONTRACT_BUILD_TESTS "Build mkcontract tests" ${PROJECT_IS_TOP_LEVEL})
 
@@ -19,6 +19,7 @@ add_library(mkcontract STATIC
     include/mkcontract/Live.h
     include/mkcontract/Modules.h
     include/mkcontract/Coedit.h
+    include/mkcontract/CoeditPaint.h
     include/mkcontract/CoeditSession.h
     src/Text.cpp
     src/Files.cpp
@@ -29,6 +30,7 @@ add_library(mkcontract STATIC
     src/Live.cpp
     src/Modules.cpp
     src/Coedit.cpp
+    src/CoeditPaint.cpp
     src/CoeditSession.cpp)
 target_include_directories(mkcontract PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(mkcontract PUBLIC cxx_std_20)
@@ -51,7 +53,7 @@ endforeach()
 
 if(MKCONTRACT_BUILD_TESTS)
     enable_testing()
-    add_executable(mkcoedit_server tools/CoeditServer.cpp)
+    add_executable(mkcoedit_server tools/CoeditServer.cpp tools/SessionFiles.cpp tools/SessionFiles.h)
     target_link_libraries(mkcoedit_server PRIVATE mkcontract mkcontract_client)
     if(MSVC)
         target_compile_options(mkcoedit_server PRIVATE /W4 /permissive- /utf-8)
@@ -59,7 +61,7 @@ if(MKCONTRACT_BUILD_TESTS)
     else()
         target_compile_options(mkcoedit_server PRIVATE -Wall -Wextra)
     endif()
-    add_executable(mkcontract_tests tests/ContractTests.cpp)
+    add_executable(mkcontract_tests tests/ContractTests.cpp tools/SessionFiles.cpp tools/SessionFiles.h)
     target_link_libraries(mkcontract_tests PRIVATE mkcontract mkcontract_client)
     if(MSVC)
         target_compile_options(mkcontract_tests PRIVATE /W4 /permissive- /utf-8)

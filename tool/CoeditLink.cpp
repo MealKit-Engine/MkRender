@@ -18,7 +18,8 @@ constexpr auto kReconnectGiveUp = std::chrono::seconds(120);
 constexpr auto kSilence = std::chrono::seconds(3); // no word from the host while changes wait for their answer
 } // namespace
 
-bool CoeditLink::host(const std::string& sceneText, const std::string& hash, uint16_t port, bool lan, std::string token, std::string& error) {
+bool CoeditLink::host(const std::string& sceneText, const std::string& hash, uint16_t port, bool lan, std::string token,
+                      PaintedFiles::BaseReader painted, std::string& error) {
     stop();
     if (lan && token.empty()) token = net::roomToken();
     auto server = std::make_unique<Server>(sceneText, hash, 1000, token);
@@ -26,6 +27,7 @@ bool CoeditLink::host(const std::string& sceneText, const std::string& hash, uin
         error = server->error();
         return false;
     }
+    server->painted().setBaseReader(std::move(painted));
     if (!m_host.listen(port, error, lan)) return false;
     m_server = std::move(server);
     m_mode = Mode::Host;

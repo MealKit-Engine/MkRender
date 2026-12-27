@@ -21,8 +21,10 @@ class CoeditLink {
 public:
     enum class Mode { Off, Host, Join };
 
-    // The host's scene text is the session's start. lan: other computers may join (needs a token: made here when `token` is empty)
-    bool host(const std::string& sceneText, const std::string& hash, uint16_t port, bool lan, std::string token, std::string& error);
+    // The host's scene text is the session's start. lan: other computers may join (needs a token: made here when `token` is empty).
+    // painted: the painted files as this window has them, asked when the session first touches one (mkcontract/CoeditPaint.h)
+    bool host(const std::string& sceneText, const std::string& hash, uint16_t port, bool lan, std::string token,
+              mkcontract::coedit::PaintedFiles::BaseReader painted, std::string& error);
     // Connects, says hello and waits for the scene (up to a few seconds). sceneText: the host's scene as of now
     bool join(const std::string& address, const std::string& hash, const std::string& token, std::string& error, std::string& sceneText);
     // After the scene is in place (and edit.reset() was called): ops flow both ways

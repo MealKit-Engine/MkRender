@@ -111,7 +111,15 @@ bool App::coeditBlocks(const char* what) {
 bool App::coeditHost(unsigned port, bool lan, const std::string& token) {
     if (m_coedit.active()) return false;
     std::string error;
-    if (!m_coedit.host(writeScene(m_scene), coeditHash(), static_cast<uint16_t>(port), lan, token, error)) {
+    m_assets.reloadScatter();
+    const auto painted = [this](const std::string& file, char kind, mkcontract::coedit::PaintedFiles::Base& out) {
+        if (kind != 't') return false; // the server needs only the painted samples of a map
+        const ScatterEntry& layer = m_assets.scatter(file);
+        if (!layer.error.empty()) return false;
+        for (const ScatterInstance& s : layer.items) out.items.push_back({s.position.x, s.position.y, s.position.z, s.yaw, s.scale});
+        return true;
+    };
+    if (!m_coedit.host(writeScene(m_scene), coeditHash(), static_cast<uint16_t>(port), lan, token, painted, error)) {
         coeditNotice("Cannot host: " + error);
         return false;
     }
@@ -140,6 +148,7 @@ bool App::coeditJoin(const std::string& address, const std::string& token) {
     m_scene = std::move(scene);
     m_path.clear(); // saved under a name of my own (every editor keeps its own file)
     m_assets.discardEdits();
+    m_assets.reloadScatter();
     m_brushEdits.clear();
     m_brushStroke = false;
     m_savedText = writeScene(m_scene);

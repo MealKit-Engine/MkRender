@@ -84,6 +84,7 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
             return out;
         }
         if (!m_token.empty() && token != m_token) {
+            ++m_wrongTokens;
             out.push_back({peer, "reject\t" + escapeText("wrong room token")});
             return out;
         }
@@ -130,8 +131,8 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
             member.bound = true;
             member.transport = peer;
             m_joined[peer] = id;
-            if (m_assetsOverflow) {
-                out.push_back({peer, "reject\t" + escapeText("too many brush strokes since the session started: restart the session to let new editors in")});
+            if (m_painted.lost()) {
+                out.push_back({peer, "reject\t" + escapeText("too many brush strokes on a layer the host does not have: restart the session to let new editors in")});
                 m_joined.erase(peer);
                 member.bound = false;
                 return out;
@@ -140,7 +141,7 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
             m_nextIds += m_idBlock;
             out.push_back({peer, "welcome\t" + std::to_string(id) + "\t" + std::to_string(m_seq) + "\t" + std::to_string(start) + "\t" +
                                      std::to_string(m_idBlock) + "\t" + std::to_string(m_joined.size()) + "\t" + escapeText(m_doc.text())});
-            for (const std::string& a : m_assets) out.push_back({peer, "asset\t" + escapeText(a)});
+            for (const Op& a : m_painted.snapshot()) out.push_back({peer, "asset\t" + escapeText(opText(a))});
             for (const auto& [file, table] : m_tables) out.push_back({peer, "table\t" + escapeText(file) + "\t" + escapeText(table.text())});
         }
         for (const auto& [other, otherId] : m_joined)
@@ -173,15 +174,13 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
                 if (ok) m_tables.emplace(op.key, std::move(made));
             } else {
                 ok = at != m_tables.end() && at->second.apply(op);
+                if (ok) ++m_tableChanges[op.key];
             }
         } else {
             ok = m_doc.apply(op);
         }
         if (!ok) ++m_dropped;
-        if (ok && op.type == OpType::Asset) {
-            if (m_assets.size() < kAssetOps) m_assets.push_back(text);
-            else m_assetsOverflow = true;
-        }
+        if (ok && op.type == OpType::Asset) m_painted.add(op);
         ++m_seq;
         const std::string message = "op\t" + std::to_string(m_seq) + "\t" + std::to_string(me) + "\t" + std::to_string(cseq) + "\t" + (ok ? "1" : "0") + "\t" + escapeText(text);
         m_log.push_back({m_seq, message});
@@ -201,6 +200,11 @@ std::vector<Server::Out> Server::receive(uint32_t peer, std::string_view line) {
         return disconnect(peer);
     }
     return out;
+}
+
+uint64_t Server::tableChanges(const std::string& file) const {
+    const auto at = m_tableChanges.find(file);
+    return at == m_tableChanges.end() ? 0 : at->second;
 }
 
 std::vector<Server::Out> Server::disconnect(uint32_t peer) {

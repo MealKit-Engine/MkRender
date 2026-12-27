@@ -106,6 +106,7 @@ public:
     bool hasUnsavedEdits() const;
     bool saveEdits(std::string& error);
     void discardEdits();
+    void reloadScatter(); // reads saved scatter layers again: the file has three decimals, the painted copy in memory more. A co-edit session starts from the files
     // For the autosave: the unsaved painted files as a save would write them, and back into memory as unsaved edits
     std::vector<PaintedFile> paintedFiles() const;
     bool restorePainted(const std::vector<PaintedFile>& files, std::string& error);

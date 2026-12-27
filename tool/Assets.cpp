@@ -631,6 +631,10 @@ void Assets::discardEdits() {
     for (auto it = m_splats.begin(); it != m_splats.end();) it = it->second.dirty ? m_splats.erase(it) : std::next(it);
 }
 
+void Assets::reloadScatter() {
+    for (auto it = m_scatters.begin(); it != m_scatters.end();) it = it->second.entry.dirty ? std::next(it) : m_scatters.erase(it);
+}
+
 const TerrainView& Assets::terrain(u32 entityId, const std::string& heightmap, Vec3 size, const TerrainLook& look) {
     TerrainEntry& t = m_terrains[entityId];
     static const Heightmap kFlat = flatHeightmap(2, 0); // no heightmap yet: a flat box bottom

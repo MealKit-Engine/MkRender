@@ -9,20 +9,23 @@ import os, subprocess, sys, tempfile, time
 binary, server_bin = sys.argv[1], sys.argv[2]
 port = sys.argv[3] if len(sys.argv) > 3 else "47513"
 work = tempfile.mkdtemp(prefix="coedit_e2e5_")
-H, S, T = f"{work}/t.png", f"{work}/t_splat.png", f"{work}/t.scatter"
+project, assets = f"{work}/project", f"{work}/project/assets"
+H, S, T = "terrain/t.png", "terrain/t_splat.png", "terrain/t.scatter"   # asset paths: a session takes no others
+os.makedirs(f"{assets}/terrain")
+open(f"{project}/mealkit.project", "w").write("name CoeditTest\n")
 
 def write(name, text):
     open(f"{work}/{name}", "w").write(text)
 
 def run(name, text):
     write(name, text)
-    subprocess.run([binary, "--script", f"{work}/{name}", "--frames", "0", "--no-present"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    subprocess.run([binary, "--project", project, "--script", f"{work}/{name}", "--frames", "0", "--no-present"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
 
 terrain = (r"entity\nid 1\nname Ground\nkind terrain\nposition 0 0 0\nrotation 0 0 0 1\nscale 32 10 32\ncolor FFFFFFFF\nflags 0"
            rf"\nfield heightmap {H}\nfield splatmap {S}\nend")
 scatter = (r"entity\nid 2\nname Grass\nkind scatter\nposition 0 0 0\nrotation 0 0 0 1\nscale 1 1 1\ncolor FFFFFFFF\nflags 0"
            rf"\nfield file {T}\nfield density 0.5\nend")
-run("base.txt", f"op create\\t1\\t0\\t{terrain}\nop create\\t2\\t0\\t{scatter}\nsave {work}/base.scene\nnewmaps {H} {S}\nquit\n")
+run("base.txt", f"op create\\t1\\t0\\t{terrain}\nop create\\t2\\t0\\t{scatter}\nsave {assets}/base.scene\nnewmaps {H} {S}\nquit\n")
 
 write("a.txt", f"""wait-object 2
 wait-others 1
@@ -68,9 +71,9 @@ def check(name, ok, detail=""):
 def start(args, log):
     return subprocess.Popen(args, stdout=open(f"{work}/{log}", "w"), stderr=subprocess.STDOUT)
 
-srv = start([server_bin, f"{work}/base.scene", "--port", port], "server.log")
+srv = start([server_bin, f"{assets}/base.scene", "--port", port], "server.log")
 time.sleep(1)
-join = [binary, "--coedit-join", f"127.0.0.1:{port}", "--check-edits", "--no-present"]
+join = [binary, "--project", project, "--coedit-join", f"127.0.0.1:{port}", "--check-edits", "--no-present"]
 pa = start(join + ["--window-rect", "0,0,700,450", "--script", f"{work}/a.txt"], "a.log")
 pb = start(join + ["--window-rect", "720,0,700,450", "--script", f"{work}/b.txt"], "b.log")
 try:

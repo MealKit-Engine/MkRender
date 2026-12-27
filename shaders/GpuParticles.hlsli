@@ -3,7 +3,7 @@
 #ifndef MK_GPU_PARTICLES
 #define MK_GPU_PARTICLES
 
-static const uint kGpuState = 48u; // position age | velocity lifetime | random bits, rotation, 0, 0
+static const uint kGpuState = 48u; // position age | velocity lifetime | random bits, rotation, light of the point lights (3 half floats, for lit ones)
 static const uint kGpuCurves = 256u;
 static const uint kGpuCurveSteps = 16u;
 static const uint kGpuColors = 768u;

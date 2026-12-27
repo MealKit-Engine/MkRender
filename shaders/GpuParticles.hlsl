@@ -62,6 +62,32 @@ float3 worldAt(float4x4 inverse, int2 texel, float z)
     return p.xyz / p.w;
 }
 
+// The point lights at a place, from all sides alike and without shadows: a puff has no one side that faces them. Here and not in the vertex
+// shader, where a loop over the light table doesn't link on Adreno 6xx. The same sum as Renderer.cpp lookLight
+float3 lightsAt(ByteAddressBuffer b, uint2 table, float3 p) // ring offset, count
+{
+    float3 sum = 0.0;
+    uint count = min(table.y, 64u);
+    [loop] for (uint i = 0; i < count; ++i)
+    {
+        uint o = table.x + i * 64;
+        float4 at = loadFloat4(b, o);
+        float3 way = at.xyz - p;
+        float d2 = dot(way, way);
+        float window = saturate(1.0 - (d2 * d2) / (at.w * at.w * at.w * at.w));
+        float fall = window * window / (d2 + 1.0);
+        uint cone = b.Load(o + 44);
+        if (cone != 0u)
+        {
+            float cosOuter = float(cone & 0xFFFFu) / 65535.0, cosInner = float(cone >> 16) / 65535.0;
+            float s = saturate((dot(-way * rsqrt(max(d2, 1e-8)), loadFloat3(b, o + 32)) - cosOuter) / max(cosInner - cosOuter, 1e-3));
+            fall *= s * s;
+        }
+        sum += loadFloat3(b, o + 16) * fall;
+    }
+    return sum * 0.5;
+}
+
 [numthreads(64, 1, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
@@ -245,4 +271,10 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     mkRwStore(pc.state, o + 28, asuint(lifetime));
     mkRwStore(pc.state, o + 32, random);
     mkRwStore(pc.state, o + 36, asuint(rotation));
+    if (b.Load(e + 208) & 4u) // kLookLit
+    {
+        float3 light = min(lightsAt(b, b.Load2(pc.frameOffset + 480), local ? originDt.xyz + gpuRotate(q, position) : position), 65000.0);
+        mkRwStore(pc.state, o + 40, f32tof16(light.x) | f32tof16(light.y) << 16);
+        mkRwStore(pc.state, o + 44, f32tof16(light.z));
+    }
 }

@@ -34,8 +34,8 @@ static const uint kLookMultiply = 2u;
 static const uint kLookLit = 4u;
 static const uint kLookSegment = 8u; // part of a ribbon or a beam
 
-// pc (Forward.hlsl): instanceOffset = the Look array, paletteOffset = first look of the draw, debugView = scene depth (g_textures index, 0 = not
-// readable this draw), highlight = 1: the overdraw view
+// pc (Forward.hlsl): instanceOffset = the Look array, paletteOffset = first look of the draw, lightOffset = the point lights' light per look (12
+// bytes, for lit ones; ~0 = none), debugView = scene depth (g_textures index, 0 = not readable this draw), highlight = 1: the overdraw view
 
 Look loadLook(uint index)
 {
@@ -78,36 +78,10 @@ struct LookVSOutput
     nointerpolation float3 up : AXIS1;
     nointerpolation uint2 what : WHAT; // flags, picture
     nointerpolation float4 style : STYLE; // softness, frame mix, share of life, random
-    nointerpolation float3 light : LIGHT; // of the point lights, for a lit one
+    nointerpolation float3 light : LIGHT; // of the point lights, for a lit one: summed before (a loop over the light table here doesn't link on Adreno 6xx)
 };
 
-// The point lights at a place, from all sides alike and without shadows: a puff has no one side that faces them
-float3 lightsAt(FrameConstants f, float3 p)
-{
-    ByteAddressBuffer b = mkBuffer(pc.ring);
-    float3 sum = 0.0;
-    uint count = min(f.lights.y, 64u);
-    [loop] for (uint i = 0; i < count; ++i)
-    {
-        uint o = f.lights.x + i * 64;
-        float4 at = loadFloat4(b, o);
-        float3 way = at.xyz - p;
-        float d2 = dot(way, way);
-        float window = saturate(1.0 - (d2 * d2) / (at.w * at.w * at.w * at.w));
-        float fall = window * window / (d2 + 1.0);
-        uint cone = b.Load(o + 44);
-        if (cone != 0u)
-        {
-            float cosOuter = float(cone & 0xFFFFu) / 65535.0, cosInner = float(cone >> 16) / 65535.0;
-            float s = saturate((dot(-way * rsqrt(max(d2, 1e-8)), loadFloat3(b, o + 32)) - cosOuter) / max(cosInner - cosOuter, 1e-3));
-            fall *= s * s;
-        }
-        sum += loadFloat3(b, o + 16) * fall;
-    }
-    return sum * 0.5;
-}
-
-LookVSOutput lookVertex(Look p, uint vertexId)
+LookVSOutput lookVertex(Look p, uint vertexId, float3 light)
 {
     FrameConstants f = loadFrame();
     const float2 corners[6] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, -1), float2(1, 1), float2(-1, 1) };
@@ -150,13 +124,15 @@ LookVSOutput lookVertex(Look p, uint vertexId)
     o.up = up;
     o.what = uint2(p.flags, p.picture);
     o.style = float4(saturate(p.softness), segment ? 0.0 : saturate(asfloat(p.frameMix)), float(p.life & 0xFFFFu) / 65535.0, float(p.life >> 16) / 65535.0);
-    o.light = (p.flags & kLookLit) ? lightsAt(f, p.position) : 0.0;
+    o.light = light;
     return o;
 }
 
 LookVSOutput VSLook(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
 {
-    return lookVertex(loadLook(instanceId), vertexId);
+    Look p = loadLook(instanceId);
+    bool lit = (p.flags & kLookLit) != 0 && pc.lightOffset != 0xFFFFFFFFu;
+    return lookVertex(p, vertexId, lit ? loadFloat3(mkBuffer(pc.ring), pc.lightOffset + (pc.paletteOffset + instanceId) * 12) : 0.0);
 }
 
 // The particles of a GPU emitter (GpuParticles.hlsl). pc: instanceOffset = GpuParticles in the ring, paletteOffset = its state (g_buffers index)
@@ -209,7 +185,7 @@ LookVSOutput VSGpu(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     p.uv0 = float4(a, a + 1.0 / grid);
     p.uv1 = float4(z, z + 1.0 / grid);
     p.frameMix = asuint(look.z & kGpuCellBlend ? frac(cell) : 0.0);
-    return lookVertex(p, vertexId);
+    return lookVertex(p, vertexId, float3(f16tof32(more.z), f16tof32(more.z >> 16), f16tof32(more.w))); // GpuParticles.hlsl lightsAt
 }
 
 float lookLinearDepth(float4 params, float z) { return params.w > 0.5 ? params.y / (z - params.x) : -z * params.z; } // Particle.hlsl linearDepth

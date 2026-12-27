@@ -120,6 +120,7 @@ struct FrameConstants {
     f32 waterPlane[4];    // planar reflection: mirror height, 1 in the mirrored pass (pixels below the height are dropped), 0, 0
 };
 static_assert(sizeof(FrameConstants) == 880);
+static_assert(offsetof(FrameConstants, lights) == 480 && offsetof(FrameConstants, depthParams) == 672); // GpuParticles.hlsl reads them by offset
 
 // Push constants of shaders/LightCull.hlsl (CullPush)
 struct CullPush {
@@ -531,6 +532,8 @@ struct Renderer::Impl {
     };
     std::vector<std::unique_ptr<LookShader>> lookShaders;
     bool buildLook(LookShader& s, const mkrhi::ShaderCode& ps);
+    bool gpuLooks = false; // [2], [3] and gpuParticlesCs are built with the first createGpuParticles: a game without GPU particles doesn't need its driver to take them
+    bool buildGpuLooks();
     struct GpuParticleBuffer {
         mkrhi::Buffer state;
         u32 capacity = 0;
@@ -944,6 +947,7 @@ struct Renderer::Impl {
             shaderReloadAdd(r.file, r.vs, r.ps, r.defines, [this, r, viewModeSource](const mkrhi::ShaderCode& vs, const mkrhi::ShaderCode& ps) {
                 r.desc->vs = vs;
                 r.desc->ps = ps;
+                if (!gpuLooks && (r.desc == &lookShaders[0]->desc[2] || r.desc == &lookShaders[0]->desc[3])) return true; // built later, from the desc
                 const bool ok = device.recreatePipeline(*r.pipeline, *r.desc);
                 if (ok && viewModeSource) recreateViewModePipelines();
                 return ok;
@@ -1265,7 +1269,6 @@ bool Renderer::init(const RendererDesc& desc) {
     m->fogApplyDesc = ao;
     m->fogApply = m->device.createPipeline(m->fogApplyDesc);
     m->fogCs = m->device.createComputePipeline({{g_FogCS, sizeof(g_FogCS)}});
-    m->gpuParticlesCs = m->device.createComputePipeline({{g_GpuParticlesCS, sizeof(g_GpuParticlesCS)}});
     m->giCs = m->device.createComputePipeline({{g_ProbeGiCS, sizeof(g_ProbeGiCS)}});
     // Edge outline: one draw into the scene (premultiplied ink)
     ao.vs = {g_EdgeOutlineVS, sizeof(g_EdgeOutlineVS)};
@@ -3440,12 +3443,44 @@ bool Renderer::Impl::buildLook(LookShader& s, const mkrhi::ShaderCode& ps) {
         d.ps = {code.data(), code.size()};
         d.premultipliedBlend = !multiply;
         d.multiplyBlend = multiply;
+        s.desc[i] = d;
+        if (i >= 2 && !gpuLooks) continue; // buildGpuLooks
         if (!s.pipeline[i]) ok &= static_cast<bool>(s.pipeline[i] = device.createPipeline(d));
         else ok &= device.recreatePipeline(s.pipeline[i], d);
-        s.desc[i] = d;
     }
     s.code = std::move(code); // the descs point at the same bytes
     return ok;
+}
+
+bool Renderer::Impl::buildGpuLooks() {
+    if (gpuLooks) return true;
+    if (!gpuParticlesCs) gpuParticlesCs = device.createComputePipeline({{g_GpuParticlesCS, sizeof(g_GpuParticlesCS)}});
+    bool ok = static_cast<bool>(gpuParticlesCs);
+    for (const auto& s : lookShaders)
+        for (u32 i = 2; i < 4; ++i)
+            if (ok && !s->pipeline[i]) ok = static_cast<bool>(s->pipeline[i] = device.createPipeline(s->desc[i]));
+    return gpuLooks = ok;
+}
+
+// The point lights at a place, from all sides alike and without shadows (GpuParticles.hlsl lightsAt is the same sum): a puff has no one side that faces them
+static Vec3 lookLight(const std::vector<PointLight>& lights, const Vec3& p) {
+    Vec3 sum{0.0f, 0.0f, 0.0f};
+    const size_t count = std::min<size_t>(lights.size(), 64);
+    for (size_t i = 0; i < count; ++i) {
+        const PointLight& l = lights[i];
+        const Vec3 way = l.position - p;
+        const f32 d2 = dot(way, way), range = std::max(l.range, 1e-3f), range2 = range * range;
+        if (d2 >= range2) continue;
+        const f32 window = 1.0f - (d2 * d2) / (range2 * range2);
+        f32 fall = window * window / (d2 + 1.0f);
+        if (l.outerAngle > 0.0f) {
+            const f32 outer = std::min(l.outerAngle, 1.55f), inner = std::clamp(l.innerAngle, 0.0f, outer), cosOuter = std::cos(outer);
+            const f32 s = std::clamp((dot(way, normalize(l.direction)) / -std::sqrt(std::max(d2, 1e-8f)) - cosOuter) / std::max(std::cos(inner) - cosOuter, 1e-3f), 0.0f, 1.0f);
+            fall *= s * s;
+        }
+        sum += l.color * fall;
+    }
+    return sum * 0.5f;
 }
 
 u32 Renderer::createParticleShader(const mkrhi::ShaderCode& ps) {
@@ -3475,6 +3510,20 @@ void Renderer::drawParticleLooks(const ParticleLook* looks, const u16* shaders, 
         return;
     }
     std::memcpy(cpu, looks, bytes);
+    // The point lights' light on lit ones, summed here rather than in the vertex shader (a loop over the light table there doesn't link on Adreno 6xx)
+    u32 lightOffset = 0xFFFFFFFFu;
+    if (!m->frameLights.empty() && std::any_of(looks, looks + count, [](const ParticleLook& l) { return (l.flags & kLookLit) != 0; })) {
+        const u64 lightBytes = static_cast<u64>(count) * sizeof(Vec3);
+        u64 at = 0;
+        if (u8* to = m->device.allocUpload(lightBytes, kRingAlignment, &at)) {
+            static_assert(sizeof(Vec3) == 12);
+            for (u32 i = 0; i < count; ++i) {
+                const Vec3 light = looks[i].flags & kLookLit ? lookLight(m->frameLights, looks[i].position) : Vec3{0.0f, 0.0f, 0.0f};
+                std::memcpy(to + static_cast<size_t>(i) * sizeof(Vec3), &light, sizeof(Vec3));
+            }
+            lightOffset = static_cast<u32>(at);
+        } else m->warnOverflow(lightBytes);
+    }
     bool soft = false; // as in drawParticles
     if (m->depthTarget)
         for (u32 i = 0; i < count && !soft; ++i) soft = (looks[i].flags >> kParticleSoftShift) != 0;
@@ -3497,6 +3546,7 @@ void Renderer::drawParticleLooks(const ParticleLook* looks, const u16* shaders, 
         cmd.setPipeline(m->lookShaders[kind / 2]->pipeline[kind & 1]);
         ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->frameOffset), static_cast<u32>(offset), 0, 0};
         if (soft) push.debugView = m->device.depthTextureIndex(m->depthTarget);
+        push.lightOffset = lightOffset;
         push.paletteOffset = first;
         push.highlight = overdraw ? 1 : 0;
         cmd.pushConstants(&push, sizeof(push));
@@ -3509,11 +3559,11 @@ void Renderer::drawParticleLooks(const ParticleLook* looks, const u16* shaders, 
 }
 
 bool Renderer::gpuParticlesSupported() const { // before the first frame there is no scene target to ask yet
-    return m && m->gpuParticlesCs && std::string_view(mkrhi::backendName()) != "webgpu" && (!m->mainChain.scene || softParticlesSupported());
+    return m && std::string_view(mkrhi::backendName()) != "webgpu" && (!m->mainChain.scene || softParticlesSupported());
 }
 
 u32 Renderer::createGpuParticles(u32 capacity) {
-    if (!gpuParticlesSupported() || !capacity) return 0;
+    if (!gpuParticlesSupported() || !capacity || !m->buildGpuLooks()) return 0;
     Impl::GpuParticleBuffer b;
     b.capacity = std::min(capacity, kMaxGpuParticles);
     b.state = m->device.createStorageBuffer(static_cast<u64>(b.capacity) * kGpuParticleBytes); // zeros: every slot empty

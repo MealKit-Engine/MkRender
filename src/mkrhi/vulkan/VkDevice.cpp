@@ -1873,6 +1873,14 @@ void CommandList::beginDepthRead(RenderTarget target) {
     if (!t.depthImage) return;
     imageBarrier(m->current(), t.depthImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    resumeDepthRead(target);
+}
+
+void CommandList::resumeDepthRead(RenderTarget target) {
+    Device::Impl* m = m_device->impl();
+    m->endRendering();
+    const Device::Impl::TargetEntry& t = m->targets[target.id - 1];
+    if (!t.depthImage) return;
     m->beginPass(m->renderPass(t.format, kDepthFormat, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD,
                                VK_ATTACHMENT_STORE_OP_STORE, true),
                  m->textures[t.texture - 1].view, t.depthView, t.width, t.height, nullptr, 0.0f);

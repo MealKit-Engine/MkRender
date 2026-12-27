@@ -76,6 +76,14 @@ A host that already has a `Vec3`/`Quat`/`Mat4`, a vertex and material struct or 
 
 `requestCapture(fn, user)` hands the back buffer to `fn` at the next `endFrame` (the host writes the file); `captureTarget` reads an offscreen target.
 
+### Particles
+
+`DrawList::addParticle` draws soft round sprites. `addParticleLook` adds a picture (whole or two flipbook cells that fade into each other), stretching along an axis, joined segments for ribbons and beams, light from the scene, a soft edge of its own and additive or multiply blending; the order they are added in is the order they are drawn in, up to `kMaxParticleLooksPerFrame`. `particleLook(particle)` turns a plain one into the same picture. The Overdraw view counts them.
+
+A project's particle shader (`shaders/ParticleSurface.hlsli`, one function `surfParticle`; example `tests/surfaces/Rings.particle.hlsl`) is compiled with `mkrender_particle_shader` in CMake or by the host, and made with `createParticleShader`.
+
+`createGpuParticles` and `DrawList::addGpuParticles` keep and move an emitter's particles on the graphics card (up to 262,144 each): shapes, forces, values over life, and bouncing off a floor or off what the camera sees in the depth buffer. They step once per frame however many views draw them. They need DX12 or Vulkan (`gpuParticlesSupported`).
+
 ## MkRender scene editor
 
 `tool/` edits a MealKit project's scenes (`assets/scenes/*.scene`) without the engine: an SDL3 window drawn by `mkrender`, Dear ImGui panels docked around the 3D view, ImGuizmo handles.

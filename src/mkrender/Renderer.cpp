@@ -44,6 +44,10 @@
 #include "g_SkyVS.h"
 #include "g_ParticlePS.h"
 #include "g_ParticleVS.h"
+#include "g_ParticleLookPS.h"
+#include "g_ParticleLookVS.h"
+#include "g_ParticleGpuVS.h"
+#include "g_GpuParticlesCS.h"
 #include "g_DecalPS.h"
 #include "g_DecalVS.h"
 #include "g_SpritePS.h"
@@ -360,6 +364,13 @@ struct FogPush {
     f32 params2[4] = {}; // ambient amount, base height, intensity, 0
 };
 static_assert(sizeof(FogPush) == 64);
+// shaders/GpuParticles.hlsl GpuPush
+struct GpuPush {
+    u32 ring = 0, frameOffset = 0, emitter = 0, state = 0;
+    u32 depthTexture = 0, pad[3] = {};
+    f32 viewport[4] = {};
+};
+constexpr u32 kGpuParticleBytes = 48;
 constexpr u32 kFogAtlasWidth = 160 * 8, kFogAtlasHeight = 90 * 4;
 
 // shaders/ProbeGi.hlsl GiPush (push constants, 20 bytes). The probe volume is a fixed 8 x 4 x 8 grid of ambient cubes (6 float4 each), refreshed from 32 x 32 face renders
@@ -512,6 +523,23 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc forwardDebugDesc, forwardDebugSkinDesc;
 #endif
     mkrhi::Pipeline ui, uiInvert, uiAdd, uiMultiply, uiScreen; // one per blend of a quad (kUiBlendMask)
+    // shaders/ParticleLook.hlsl: [0] blends, [1] multiplies, [2] and [3] the same for GPU particles. [0] of the list is the built-in shader, then createParticleShader's
+    struct LookShader {
+        mkrhi::Pipeline pipeline[4];
+        mkrhi::PipelineDesc desc[4];
+        std::vector<u8> code;
+    };
+    std::vector<std::unique_ptr<LookShader>> lookShaders;
+    bool buildLook(LookShader& s, const mkrhi::ShaderCode& ps);
+    struct GpuParticleBuffer {
+        mkrhi::Buffer state;
+        u32 capacity = 0;
+        u64 stepped = 0; // gpuFrame of its last step
+    };
+    std::vector<GpuParticleBuffer> gpuParticles; // id - 1; a destroyed one has capacity 0
+    u32 gpuParticlesAlive = 0;
+    mkrhi::Pipeline gpuParticlesCs;
+    std::vector<ParticleLook> lookScratch; // plain particles in the overdraw view
     mkrhi::Pipeline particles; // shaders/Particle.hlsl (after opaque 3D, no depth writes)
     mkrhi::PipelineDesc particleDesc;
     mkrhi::Pipeline sprites; // shaders/Sprite.hlsl (after opaque 3D, before particles, no depth writes)
@@ -742,7 +770,7 @@ struct Renderer::Impl {
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
     bool waterMaterials = false; // a kMaterialWater material exists: the scene pass keeps its depth for the water's depth color and foam
-    bool keepDepth() const { return waterMaterials || softParticles || decals || ssao || shafts || edge || contact || taa || dof || motionBlur || volFog || ssr; }
+    bool keepDepth() const { return waterMaterials || softParticles || gpuParticlesAlive || decals || ssao || shafts || edge || contact || taa || dof || motionBlur || volFog || ssr; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -806,6 +834,7 @@ struct Renderer::Impl {
     std::array<u32, 4> sceneTextures{kNoTexture, kNoTexture, kNoTexture, kNoTexture};
     bool vsync = true;
     bool inFrame = false;
+    u64 gpuFrame = 0; // frames begun, so an emitter of GPU particles steps once in each
     bool uploadOverflowWarned = false;
     RenderStats stats;
     Frustum frustum;
@@ -868,6 +897,10 @@ struct Renderer::Impl {
             {"Forward.hlsl", &shadowSkin, &shadowSkinDesc, "VSShadow", "PSShadow", "SKINNED=1"},
             {"Forward.hlsl", &sky, &skyDesc, "VSSky", "PSSky", ""},
             {"Particle.hlsl", &particles, &particleDesc, "VSMain", "PSMain", ""},
+            {"ParticleLook.hlsl", &lookShaders[0]->pipeline[0], &lookShaders[0]->desc[0], "VSLook", "PSLook", ""},
+            {"ParticleLook.hlsl", &lookShaders[0]->pipeline[1], &lookShaders[0]->desc[1], "VSLook", "PSLook", ""},
+            {"ParticleLook.hlsl", &lookShaders[0]->pipeline[2], &lookShaders[0]->desc[2], "VSGpu", "PSLook", ""},
+            {"ParticleLook.hlsl", &lookShaders[0]->pipeline[3], &lookShaders[0]->desc[3], "VSGpu", "PSLook", ""},
             {"Sprite.hlsl", &sprites, &spriteDesc, "VSMain", "PSMain", ""},
             {"Decal.hlsl", &decalPipe, &decalDesc, "VSMain", "PSMain", ""},
             {"Ssao.hlsl", &ssaoAo, &ssaoAoDesc, "VSMain", "PSAo", ""},
@@ -1178,6 +1211,8 @@ bool Renderer::init(const RendererDesc& desc) {
     particles.depthWrite = false;
     m->particleDesc = particles;
     m->particles = m->device.createPipeline(particles);
+    m->lookShaders.push_back(std::make_unique<Impl::LookShader>());
+    m->buildLook(*m->lookShaders[0], {g_ParticleLookPS, sizeof(g_ParticleLookPS)});
     mkrhi::PipelineDesc sprites = particles; // same state: scene target, both faces, premultiplied blend, depth test without writes
     sprites.vs = {g_SpriteVS, sizeof(g_SpriteVS)};
     sprites.ps = {g_SpritePS, sizeof(g_SpritePS)};
@@ -1230,6 +1265,7 @@ bool Renderer::init(const RendererDesc& desc) {
     m->fogApplyDesc = ao;
     m->fogApply = m->device.createPipeline(m->fogApplyDesc);
     m->fogCs = m->device.createComputePipeline({{g_FogCS, sizeof(g_FogCS)}});
+    m->gpuParticlesCs = m->device.createComputePipeline({{g_GpuParticlesCS, sizeof(g_GpuParticlesCS)}});
     m->giCs = m->device.createComputePipeline({{g_ProbeGiCS, sizeof(g_ProbeGiCS)}});
     // Edge outline: one draw into the scene (premultiplied ink)
     ao.vs = {g_EdgeOutlineVS, sizeof(g_EdgeOutlineVS)};
@@ -1722,6 +1758,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     for (u32 i = 0; i < kGpuPassCount; ++i) m->stats.gpuPassMs[i] = gpu.timerMs[i];
     m->stats.resolutionScale = m->sceneScale;
     m->inFrame = true;
+    ++m->gpuFrame;
     return true;
 }
 
@@ -3322,6 +3359,12 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
 
 void Renderer::drawParticles(const Particle* particles, u32 count) {
     if (!m || !m->inFrame || !particles || count == 0) return;
+    if (m->debugView == DebugView::Overdraw) { // counted like the meshes: the built-in look shader has that view
+        m->lookScratch.clear();
+        for (u32 i = 0; i < count; ++i) m->lookScratch.push_back(particleLook(particles[i]));
+        drawParticleLooks(m->lookScratch.data(), nullptr, count);
+        return;
+    }
     m->ensureScene();
     count = std::min(count, kMaxParticlesPerFrame);
     const u64 bytes = static_cast<u64>(count) * sizeof(Particle);
@@ -3354,6 +3397,210 @@ void Renderer::drawParticles(const Particle* particles, u32 count) {
     if (soft) cmd.endDepthRead(m->depthTarget);
     cmd.setPipeline(m->scenePipeline()); // if more 3D is drawn after (drawToTarget etc.)
     m->stats.drawCalls += 1; // the Vfx section lasts until beginOverlay (UI) (particles are last in DrawList::submit)
+}
+
+u32 particleBits(f32 value) {
+    u32 bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+u32 packDirection(Vec3 d) {
+    const f32 len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    const auto part = [len](f32 v) { return static_cast<u32>(static_cast<i32>(std::lround((len > 0.0f ? v / len : 0.0f) * 511.0f))) & 0x3FFu; };
+    return part(d.x) | part(d.y) << 10 | part(d.z) << 20;
+}
+
+u32 particleLife(f32 life, f32 random) {
+    const auto part = [](f32 v) { return static_cast<u32>(std::clamp(v, 0.0f, 1.0f) * 65535.0f + 0.5f); };
+    return part(life) | part(random) << 16;
+}
+
+ParticleLook particleLook(const Particle& p) {
+    ParticleLook look;
+    look.position = p.position;
+    look.size = look.sizeEnd = p.size;
+    look.color = look.colorEnd = p.color;
+    look.rotation = particleBits(p.rotation);
+    look.softness = p.softness;
+    look.flags = p.flags; // kParticleAdditive and the soft fade have the same bits
+    static_assert(kParticleAdditive == kLookAdditive);
+    return look;
+}
+
+bool Renderer::Impl::buildLook(LookShader& s, const mkrhi::ShaderCode& ps) {
+    if (!ps.data || !ps.size) return false;
+    const u8* bytes = static_cast<const u8*>(ps.data);
+    std::vector<u8> code(bytes, bytes + ps.size); // kept: shader hot reload builds from the desc again
+    bool ok = true;
+    for (u32 i = 0; i < 4; ++i) {
+        const bool multiply = i & 1;
+        mkrhi::PipelineDesc d = particleDesc;
+        d.vs = i < 2 ? mkrhi::ShaderCode{g_ParticleLookVS, sizeof(g_ParticleLookVS)} : mkrhi::ShaderCode{g_ParticleGpuVS, sizeof(g_ParticleGpuVS)};
+        d.ps = {code.data(), code.size()};
+        d.premultipliedBlend = !multiply;
+        d.multiplyBlend = multiply;
+        if (!s.pipeline[i]) ok &= static_cast<bool>(s.pipeline[i] = device.createPipeline(d));
+        else ok &= device.recreatePipeline(s.pipeline[i], d);
+        s.desc[i] = d;
+    }
+    s.code = std::move(code); // the descs point at the same bytes
+    return ok;
+}
+
+u32 Renderer::createParticleShader(const mkrhi::ShaderCode& ps) {
+    if (!m || m->lookShaders.size() >= 0xFFFF) return 0;
+    auto s = std::make_unique<Impl::LookShader>();
+    if (!m->buildLook(*s, ps)) {
+        MKRHI_WARN("createParticleShader: pipeline creation failed");
+        return 0;
+    }
+    m->lookShaders.push_back(std::move(s));
+    return static_cast<u32>(m->lookShaders.size() - 1);
+}
+
+bool Renderer::updateParticleShader(u32 shader, const mkrhi::ShaderCode& ps) {
+    return m && shader && shader < m->lookShaders.size() && m->buildLook(*m->lookShaders[shader], ps);
+}
+
+void Renderer::drawParticleLooks(const ParticleLook* looks, const u16* shaders, u32 count) {
+    if (!m || !m->inFrame || !looks || count == 0) return;
+    m->ensureScene();
+    count = std::min(count, kMaxParticleLooksPerFrame);
+    const u64 bytes = static_cast<u64>(count) * sizeof(ParticleLook);
+    u64 offset = 0;
+    u8* cpu = m->device.allocUpload(bytes, kRingAlignment, &offset);
+    if (!cpu) {
+        m->warnOverflow(bytes);
+        return;
+    }
+    std::memcpy(cpu, looks, bytes);
+    bool soft = false; // as in drawParticles
+    if (m->depthTarget)
+        for (u32 i = 0; i < count && !soft; ++i) soft = (looks[i].flags >> kParticleSoftShift) != 0;
+    mkrhi::CommandList& cmd = m->device.cmd();
+    if (m->openPass == static_cast<i32>(GpuPass::Opaque)) m->beginPass(GpuPass::Vfx);
+    if (soft) {
+        cmd.beginDepthRead(m->depthTarget);
+        cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+    }
+    const bool overdraw = m->debugView == DebugView::Overdraw;
+    // One draw per run: the order is the picture
+    const auto kindOf = [&](u32 i) {
+        const u32 shader = shaders && shaders[i] < m->lookShaders.size() ? shaders[i] : 0;
+        return shader * 2 + ((looks[i].flags & kLookMultiply) && !overdraw ? 1u : 0u);
+    };
+    for (u32 first = 0; first < count;) {
+        const u32 kind = kindOf(first);
+        u32 end = first + 1;
+        while (end < count && kindOf(end) == kind) ++end;
+        cmd.setPipeline(m->lookShaders[kind / 2]->pipeline[kind & 1]);
+        ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->frameOffset), static_cast<u32>(offset), 0, 0};
+        if (soft) push.debugView = m->device.depthTextureIndex(m->depthTarget);
+        push.paletteOffset = first;
+        push.highlight = overdraw ? 1 : 0;
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.draw(6, end - first);
+        m->stats.drawCalls += 1;
+        first = end;
+    }
+    if (soft) cmd.endDepthRead(m->depthTarget);
+    cmd.setPipeline(m->scenePipeline());
+}
+
+bool Renderer::gpuParticlesSupported() const { // before the first frame there is no scene target to ask yet
+    return m && m->gpuParticlesCs && std::string_view(mkrhi::backendName()) != "webgpu" && (!m->mainChain.scene || softParticlesSupported());
+}
+
+u32 Renderer::createGpuParticles(u32 capacity) {
+    if (!gpuParticlesSupported() || !capacity) return 0;
+    Impl::GpuParticleBuffer b;
+    b.capacity = std::min(capacity, kMaxGpuParticles);
+    b.state = m->device.createStorageBuffer(static_cast<u64>(b.capacity) * kGpuParticleBytes); // zeros: every slot empty
+    if (!b.state) return 0;
+    ++m->gpuParticlesAlive;
+    for (size_t i = 0; i < m->gpuParticles.size(); ++i)
+        if (!m->gpuParticles[i].capacity) {
+            m->gpuParticles[i] = b;
+            return static_cast<u32>(i + 1);
+        }
+    m->gpuParticles.push_back(b);
+    return static_cast<u32>(m->gpuParticles.size());
+}
+
+void Renderer::destroyGpuParticles(u32 buffer) {
+    if (!m || !buffer || buffer > m->gpuParticles.size() || !m->gpuParticles[buffer - 1].capacity) return;
+    m->device.destroyBuffer(m->gpuParticles[buffer - 1].state);
+    m->gpuParticles[buffer - 1] = {};
+    --m->gpuParticlesAlive;
+}
+
+void Renderer::drawGpuParticles(const GpuParticlesDraw* draws, u32 count) {
+    if (!m || !m->inFrame || !draws || !count || !m->depthTarget || !gpuParticlesSupported()) return;
+    m->ensureScene();
+    struct Ready {
+        const Impl::GpuParticleBuffer* buffer;
+        const GpuParticlesDraw* draw;
+        u32 offset;
+        bool step;
+    };
+    std::vector<Ready> ready;
+    const u32 depth = m->device.depthTextureIndex(m->depthTarget);
+    for (u32 i = 0; i < count; ++i) {
+        const GpuParticlesDraw& d = draws[i];
+        if (!d.buffer || d.buffer > m->gpuParticles.size() || !m->gpuParticles[d.buffer - 1].capacity) continue;
+        Impl::GpuParticleBuffer& b = m->gpuParticles[d.buffer - 1];
+        u64 offset = 0;
+        u8* cpu = m->device.allocUpload(sizeof(GpuParticles), kRingAlignment, &offset);
+        if (!cpu) {
+            m->warnOverflow(sizeof(GpuParticles));
+            break;
+        }
+        GpuParticles e = d.emitter;
+        e.capacity = b.capacity;
+        e.births = std::min(e.births, b.capacity);
+        std::memcpy(cpu, &e, sizeof(e));
+        const bool step = b.stepped != m->gpuFrame && (e.dt > 0.0f || e.births || (e.state & kGpuParticlesReset)); // the second view draws what the first one moved
+        b.stepped = m->gpuFrame;
+        ready.push_back({&b, &d, static_cast<u32>(offset), step});
+    }
+    if (ready.empty()) return;
+    mkrhi::CommandList& cmd = m->device.cmd();
+    if (m->openPass == static_cast<i32>(GpuPass::Opaque)) m->beginPass(GpuPass::Vfx);
+    cmd.beginDepthRead(m->depthTarget);
+    bool stepped = false;
+    for (const Ready& r : ready) {
+        if (!r.step) continue;
+        cmd.bufferBarrier(r.buffer->state, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+        cmd.setPipeline(m->gpuParticlesCs);
+        GpuPush push;
+        push.ring = m->device.uploadBufferIndex();
+        push.frameOffset = static_cast<u32>(m->frameOffset);
+        push.emitter = r.offset;
+        push.state = m->device.storageBufferIndex(r.buffer->state);
+        push.depthTexture = depth;
+        std::copy(m->depthViewport, m->depthViewport + 4, push.viewport);
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.dispatch((r.buffer->capacity + 63) / 64, 1, 1);
+        cmd.bufferBarrier(r.buffer->state, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+        stepped = true;
+    }
+    if (stepped) cmd.resumeDepthRead(m->depthTarget);
+    cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+    const bool overdraw = m->debugView == DebugView::Overdraw;
+    for (const Ready& r : ready) {
+        const u32 shader = r.draw->shader < m->lookShaders.size() ? r.draw->shader : 0;
+        cmd.setPipeline(m->lookShaders[shader]->pipeline[2 + ((r.draw->emitter.look & kLookMultiply) && !overdraw ? 1 : 0)]);
+        ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->frameOffset), r.offset, 0, 0};
+        push.debugView = depth;
+        push.paletteOffset = m->device.bufferIndex(r.buffer->state);
+        push.highlight = overdraw ? 1 : 0;
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.draw(6, r.buffer->capacity);
+        m->stats.drawCalls += 1;
+    }
+    cmd.endDepthRead(m->depthTarget);
+    cmd.setPipeline(m->scenePipeline());
 }
 
 void Renderer::setSoftParticles(bool enabled) {

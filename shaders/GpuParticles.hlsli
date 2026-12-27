@@ -7,7 +7,7 @@ static const uint kGpuState = 48u; // position age | velocity lifetime | random 
 static const uint kGpuCurves = 256u;
 static const uint kGpuCurveSteps = 16u;
 static const uint kGpuColors = 768u;
-static const uint kGpuLocal = 1u, kGpuReset = 2u, kGpuFloor = 4u, kGpuDepth = 8u, kGpuCellBlend = 64u, kGpuCellRandom = 128u; // GpuParticles::state
+static const uint kGpuLocal = 1u, kGpuReset = 2u, kGpuFloor = 4u, kGpuDepth = 8u, kGpuCellBlend = 64u, kGpuCellRandom = 128u, kGpuUpright = 256u; // GpuParticles::state
 
 uint gpuHash(uint v) // PCG
 {

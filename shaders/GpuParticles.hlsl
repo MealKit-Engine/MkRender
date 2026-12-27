@@ -108,6 +108,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         velocity = way * (shape.w * (1.0 - saturate(size.w) * gpuRandom(s)));
         lifetime = max(dir.w * (1.0 - saturate(u.w) * gpuRandom(s)), 0.01);
         rotation = gpuRandom(s) * 6.2831853;
+        if (flags & kGpuUpright) rotation = 0.0;
         if (flags & kGpuLocal) position = start;
         else
         {

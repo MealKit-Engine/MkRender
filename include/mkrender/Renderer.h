@@ -187,6 +187,7 @@ inline constexpr u32 kGpuParticlesFloor = 4u;      // bounce off floorHeight
 inline constexpr u32 kGpuParticlesDepth = 8u;      // bounce off the scene the camera sees
 inline constexpr u32 kGpuParticlesCellBlend = 64u; // cells fade into each other
 inline constexpr u32 kGpuParticlesCellRandom = 128u; // each starts at a cell of its own
+inline constexpr u32 kGpuParticlesUpright = 256u;    // they start as the picture is drawn, not turned by chance
 inline constexpr u32 kMaxGpuParticles = 262144;    // of one emitter (12 MB)
 struct GpuParticlesDraw {
     u32 buffer = 0; // Renderer::createGpuParticles

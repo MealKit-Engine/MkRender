@@ -646,6 +646,7 @@ void App::frame(f64 dt) {
         return;
     }
     drawHierarchy();
+    drawHistory();
     drawAssets();
     if (!focusWindow.empty() && m_time > 0.1) {
         m_shell.dock.show(focusWindow.c_str());

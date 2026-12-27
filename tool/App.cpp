@@ -71,6 +71,7 @@ bool App::openProject(const std::string& dir) {
         return false;
     }
     m_project = utf8Of(std::filesystem::absolute(pathOf(dir), ec).lexically_normal());
+    mkkit::crashInfo("project", m_project);
     projectOpened();
     m_assets.setAssetsDir(utf8Of(pathOf(m_project) / "assets"));
     reloadKinds();
@@ -321,6 +322,12 @@ void App::undo(bool redo) {
     syncSelection();
     m_eulerFor = 0;
 }
+
+void App::drawHistory() {
+    for (int n = mkkit::historyPanel(m_shell.dock, "Hierarchy", m_edit.stepsDone(), [this] { return m_edit.stepNames(); }); n != 0; n += n < 0 ? 1 : -1) undo(n > 0);
+}
+
+void App::showCrash(const std::string& report) { mkkit::crashNotice(m_notices, "MkRender", report); }
 
 Entity App::makeEntity(const std::string& kind, const Vec3* at) {
     const KindInfo* info = findKind(kind);
@@ -1182,7 +1189,7 @@ bool App::brushInput(bool free) {
             m_edit.commit(); // the stroke was sent as ops: one undo step
         } else {
             m_brushEdits.push_back(std::move(m_strokeBefore));
-            m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1));
+            m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1), m_brushEdits.back().path);
         }
     }
     if (!m_brushStroke && mouseClicked && m_brushHit && !io.KeyAlt) {
@@ -1364,7 +1371,7 @@ void App::drawBrushInspector(Entity& e) {
                 m_strokeBefore.items = m_assets.scatter(path).items;
                 m_assets.scatterEdit(path).items.clear();
                 m_brushEdits.push_back(std::move(m_strokeBefore));
-                m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1));
+                m_edit.pushBrush(static_cast<int>(m_brushEdits.size() - 1), m_brushEdits.back().path);
             }
         }
     }

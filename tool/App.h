@@ -72,6 +72,7 @@ public:
     }
     void post(const std::string& line, const std::string& notice);
     void saveScreenshot(const std::string& path, bool withUi);
+    void showCrash(const std::string& report); // of MkRender itself, the last time it ran (mkkit/CrashNotice.h)
     void requestQuit();
     bool canQuit() const { return m_quitConfirmed; }
     // Reflection probes (scene reflection_probe objects): six faces each, one per frame, baked with mkbake into
@@ -131,6 +132,7 @@ private:
     // Editing
     void endEditStep(); // the changes since the last call become one undo step (when no widget is being dragged)
     void undo(bool redo);
+    void drawHistory();
     Entity makeEntity(const std::string& kind, const Vec3* at = nullptr); // a new object with the kind's defaults, not in the scene yet
     u32 addEntity(const std::string& kind, const Vec3* at = nullptr);     // makeEntity + create; selects it
     u32 addEntity(Entity e);                                                // create; selects it
@@ -214,6 +216,9 @@ private:
     void drawTreeNode(const Entity& e);
     void drawInspector();
     void drawFields(Entity& e);
+    void drawManyInspector();
+    std::vector<Vec3> m_manyEuler; // rotations of the selected objects while they are dragged there
+    bool m_manyTurning = false;
     void drawEnvironment();
     // Composition (only for projects with assets/game.compose): the systems of each object kind and their settings, written to
     // the file at once. The systems to choose from come from build/editor/systems.txt.

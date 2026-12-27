@@ -108,60 +108,53 @@ void App::drawHierarchy() {
 
 // ---------------------------------------------------------------- Inspector
 
+namespace {
+
+// The row of a field (mkkit/PropertyGrid.h) without its values: typed by the project's kinds, else by what the text looks like
+mkkit::Property fieldProperty(const std::string& kind, const std::string& key, const std::string& value) {
+    using Type = mkkit::PropertyType;
+    static const std::vector<std::string> bodies = {"ThirdPerson", "FirstPerson", "TopDown", "Orbit", "Rail", "Fixed", "Free"}, eases = {"EaseInOut", "Linear", "Cut"};
+    mkkit::Property p;
+    p.key = key;
+    if (const KindField* kf = findKindField(kind, key)) {
+        p.label = kf->label;
+        p.tooltip = kf->label + "\n" + key + " (" + kf->type + ")" + (kf->view ? tr(", view only") : "");
+        p.standard = kf->value;
+        p.choices = kf->enumNames;
+        if (kf->readOnly) p.type = Type::ReadOnly;
+        else if (kf->type == "enum" && !kf->enumNames.empty()) p.type = Type::Enum;
+        else if (kf->type == "bool") p.type = Type::Bool;
+        else if (kf->type == "color") p.type = Type::Color;
+        else if (kf->type == "int") p.type = Type::Int;
+        else if (kf->type == "uint") p.type = Type::UInt;
+        else if (kf->type == "float") p.type = Type::Float;
+        else if (kf->type == "seconds") p.type = Type::Seconds;
+        else if (f32 v[3]; kf->type == "vec3" && std::sscanf(value.c_str(), "%f %f %f", &v[0], &v[1], &v[2]) == 3) p.type = Type::Vec3;
+        else if (kf->type == "string" || kf->type == "row" || kf->type == "text") p.type = Type::Text;
+        if (p.type != Type::Text || kf->type == "string" || kf->type == "row" || kf->type == "text") return p;
+    }
+    f32 number = 0.0f;
+    u8 color[4];
+    if (kind == kKindCamera && (key == "body" || key == "ease")) p.type = Type::Enum, p.choices = key == "body" ? bodies : eases;
+    else if (value == "true" || value == "false") p.type = Type::Bool;
+    else if (parseColorText(value, color)) p.type = Type::Color;
+    else if (parseFloat(value, number)) p.type = value.find_first_of(".eE") == std::string::npos ? Type::Int : Type::Float;
+    return p;
+}
+
+} // namespace
+
 void App::drawFields(Entity& e) {
-    // Typed widgets from the value text: numbers, true/false, #RRGGBB colors, enum names of known kinds, else text
-    static const char* bodies[] = {"ThirdPerson", "FirstPerson", "TopDown", "Orbit", "Rail", "Fixed", "Free"};
-    static const char* eases[] = {"EaseInOut", "Linear", "Cut"};
     int remove = -1;
+    const float removeWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
     for (size_t i = 0; i < e.fields.size(); ++i) {
         auto& [key, value] = e.fields[i];
         ImGui::PushID(static_cast<int>(i));
         const KindField* kf = findKindField(e.kind, key);
-        row(kf && !kf->label.empty() ? kf->label.c_str() : key.c_str());
-        if (kf) ImGui::SetItemTooltip("%s\n%s (%s)%s", kf->label.c_str(), key.c_str(), kf->type.c_str(), kf->view ? tr(", view only") : "");
-        ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
-        f32 number = 0.0f;
-        u8 color[4];
-        const auto enumCombo = [&](const char* const* names, int count) {
-            if (ImGui::BeginCombo("##v", value.c_str())) {
-                for (int k = 0; k < count; ++k)
-                    if (ImGui::Selectable(names[k], value == names[k])) value = names[k];
-                ImGui::EndCombo();
-            }
-        };
-        std::vector<const char*> enumNames;
-        if (kf)
-            for (const std::string& n : kf->enumNames) enumNames.push_back(n.c_str());
-        f32 v3[3];
-        if (kf && kf->readOnly) {
-            ImGui::TextDisabled("%s", value.c_str());
-        } else if (kf && kf->type == "enum" && !enumNames.empty()) {
-            enumCombo(enumNames.data(), static_cast<int>(enumNames.size()));
-        } else if (kf && kf->type == "bool") {
-            bool on = value == "true";
-            if (checkbox("##v", &on)) value = on ? "true" : "false";
-        } else if (kf && kf->type == "color") {
-            if (!parseColorText(value, color)) color[0] = color[1] = color[2] = color[3] = 255;
-            f32 c[4] = {color[0] / 255.0f, color[1] / 255.0f, color[2] / 255.0f, color[3] / 255.0f};
-            if (colorEdit("##v", c, ImGuiColorEditFlags_AlphaPreviewHalf)) {
-                for (int k = 0; k < 4; ++k) color[k] = static_cast<u8>(std::lround(std::clamp(c[k], 0.0f, 1.0f) * 255.0f));
-                value = colorText(color);
-            }
-        } else if (kf && (kf->type == "int" || kf->type == "uint")) {
-            parseFloat(value, number);
-            int n = static_cast<int>(number);
-            if (ImGui::DragInt("##v", &n, 0.1f, kf->type == "uint" ? 0 : INT_MIN, INT_MAX)) value = std::to_string(n);
-        } else if (kf && (kf->type == "float" || kf->type == "seconds")) {
-            parseFloat(value, number);
-            if (ImGui::DragFloat("##v", &number, std::max(0.01f, std::abs(number) * 0.01f), kf->type == "seconds" ? 0.0f : 0.0f, 0.0f,
-                                 kf->type == "seconds" ? "%.3f s" : "%.3f"))
-                value = floatText(kf->type == "seconds" ? std::max(0.0f, number) : number);
-        } else if (kf && kf->type == "vec3" &&
-                   std::sscanf(value.c_str(), "%f %f %f", &v3[0], &v3[1], &v3[2]) == 3) {
-            if (ImGui::DragFloat3("##v", v3, 0.05f)) value = floatsText(v3, 3);
-        } else if (kf && kf->hint.find("pick=list:flow.from") != std::string::npos) {
+        if (kf && !kf->readOnly && kf->hint.find("pick=list:flow.from") != std::string::npos) {
             // The names flow rows listen to; a new name can still be typed before its row exists
-            ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - ImGui::GetFrameHeight());
+            const float width = form::label(kf->label.empty() ? key.c_str() : kf->label.c_str(), key.c_str());
+            ImGui::SetNextItemWidth(std::max(width - removeWidth - ImGui::GetFrameHeight(), 1.0f));
             inputString("##v", value);
             ImGui::SameLine(0.0f, 0.0f);
             if (ImGui::BeginCombo("##names", "", ImGuiComboFlags_NoPreview | ImGuiComboFlags_PopupAlignLeft)) {
@@ -173,26 +166,11 @@ void App::drawFields(Entity& e) {
                     if (ImGui::Selectable(name.c_str(), name == value)) value = name;
                 ImGui::EndCombo();
             }
-        } else if (kf && (kf->type == "string" || kf->type == "row" || kf->type == "text")) {
-            inputString("##v", value);
-        } else if (e.is(kKindCamera) && key == "body") enumCombo(bodies, 7);
-        else if (e.is(kKindCamera) && key == "ease") enumCombo(eases, 3);
-        else if (value == "true" || value == "false") {
-            bool on = value == "true";
-            if (checkbox("##v", &on)) value = on ? "true" : "false";
-        } else if (parseColorText(value, color)) {
-            f32 c[4] = {color[0] / 255.0f, color[1] / 255.0f, color[2] / 255.0f, color[3] / 255.0f};
-            if (colorEdit("##v", c, ImGuiColorEditFlags_AlphaPreviewHalf)) {
-                for (int k = 0; k < 4; ++k) color[k] = static_cast<u8>(std::lround(std::clamp(c[k], 0.0f, 1.0f) * 255.0f));
-                value = colorText(color);
-            }
-        } else if (parseFloat(value, number) && value.find_first_of(".eE") == std::string::npos) {
-            int n = static_cast<int>(number);
-            if (ImGui::DragInt("##v", &n, 0.1f)) value = std::to_string(n);
-        } else if (parseFloat(value, number)) {
-            if (ImGui::DragFloat("##v", &number, std::max(0.01f, std::abs(number) * 0.01f), 0.0f, 0.0f, "%.3f")) value = floatText(number);
         } else {
-            inputString("##v", value);
+            mkkit::Property p = fieldProperty(e.kind, key, value);
+            p.values = {value};
+            p.trailing = removeWidth;
+            if (mkkit::propertyRow(p, iconFont)) value = p.values[0];
         }
         ImGui::SameLine();
         if (iconButton(kIconRemove, tr("Remove this field line"))) remove = static_cast<int>(i);
@@ -215,6 +193,111 @@ void App::drawFields(Entity& e) {
     }
 }
 
+// Several objects: what they have in common. A row where they differ says so; a new value goes to all of them, as one undo step
+void App::drawManyInspector() {
+    std::vector<Entity> all;
+    for (const u32 id : m_selection)
+        if (const Entity* e = m_scene.find(id); e && id != m_selected) all.push_back(*e);
+    if (const Entity* e = m_scene.find(m_selected)) all.push_back(*e); // the last one: where a drag starts from
+    if (all.empty()) return;
+    const std::vector<Entity> base = all;
+    ImGui::TextDisabled(tr("%zu objects selected"), all.size());
+
+    using Type = mkkit::PropertyType;
+    const auto row = [&](mkkit::Property p, auto get, auto set) {
+        for (const Entity& e : all) p.values.push_back(get(e));
+        const std::vector<std::string> before = p.values;
+        if (!mkkit::propertyRow(p, iconFont)) return;
+        for (size_t i = 0; i < all.size(); ++i)
+            if (p.values[i] != before[i]) set(all[i], p.values[i]);
+    };
+    const auto named = [](const char* key, const char* label, Type type) {
+        mkkit::Property p;
+        p.key = key, p.label = label, p.type = type;
+        return p;
+    };
+    const auto vec3 = [](const std::string& text, Vec3& out) { std::sscanf(text.c_str(), "%f %f %f", &out.x, &out.y, &out.z); };
+    row(named("name", tr("Name"), Type::Text), [](const Entity& e) { return e.name; }, [](Entity& e, const std::string& v) { e.name = v; });
+    row(named("kind", tr("Kind"), Type::ReadOnly), [](const Entity& e) { return e.kind; }, [](Entity&, const std::string&) {});
+    if (std::none_of(all.begin(), all.end(), [](const Entity& e) { return e.parent != 0; }))
+        row(named("folder", tr("Folder"), Type::Text), [](const Entity& e) { return e.folder; }, [](Entity& e, const std::string& v) { e.folder = v; });
+
+    form::section(tr("Transform (parent-relative)"));
+    mkkit::Property position = named("position", tr("Position"), Type::Vec3), rotation = named("rotation", tr("Rotation"), Type::Vec3), scale = named("scale", tr("Scale"), Type::Vec3);
+    position.standard = "0 0 0", rotation.standard = "0 0 0", scale.standard = "1 1 1";
+    rotation.speed = 0.5f, scale.speed = 0.02f;
+    row(position, [](const Entity& e) { return floatsText(&e.position.x, 3); }, [&](Entity& e, const std::string& v) { vec3(v, e.position); });
+    // The angles of a drag are kept: read back from the quaternion they can jump to others that mean the same
+    if (m_manyEuler.size() != all.size() || !m_manyTurning) {
+        m_manyEuler.clear();
+        for (const Entity& e : all) m_manyEuler.push_back(toEuler(e.rotation));
+    }
+    size_t turned = 0;
+    ImGui::BeginGroup();
+    row(rotation,
+        [&](const Entity&) {
+            Vec3 shown = m_manyEuler[turned++];
+            for (f32* v : {&shown.x, &shown.y, &shown.z}) *v = std::round(*v * 1000.0f) / 1000.0f;
+            return floatsText(&shown.x, 3);
+        },
+        [&](Entity& e, const std::string& v) {
+            Vec3& euler = m_manyEuler[static_cast<size_t>(&e - all.data())];
+            vec3(v, euler);
+            e.rotation = fromEuler(euler);
+        });
+    ImGui::EndGroup();
+    m_manyTurning = ImGui::IsItemActive();
+    row(scale, [](const Entity& e) { return floatsText(&e.scale.x, 3); }, [&](Entity& e, const std::string& v) { vec3(v, e.scale); });
+
+    form::section(tr("Look"));
+    row(named("color", tr("Color"), Type::Color),
+        [](const Entity& e) {
+            const u8 c[4] = {static_cast<u8>(e.color), static_cast<u8>(e.color >> 8), static_cast<u8>(e.color >> 16), static_cast<u8>(e.color >> 24)};
+            return colorText(c);
+        },
+        [](Entity& e, const std::string& v) {
+            u8 c[4];
+            if (parseColorText(v, c)) e.color = rgba(c[0], c[1], c[2], c[3]);
+        });
+    row(named("checker", tr("Checker"), Type::Bool), [](const Entity& e) { return std::string(e.flags & kInstanceChecker ? "true" : "false"); },
+        [](Entity& e, const std::string& v) { e.flags = v == "true" ? e.flags | kInstanceChecker : e.flags & ~kInstanceChecker; });
+
+    form::section(tr("Fields"));
+    const auto has = [](const Entity& e, const std::string& key) { return std::any_of(e.fields.begin(), e.fields.end(), [&](const auto& f) { return f.first == key; }); };
+    size_t left = 0;
+    for (const auto& [key, value] : base.back().fields) {
+        mkkit::Property p = fieldProperty(all.back().kind, key, value);
+        std::map<std::string, mkkit::Property> byKind; // a long selection has few kinds
+        // Told by the text alone where the kind doesn't say the type (no kind, a type this version doesn't know, a vec3 that isn't one)
+        const auto ofKind = [&](const std::string& kind) -> const mkkit::Property& {
+            const auto [it, fresh] = byKind.try_emplace(kind);
+            if (fresh) it->second = fieldProperty(kind, key, {});
+            return it->second;
+        };
+        const auto byText = [&](const Entity& e) { return ofKind(e.kind).type == Type::Text; };
+        const auto propertyOf = [&](const Entity& e) { return byText(e) ? fieldProperty(e.kind, key, e.field(key)) : ofKind(e.kind); };
+        // The same field only when every object has it as the same type (an enum with the same names)
+        const bool common = std::all_of(all.begin(), all.end(), [&](const Entity& e) {
+            if (!has(e, key)) return false;
+            const mkkit::Property other = propertyOf(e);
+            const auto number = [](Type t) { return t == Type::Int || t == Type::Float; };
+            if (number(p.type) && number(other.type) && byText(all.back()) && byText(e)) {
+                if (other.type == Type::Float) p.type = Type::Float;
+                return true;
+            }
+            return other.type == p.type && other.choices == p.choices;
+        });
+        if (!common) {
+            ++left;
+            continue;
+        }
+        if (std::any_of(all.begin(), all.end(), [&](const Entity& e) { return propertyOf(e).standard != p.standard; })) p.standard.reset(); // kinds with other defaults
+        row(p, [&](const Entity& e) { return e.field(key); }, [&](Entity& e, const std::string& v) { e.setField(key, v); });
+    }
+    if (left) ImGui::TextDisabled("%s", tr("Fields that not all of them have are left out."));
+    for (size_t i = 0; i < all.size(); ++i) m_edit.update(base[i], all[i]);
+}
+
 void App::drawInspector() {
     bool* open = m_shell.dock.panel("Inspector"); // nullptr: closed
     if (!open) return;
@@ -223,10 +306,11 @@ void App::drawInspector() {
         if (!found) {
             ImGui::TextDisabled(tr("%zu objects in the scene"), m_scene.entities.size());
             mkkit::emptyState(tr("Select an object in the hierarchy or the viewport."));
+        } else if (m_selection.size() > 1) {
+            drawManyInspector();
         } else {
             Entity e = *found; // the widgets edit this copy; update() turns what changed into edit ops
             const Entity base = e;
-            if (m_selection.size() > 1) ImGui::TextColored({1.0f, 0.8f, 0.4f, 1.0f}, tr("%zu objects selected (editing the last one; the gizmo moves all)"), m_selection.size());
             ImGui::TextDisabled(tr("id %u"), e.id);
             row(tr("Name"));
             inputString("##name", e.name);

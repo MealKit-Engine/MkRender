@@ -47,11 +47,14 @@ public:
 
     // ---- Undo. Changes wait in a step until commit(); a brush stroke (painted file data the app swaps itself) is a step of its own
     void commit();
-    void pushBrush(int index);
+    void pushBrush(int index, const std::string& file); // file: the painted one, for the step's name
     bool canStep(bool back) const;
     // One step back (undo) or forward (redo). false: nothing to do. A brush step sets *brush and leaves the swap to the caller
     bool step(bool back, int* brush);
     bool hasPending() const { return !m_pending.empty(); }
+    // The steps of the History panel: "Cube: position 0 0 0 → 1 0 0", "+ Lamp", "- Tree (3)". The oldest first, stepsDone() of them applied
+    std::vector<std::string> stepNames() const { return m_history.names(); }
+    size_t stepsDone() const { return m_history.steps(true); }
     // The scene was replaced (opened, new, reloaded): the steps and the check start over
     void reset();
 
@@ -115,6 +118,7 @@ private:
     void rebase(const Op* remote, uint32_t dropCseq);
     bool inverse(const Op& fwd, Op& inv) const; // false: the op changes nothing
     void resyncCheck();
+    std::string nameOf(const std::vector<Change>& step) const;
 
     Scene& m_scene;
     std::vector<Change> m_pending;

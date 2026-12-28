@@ -66,6 +66,7 @@ public:
     void coeditLeave();
     bool coeditActive() const { return m_coedit.active(); }
     void loadScript(const std::string& path);
+    void setKeepPrefs(bool on) { m_keepPrefs = on; } // before init. --script: starts with the defaults and leaves the user's settings alone
     void setEditCheck(bool on) { m_edit.setCheck(on); }       // --check-edits: compare the scene with the recorded edit ops every frame (on in debug builds)
     void setPixelInspect(i32 x, i32 y) { m_pixelInspect = true, m_pixelAutoX = x, m_pixelAutoY = y; } // --pixel x,y: reads that window pixel every frame
     std::string title() const;
@@ -165,6 +166,7 @@ private:
     void setHidden(const std::vector<u32>& ids, bool hidden);
     void setLocked(const std::vector<u32>& ids, bool locked);
     // Preferences (grid, snap, autosave, recent scenes) in the user's MkRender folder
+    bool m_keepPrefs = true;
     void loadPrefs();
     void savePrefs() const;
     void addRecent(const std::string& path);

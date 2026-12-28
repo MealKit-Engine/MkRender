@@ -218,6 +218,13 @@ int prefabFiles(const std::string& project, bool write) {
 
 } // namespace
 
+// What a --script run leaves out, because the script plays the mouse and the keys itself: a window that opens beside this one takes the focus,
+// which would let go of the keys and buttons the script holds
+static bool desktopInput(Uint32 type) {
+    return (type >= SDL_EVENT_KEY_DOWN && type <= SDL_EVENT_TEXT_INPUT) || (type >= SDL_EVENT_MOUSE_MOTION && type <= SDL_EVENT_MOUSE_WHEEL) ||
+           type == SDL_EVENT_WINDOW_MOUSE_LEAVE || type == SDL_EVENT_WINDOW_FOCUS_LOST;
+}
+
 int main(int argc, char** argv) {
     std::string project, file;
     bool fileIsAsset = false; // the file came from --file (relative to the project's assets), not a plain argument
@@ -345,6 +352,7 @@ int main(int argc, char** argv) {
     g_app = &app;
     app.iconFont = fonts.icons;
     app.languageOverride = common.lang; // before init: it loads the language
+    app.setKeepPrefs(scriptFile.empty());
     app.init(window, renderer);
     app.buildCommands(forUser ? prefDir : std::string());
     app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
@@ -421,7 +429,7 @@ int main(int argc, char** argv) {
     for (bool running = true; running;) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            ImGui_ImplSDL3_ProcessEvent(&event);
+            if (scriptFile.empty() || !desktopInput(event.type)) ImGui_ImplSDL3_ProcessEvent(&event);
             if (event.type == SDL_EVENT_QUIT) app.requestQuit();
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) app.requestQuit();
             if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)

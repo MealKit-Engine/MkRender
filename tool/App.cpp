@@ -654,6 +654,7 @@ std::string prefsFile() {
 } // namespace
 
 void App::loadPrefs() {
+    if (!m_keepPrefs) return;
     const std::string path = prefsFile();
     if (path.empty()) return;
     std::ifstream in(pathOf(path));
@@ -684,6 +685,7 @@ void App::loadPrefs() {
 }
 
 void App::savePrefs() const {
+    if (!m_keepPrefs) return;
     const std::string path = prefsFile();
     if (path.empty()) return;
     std::ofstream out(pathOf(path), std::ios::binary);

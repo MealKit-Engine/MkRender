@@ -108,6 +108,8 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("Edit")},
         {.name = trn("Save selection as prefab..."), .enabled = [this] { return m_selected != 0 && !m_assets.assetsDir().empty(); },
          .run = [this] { m_prefabPopup = true; }, .section = trn("Edit")},
+        {.name = trn("Undo asset rename"), .enabled = [this] { return !m_project.empty() && !m_dirtyNow && !m_coedit.active(); }, .run = [this] { undoAssetRename(); },
+         .section = trn("Edit")},
         {.name = trn("Unpack prefab"), .enabled = [this] { const Entity* e = m_scene.find(m_selected); return e && e->prefab; },
          .run = [this] { unpackSelected(); }, .section = trn("Edit")},
         {.name = trn("Paint brush"), .chord = ImGuiKey_B, .run = [this] { toggleBrush(); }, .section = trn("Edit")},
@@ -400,6 +402,8 @@ void App::drawMenu() {
             ImGui::Separator();
             c.menuItem("Save selection as prefab...");
             c.menuItem("Unpack prefab");
+            ImGui::Separator();
+            c.menuItem("Undo asset rename");
             ImGui::EndMenu();
         }
         drawLinkMenu();

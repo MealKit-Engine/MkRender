@@ -726,6 +726,7 @@ void App::frame(f64 dt) {
         drawViewportMenu();
         drawEmptyView();
     }
+    drawAssetRename();
     drawSaveDialog();
     keepUnsaved();
     std::function<void()> baking;

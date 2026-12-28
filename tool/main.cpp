@@ -13,6 +13,7 @@
 #include "WriteCheck.h"
 
 
+#include <mkcontract/References.h>
 #include <mkkit/Crash.h>
 #include <mkkit/AppFrame.h>
 #include <mkkit/Caption.h>
@@ -229,6 +230,7 @@ static bool desktopInput(Uint32 type) {
 }
 
 int main(int argc, char** argv) {
+    if (const int code = mkcontract::runReferences(argc, argv); code >= 0) return code; // --uses, --rename-asset, --undo-rename: no window
     std::string project, file;
     bool fileIsAsset = false; // the file came from --file (relative to the project's assets), not a plain argument
     std::string focusWindow; // --window Assets: that window in front

@@ -24,7 +24,7 @@ else()
     target_compile_options(mkrender_meshopt PRIVATE -w)
 endif()
 
-add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp Strings.h Strings.cpp ${imguizmo})
+add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp Strings.h ${imguizmo})
 target_include_directories(MkRender PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo)
 target_link_libraries(MkRender PRIVATE mkrender mkbake mkterrain mkcontract_client mkrender_imgui mkkit mkkit_nodes mkrender_meshopt SDL3::SDL3-static)
 if(NOT MSVC)
@@ -75,12 +75,12 @@ install(FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-Regular.ttf
     ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/pretendard/Pretendard-SemiBold.ttf DESTINATION .)
 
-# Every tr() text of the app has its Korean line (engine docs/TOOL_DESIGN.md section 4)
+# Every tr() text of the app has its line in every strings/<code>.txt (engine docs/TOOL_DESIGN.md section 4)
 if(MKRENDER_BUILD_TESTS)
-    add_executable(mkrender_strings_test ../tests/StringsTest.cpp Strings.cpp)
+    add_executable(mkrender_strings_test ../tests/StringsTest.cpp)
     target_include_directories(mkrender_strings_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(mkrender_strings_test PRIVATE mkkit_strings)
-    target_compile_definitions(mkrender_strings_test PRIVATE TOOL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(mkrender_strings_test PRIVATE TOOL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" STRINGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../strings")
     if(MSVC)
         target_compile_options(mkrender_strings_test PRIVATE /W4 /permissive- /utf-8)
     endif()
@@ -192,6 +192,8 @@ if(MKRENDER_BUILD_TESTS)
     add_test(NAME mkrender_scenefilter_test COMMAND mkrender_scenefilter_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)
+# Language files, read from beside the executable
+mkkit_app_strings(MkRender ../strings)
 
 # App icon on the window outside Windows, and beside the exe for the Linux .desktop entry (engine docs/TOOL_DESIGN.md section 5)
 mkkit_embed_file(MkRender res/MkRender.png kAppIconPng)

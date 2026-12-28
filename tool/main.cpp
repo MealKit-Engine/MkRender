@@ -5,9 +5,12 @@
 //            [--lighting pbr|toon|unlit] [--debug-layer] [--frames N --capture <png>] [--bake-probes] [--grading-capture] [--editor-play] [--window <name>] [--graph <name>] [--lang ko|en] [--render-golden <shots.txt> <folder>] [--version]
 //   MkRender --check-terrain <file.png|file.scatter>   decodes and encodes with mkterrain: "TERRAIN same" when the bytes come back
 //   MkRender --check-edits ...            every frame, the scene must equal the scene text of the last check plus the edit ops recorded since (always on in debug builds)
+//   MkRender --write <file.scene|file.prefab under assets> --from <text file> --project <folder> [--base <text file>] [--dry-run]   the whole new
+//            text of the file, checked first; --undo-write <file> --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
 //   MkRender --check-scene <file.scene>   reads and writes the scene in memory: "SCENE same" when the text comes back
 //            unchanged, "SCENE equal" when only float text differs (old %.9g files), else the first differing line (exit 1)
 #include "App.h"
+#include "WriteCheck.h"
 
 
 #include <mkkit/Crash.h>
@@ -246,8 +249,9 @@ int main(int argc, char** argv) {
     int pixelX = -1, pixelY = -1; // --pixel x,y: pixel inspector at that window pixel
     // --frames, --capture, --lang, --select 5 or 5,7,9 (mkkit/AppFrame.h)
     mkkit::CommonArgs common;
+    mkcontract::WriteJob write; // --write <file> --from <text file>, --undo-write <file>
     for (int i = 1; i < argc; ++i) {
-        if (common.take(i, argc, argv)) continue;
+        if (common.take(i, argc, argv) || write.take(i, argc, argv)) continue;
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
         else if (std::strcmp(argv[i], "--file") == 0 && i + 1 < argc) { file = argv[++i]; fileIsAsset = true; }
         else if (std::strcmp(argv[i], "--debug-layer") == 0) debugLayer = true;
@@ -278,6 +282,10 @@ int main(int argc, char** argv) {
             std::printf("MkRender %s (%s)\n", MKRENDER_VERSION, mkrhi::backendName());
             return 0;
         } else if (argv[i][0] != '-') { file = argv[i]; fileIsAsset = false; }
+    }
+    if (write.asked()) {
+        write.project = project;
+        return mkcontract::runWrite(write, {{".scene", ".prefab"}, [&](const std::string& text) { return mkrender::tool::writeFindings(project, write.file, text); }});
     }
     mkrhi::setLog(logLine);
 

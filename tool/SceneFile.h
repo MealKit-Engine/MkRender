@@ -121,7 +121,7 @@ bool saveScene(const std::string& path, const Scene& scene, std::string& error);
 // Links to the prefab and what happens when it changes: Prefab.h
 std::string writePrefab(const Scene& scene, const std::vector<u32>& roots);
 std::string writePrefab(const std::vector<Entity>& entities); // as they are
-bool readPrefab(std::string text, Scene& out, std::string& error);
+bool readPrefab(std::string text, Scene& out, std::string& error, std::vector<std::string>* warnings = nullptr);
 bool loadPrefab(const std::string& path, Scene& out, std::string& error);
 // ids: the new ids of the prefab's entities in order (a session hands out ids from its blocks); empty: the scene's next free ids.
 // file: the objects are linked to it; empty: plain copies. Returns the new root ids

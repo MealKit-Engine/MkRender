@@ -1,9 +1,13 @@
 // tool/Prefab.h: prefab instances that follow their prefab, overrides, nested prefabs and variants. No window, no GPU.
 #include "Prefab.h"
 #include "SceneEdit.h"
+#include "WriteCheck.h"
+
+#include <mkcontract/Files.h>
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 
 using namespace mkrender;
 using namespace mkrender::tool;
@@ -259,6 +263,43 @@ void testCopies() {
     CHECK(readScene(text, back, error, &warnings) && !back.entities[0].prefab && warnings.size() == 1);
 }
 
+// What --write says about a scene's or prefab's new text
+void testWriteFindings() {
+    const std::string project = "write_check_project", scene = "scenes/a.scene", lamp = "prefabs/lamp.prefab";
+    std::error_code ec;
+    std::filesystem::remove_all(project, ec);
+    makeLamp();
+    CHECK(mkcontract::writeFile(project + "/assets/" + lamp, g_files[lamp]) && mkcontract::writeFile(project + "/assets/models/box.glb", "x"));
+    const auto has = [&](const std::string& file, const std::string& text, const char* what, bool error, int line = 0) {
+        for (const mkcontract::Finding& f : writeFindings(project, file, text))
+            if (f.error == error && f.text.find(what) != std::string::npos && (!line || f.line == line)) return true;
+        return false;
+    };
+    const auto with = [](std::string text, const std::string& from, const std::string& to) {
+        CHECK(text.find(from) != std::string::npos);
+        return text.replace(text.find(from), from.size(), to);
+    };
+    Scene s;
+    place(s, lamp, {1, 0, 0});
+    s.add("solid", "Box").model = "models/box.glb";
+    const std::string good = writeScene(s);
+    CHECK(writeFindings(project, scene, good).empty() && writeFindings(project, lamp, g_files[lamp]).empty());
+    CHECK(has(scene, with(good, "name Box", "nmae Box"), "nmae", true));
+    CHECK(has(scene, "@format scene 6\nfog 1 2\n", "fog", true, 2));
+    CHECK(has(scene, with(good, "id 4", "id 3"), "the id 3", true));
+    CHECK(has(scene, with(good, "models/box.glb", "models/bux.glb"), "models/bux.glb", false));
+    CHECK(mkcontract::writeFile(project + "/modules/pack/assets/models/box.glb", "x") && writeFindings(project, scene, with(good, "models/box.glb", "modules/pack/models/box.glb")).empty());
+    CHECK(has(scene, with(good, "field intensity 3", "field intensity 5"), "no override line", true));
+    CHECK(has(scene, with(good, "prefabs/lamp.prefab", "prefabs/lump.prefab"), "lump.prefab", true));
+    CHECK(has(lamp, "@format scene 6\n", "not a prefab", true));
+    Scene self;
+    place(self, lamp, {0, 0, 0});
+    CHECK(!writeFindings(project, lamp, writePrefab(self.entities)).empty()); // it would hold itself
+    CHECK(mkcontract::writeFile(project + "/build/editor/kinds.txt", "@format object-kinds 1\nkind solid\nkind decoration\nkind point_light\n"));
+    CHECK(has(scene, with(good, "kind solid", "kind sloid"), "sloid", false));
+    std::filesystem::remove_all(project, ec);
+}
+
 } // namespace
 
 int main() {
@@ -266,6 +307,7 @@ int main() {
     testOverrides();
     testNested();
     testCopies();
+    testWriteFindings();
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
     return g_failures ? 1 : 0;
 }

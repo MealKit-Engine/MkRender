@@ -1,1 +1,1 @@
-mkcontract v0.17.1+df225b7 (df225b7) from https://github.com/MealKit-Engine/MealKit-Contract
+mkcontract v0.18.0+9a9a439 (9a9a439) from https://github.com/MealKit-Engine/MealKit-Contract

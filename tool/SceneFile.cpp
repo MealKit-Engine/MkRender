@@ -402,7 +402,7 @@ std::string writePrefab(const Scene& scene, const std::vector<u32>& roots) {
     return writePrefab(entities);
 }
 
-bool readPrefab(std::string text, Scene& out, std::string& error) {
+bool readPrefab(std::string text, Scene& out, std::string& error, std::vector<std::string>* warnings) {
     const size_t at = text.find("@format prefab");
     if (at == std::string::npos) {
         error = "not a prefab file";
@@ -410,7 +410,7 @@ bool readPrefab(std::string text, Scene& out, std::string& error) {
     }
     const size_t end = text.find('\n', at);
     text.replace(at, end == std::string::npos ? std::string::npos : end - at, "@format scene " + std::to_string(kSceneFormatVersion));
-    return readScene(text, out, error, nullptr);
+    return readScene(text, out, error, warnings);
 }
 
 bool loadPrefab(const std::string& path, Scene& out, std::string& error) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Anim.h"
+#include "ModelLod.h"
 #include "PaintedFiles.h"
 #include "PickMesh.h"
 #include "mkrender/Bake.h"
@@ -18,7 +19,9 @@
 namespace mkrender::tool {
 
 struct ModelEntry {
-    MeshId mesh = kNoMesh;
+    MeshId mesh = kNoMesh; // the full one
+    std::vector<MeshId> lods; // mesh and its simpler versions (ModelLod.h)
+    ModelFolder folder = ModelFolder::Props;
     Vec3 boundsMin{-0.5f, -0.5f, -0.5f}, boundsMax{0.5f, 0.5f, 0.5f}; // model space
     bool ok = false;
     std::string error;

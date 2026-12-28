@@ -2,6 +2,7 @@
 
 #include "Assets.h"
 #include "MatGraphPanel.h"
+#include "ProjectLook.h"
 #include "CoeditLink.h"
 #include "ComposeFile.h"
 #include "SceneEdit.h"
@@ -434,6 +435,20 @@ private:
     f32 m_clickX = 0, m_clickY = 0;
 
     LightingModel m_lighting = LightingModel::Pbr;
+    // The project's look settings on the view (ProjectLook.h). Off: the renderer's plain look. Reread when mealkit.project changes
+    ProjectLook m_look;
+    bool m_gameLook = true;    // View > Game look
+    bool m_lensEffects = false; // View > Depth of field and motion blur
+    std::filesystem::file_time_type m_lookTime{}, m_rampTime{};
+    f64 m_lookCheck = 0.0;
+    void readLook();  // from the project file, with its lighting model
+    void applyLook(); // to the renderer
+    void applyToonRamp();
+    void pollLook();
+    bool m_fullDetail = false; // while a probe is baked: no LODs, nothing left out for its size or distance
+    // The mesh of a model at a place as the game picks it (LOD, too small to draw); kNoMesh: not drawn. lod: the level
+    MeshId modelMesh(const ModelEntry& model, Vec3 at, Vec3 scale, bool keep, u32& lod) const;
+    std::vector<WaterArea> m_waters; // the scene's water boxes: their current moves the sheets inside
     // View modes (the engine editor's: lit, wireframe, normals, LOD, overdraw, material features). The scene view only;
     // thumbnails, look dev, probe bakes and the grading capture always draw lit. A pill at the viewport's top left picks one
     DebugView m_debugView = DebugView::None;
@@ -465,7 +480,7 @@ private:
     void reportProblem(const std::string& what); // logged once
     std::string sceneStem() const;
     void addScene(DrawList& list); // objects, point lights
-    void fillScene(DrawList& list, bool highlight);
+    void fillScene(DrawList& list, bool highlight, bool fullDetail);
     // Probe baking and grading capture
     std::vector<u32> m_probeQueue;
     u32 m_probeFace = 0, m_probeSize = 0;

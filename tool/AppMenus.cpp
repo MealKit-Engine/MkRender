@@ -127,6 +127,20 @@ void App::buildCommands(const std::string& userDir) {
              savePrefs();
          },
          .section = trn("View")},
+        {.name = trn("Game look"),
+         .run = [this] {
+             m_gameLook = !m_gameLook;
+             applyLook();
+             savePrefs();
+         },
+         .section = trn("View")},
+        {.name = trn("Depth of field and motion blur"), .enabled = [this] { return m_gameLook; },
+         .run = [this] {
+             m_lensEffects = !m_lensEffects;
+             applyLook();
+             savePrefs();
+         },
+         .section = trn("View")},
         {.name = trn("Play animations"), .run = [this] { m_playAnims = !m_playAnims; }, .section = trn("View")},
         {.name = trn("Bake reflection probes"), .enabled = [this] { return !bakingProbes() && !m_project.empty(); },
          .run = [this] { bakeProbes(); }, .section = trn("View")},
@@ -399,6 +413,10 @@ void App::drawMenu() {
             int model = static_cast<int>(m_lighting);
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
             if (ImGui::Combo(tr("Lighting model"), &model, "PBR\0Toon\0Unlit\0")) setLightingModel(static_cast<LightingModel>(model));
+            c.menuItem("Game look", m_gameLook);
+            ImGui::SetItemTooltip(tr("Shadows, ambient occlusion, reflections, fog, outlines and draw distances as mealkit.project sets them"));
+            c.menuItem("Depth of field and motion blur", m_gameLook && m_lensEffects);
+            ImGui::SetItemTooltip(tr("Only where the project turns them on. The focus distance is meant for the game's camera"));
             ImGui::Separator();
             c.menuItem("Bake reflection probes");
             c.menuItem("Grading capture");
@@ -635,14 +653,11 @@ bool App::viewModeItems() {
     bool picked = false;
     for (u32 i = 0; i < static_cast<u32>(DebugView::Count); ++i) {
         const auto view = static_cast<DebugView>(i);
-        // MkRender loads a model's full mesh only (LODs are made when the engine cooks it), so its LOD view would be all green
-        const bool lodOnly = view == DebugView::Lod;
-        const bool usable = m_renderer->supportsDebugView(view) && !lodOnly;
+        const bool usable = m_renderer->supportsDebugView(view);
         if (ImGui::MenuItem(tr(kViewModes[i].name), nullptr, m_debugView == view, usable)) {
             m_debugView = view;
             picked = true;
         }
-        if (lodOnly) ImGui::SetItemTooltip("%s", tr("MkRender draws each model's full mesh: LOD levels show in MkEditor"));
         if (i == 0) ImGui::Separator();
     }
     return picked;

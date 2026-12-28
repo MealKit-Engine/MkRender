@@ -242,7 +242,9 @@ const ModelEntry& Assets::model(const std::string& path) {
     }
     entry.pick = PickMesh(data.mesh, data.materials);
     for (Vertex& v : data.mesh.vertices) v.material = static_cast<u16>(v.material < materials.size() ? materials[v.material] : 0);
-    entry.mesh = r.createMesh(data.mesh);
+    for (const MeshData& lod : makeLods(data.mesh)) entry.lods.push_back(r.createMesh(lod));
+    entry.mesh = entry.lods.front();
+    entry.folder = modelFolder(path);
     entry.boundsMin = data.boundsMin;
     entry.boundsMax = data.boundsMax;
     entry.ok = true;

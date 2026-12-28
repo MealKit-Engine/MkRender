@@ -1,6 +1,7 @@
 // MkRender window: setup, scene files, undo, selection, view state, preferences, camera, picking, terrain brush.
 #include "AppShared.h"
 #include "AssetOps.h"
+#include <stb_image.h>
 
 namespace mkrender::tool {
 
@@ -57,7 +58,58 @@ void App::setLightingModel(LightingModel model) {
     m_renderer->setLightingModel(model);
 }
 
+namespace {
+bool loadRampImage(const std::string& path, Image& out) {
+    std::string bytes;
+    int w = 0, h = 0, comp = 0;
+    if (!readText(path, bytes)) return false;
+    stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &w, &h, &comp, 4);
+    if (!pixels) return false;
+    out.width = static_cast<u32>(w);
+    out.height = static_cast<u32>(h);
+    out.rgba.assign(pixels, pixels + static_cast<size_t>(w) * h * 4);
+    stbi_image_free(pixels);
+    return true;
+}
+} // namespace
+
+void App::readLook() {
+    const std::string path = utf8Of(pathOf(m_project) / "mealkit.project");
+    std::ifstream in(pathOf(path), std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string before = m_look.lightingModel;
+    const bool first = m_lookTime == std::filesystem::file_time_type{};
+    m_look = parseProjectLook(text);
+    m_lookTime = fileTime(path);
+    // A model picked in the View menu stays until the project's own changes
+    if (first || before != m_look.lightingModel)
+        setLightingModel(m_look.lightingModel == "Toon" ? LightingModel::Toon : m_look.lightingModel == "Unlit" ? LightingModel::Unlit : LightingModel::Pbr);
+    applyLook();
+}
+
+void App::applyLook() {
+    applyProjectLook(m_gameLook ? m_look : ProjectLook{}, *m_renderer, m_lensEffects);
+    applyToonRamp();
+}
+
+void App::applyToonRamp() {
+    const std::string path = m_gameLook && !m_look.toonRamp.empty() ? m_assets.resolve(m_look.toonRamp) : std::string();
+    m_rampTime = path.empty() ? std::filesystem::file_time_type{} : fileTime(path);
+    Image ramp;
+    if (!path.empty() && !loadRampImage(path, ramp)) reportProblem("Toon ramp " + m_look.toonRamp + ": cannot read the image, the default 3 steps are used");
+    m_renderer->setToonRamp(ramp.width ? &ramp : nullptr);
+}
+
+void App::pollLook() {
+    if (m_project.empty() || m_time < m_lookCheck) return;
+    m_lookCheck = m_time + 1.0;
+    if (fileTime(utf8Of(pathOf(m_project) / "mealkit.project")) != m_lookTime) readLook();
+    else if (m_gameLook && !m_look.toonRamp.empty() && fileTime(m_assets.resolve(m_look.toonRamp)) != m_rampTime) applyToonRamp();
+}
+
 void App::projectOpened() {
+    m_lookTime = {}; // another project: its lighting model is taken
+
     mkcontract::readProject(m_project, m_info);
     if (m_remember && m_info.valid) mkcontract::addRecentProject(m_project);
     m_recovery.open(m_userDir, m_project);
@@ -75,8 +127,7 @@ bool App::openProject(const std::string& dir) {
     projectOpened();
     m_assets.setAssetsDir(utf8Of(pathOf(m_project) / "assets"));
     reloadKinds();
-    const std::string model = projectSetting("lightingModel");
-    setLightingModel(model == "Toon" ? LightingModel::Toon : model == "Unlit" ? LightingModel::Unlit : LightingModel::Pbr);
+    readLook();
     m_view2d = projectSetting("view2d") == "true";
     if (m_view2d) { // face the XY plane around the origin
         m_yaw = m_pitch = 0.0f;
@@ -103,8 +154,7 @@ bool App::openFile(const std::string& path) {
                 projectOpened();
                 m_assets.setAssetsDir(utf8Of(p / "assets"));
                 reloadKinds();
-                const std::string model = projectSetting("lightingModel");
-                setLightingModel(model == "Toon" ? LightingModel::Toon : model == "Unlit" ? LightingModel::Unlit : LightingModel::Pbr);
+                readLook();
             }
             break;
         }
@@ -622,6 +672,8 @@ void App::loadPrefs() {
         else if (key == "alwaysSnap") m_alwaysSnap = value == "true";
         else if (key == "markers") m_showMarkers = value != "false";
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
+        else if (key == "gameLook") m_gameLook = value != "false";
+        else if (key == "lensEffects") m_lensEffects = value == "true";
         else if (key == "thumbnails") m_showThumbs = value != "false";
         else if (number && key == "gridStep") m_gridStep = std::max(v, 0.01f);
         else if (number && key == "snapMove") m_snapMove = std::max(v, 0.001f);
@@ -639,7 +691,8 @@ void App::savePrefs() const {
     out << "grid " << (m_showGrid ? "true" : "false") << "\ngridStep " << floatText(m_gridStep) << "\nalwaysSnap " << (m_alwaysSnap ? "true" : "false")
         << "\nmarkers " << (m_showMarkers ? "true" : "false") << "\nsnapMove " << floatText(m_snapMove) << "\nsnapRotate " << floatText(m_snapRotate)
         << "\nsnapScale " << floatText(m_snapScale) << "\nautosaveMinutes " << floatText(m_autosaveMinutes)
-        << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false") << "\n";
+        << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false")
+        << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false") << "\n";
     for (const std::string& r : m_recent) out << "recent " << r << "\n";
 }
 
@@ -1081,6 +1134,8 @@ FrameParams App::frameParams() const {
     parseFloat(env.postValue("chromaticAberration"), post.chromaticAberration);
     p.lights = m_lights.data();
     p.lightCount = static_cast<u32>(m_lights.size());
+    p.waterAreas = m_waters.data();
+    p.waterAreaCount = static_cast<u32>(m_waters.size());
     p.environment = m_environmentId;
     p.environmentIntensity = env.hdriIntensity;
     p.environmentRotation = env.hdriRotation * kDeg;

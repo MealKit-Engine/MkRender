@@ -1,0 +1,138 @@
+#include "ProjectLook.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <map>
+#include <sstream>
+
+namespace mkrender::tool {
+namespace {
+
+void readValue(const std::string& text, std::string& out) { out = text; }
+void readValue(const std::string& text, bool& out) {
+    if (text == "true" || text == "false") out = text == "true";
+}
+void readValue(const std::string& text, f32& out) {
+    char* end = nullptr;
+    const f32 v = std::strtof(text.c_str(), &end);
+    if (end != text.c_str() && std::isfinite(v)) out = v;
+}
+void readValue(const std::string& text, u32& out) {
+    char* end = nullptr;
+    const unsigned long v = std::strtoul(text.c_str(), &end, 10);
+    if (end != text.c_str() && text[0] != '-') out = static_cast<u32>(v);
+}
+
+} // namespace
+
+ProjectLook parseProjectLook(const std::string& projectText) {
+    std::map<std::string, std::string> lines;
+    std::istringstream in(projectText);
+    for (std::string line; std::getline(in, line);) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        const size_t space = line.find(' ');
+        if (space != std::string::npos && line[0] != '#') lines[line.substr(0, space)] = line.substr(space + 1);
+    }
+    ProjectLook look;
+    const auto read = [&](const char* key, auto& value) {
+        if (const auto it = lines.find(key); it != lines.end() && !it->second.empty()) readValue(it->second, value);
+    };
+    read("lightingModel", look.lightingModel);
+    read("toonRamp", look.toonRamp);
+    read("pointLightsPerObject", look.pointLightsPerObject);
+    read("shadows", look.shadows);
+    read("shadowCascades", look.shadowCascades);
+    read("shadowMapSize", look.shadowMapSize);
+    read("shadowDistance", look.shadowDistance);
+    read("shadowLocalSlots", look.shadowLocalSlots);
+    read("shadowLocalSize", look.shadowLocalSize);
+    read("shadowSunSoftness", look.shadowSunSoftness);
+    read("shadowCache", look.shadowCache);
+    read("forwardPlus", look.forwardPlus);
+    read("forwardPlusAutoLights", look.forwardPlusAutoLights);
+    read("forwardPlusMaxLights", look.forwardPlusMaxLights);
+    read("forwardPlusMaxPerCluster", look.forwardPlusMaxPerCluster);
+    read("ambientOcclusion", look.ambientOcclusion);
+    read("ambientOcclusionGtao", look.ambientOcclusionGtao);
+    read("ambientOcclusionRadius", look.ambientOcclusionRadius);
+    read("ambientOcclusionStrength", look.ambientOcclusionStrength);
+    read("ambientOcclusionSamples", look.ambientOcclusionSamples);
+    read("probeGi", look.probeGi);
+    read("probeGiCenterX", look.probeGiCenterX);
+    read("probeGiCenterY", look.probeGiCenterY);
+    read("probeGiCenterZ", look.probeGiCenterZ);
+    read("probeGiHalfX", look.probeGiHalfX);
+    read("probeGiHalfY", look.probeGiHalfY);
+    read("probeGiHalfZ", look.probeGiHalfZ);
+    read("probeGiPerFrame", look.probeGiPerFrame);
+    read("probeGiIntensity", look.probeGiIntensity);
+    read("volumetricFog", look.volumetricFog);
+    read("volumetricFogDensity", look.volumetricFogDensity);
+    read("volumetricFogDistance", look.volumetricFogDistance);
+    read("volumetricFogHeightFalloff", look.volumetricFogHeightFalloff);
+    read("screenSpaceReflections", look.screenSpaceReflections);
+    read("screenSpaceReflectionsIntensity", look.screenSpaceReflectionsIntensity);
+    read("screenSpaceReflectionsDistance", look.screenSpaceReflectionsDistance);
+    read("motionBlur", look.motionBlur);
+    read("motionBlurShutter", look.motionBlurShutter);
+    read("depthOfField", look.depthOfField);
+    read("depthOfFieldFocus", look.depthOfFieldFocus);
+    read("depthOfFieldBlur", look.depthOfFieldBlur);
+    read("taa", look.taa);
+    read("taaFeedback", look.taaFeedback);
+    read("lightShafts", look.lightShafts);
+    read("lightShaftsIntensity", look.lightShaftsIntensity);
+    read("lightShaftsLength", look.lightShaftsLength);
+    read("edgeOutline", look.edgeOutline);
+    read("edgeOutlineWidth", look.edgeOutlineWidth);
+    read("edgeOutlineThreshold", look.edgeOutlineThreshold);
+    read("edgeOutlineOpacity", look.edgeOutlineOpacity);
+    read("contactShadows", look.contactShadows);
+    read("contactShadowsLength", look.contactShadowsLength);
+    read("contactShadowsStrength", look.contactShadowsStrength);
+    read("contactShadowsSteps", look.contactShadowsSteps);
+    read("hatching", look.hatching);
+    read("hatchingSpacing", look.hatchingSpacing);
+    read("hatchingStrength", look.hatchingStrength);
+    read("hatchingThreshold", look.hatchingThreshold);
+    read("cullCharactersSize", look.cullCharactersSize);
+    read("cullPropsSize", look.cullPropsSize);
+    read("cullEnvironmentSize", look.cullEnvironmentSize);
+    return look;
+}
+
+void applyProjectLook(const ProjectLook& s, Renderer& r, bool lens) {
+    r.setTaa(s.taa, s.taaFeedback);
+    r.setProbeGi(s.probeGi, {s.probeGiCenterX, s.probeGiCenterY, s.probeGiCenterZ}, {s.probeGiHalfX, s.probeGiHalfY, s.probeGiHalfZ},
+                 s.probeGiPerFrame, s.probeGiIntensity);
+    r.setVolumetricFog(s.volumetricFog, s.volumetricFogDensity, 0.5f, s.volumetricFogDistance, s.volumetricFogHeightFalloff);
+    r.setShadowCache(s.shadowCache);
+    r.setScreenSpaceReflections(s.screenSpaceReflections, s.screenSpaceReflectionsIntensity, s.screenSpaceReflectionsDistance);
+    r.setMotionBlur(lens && s.motionBlur, s.motionBlurShutter);
+    r.setDepthOfField(lens && s.depthOfField, s.depthOfFieldFocus, s.depthOfFieldBlur);
+    r.setLightsPerObject(s.pointLightsPerObject);
+    ShadowSettings shadows;
+    shadows.enabled = s.shadows;
+    shadows.cascades = s.shadowCascades;
+    shadows.size = s.shadowMapSize;
+    shadows.distance = s.shadowDistance;
+    shadows.localSlots = s.shadowLocalSlots;
+    shadows.localSize = s.shadowLocalSize;
+    shadows.sunSoftness = s.shadowSunSoftness;
+    r.setShadows(shadows);
+    r.setAmbientOcclusion(s.ambientOcclusion, s.ambientOcclusionRadius, s.ambientOcclusionStrength, s.ambientOcclusionSamples, s.ambientOcclusionGtao);
+    r.setLightShafts(s.lightShafts, s.lightShaftsIntensity, s.lightShaftsLength);
+    r.setContactShadows(s.contactShadows, s.contactShadowsLength, s.contactShadowsStrength, s.contactShadowsSteps);
+    r.setHatching(s.hatching, s.hatchingSpacing, s.hatchingStrength, s.hatchingThreshold);
+    r.setEdgeOutline(s.edgeOutline, s.edgeOutlineWidth, s.edgeOutlineThreshold, {0.02f, 0.02f, 0.03f}, s.edgeOutlineOpacity);
+    ForwardPlusSettings forwardPlus;
+    const bool supported = r.forwardPlusSupported();
+    forwardPlus.enabled = supported && s.forwardPlus == "On";
+    forwardPlus.automatic = supported && s.forwardPlus == "Auto";
+    forwardPlus.autoLights = s.forwardPlusAutoLights;
+    forwardPlus.maxLights = s.forwardPlusMaxLights;
+    forwardPlus.maxPerCluster = s.forwardPlusMaxPerCluster;
+    r.setForwardPlus(forwardPlus);
+}
+
+} // namespace mkrender::tool

@@ -136,14 +136,16 @@ void App::bakeProbes(u32 onlyId) {
     m_bakeStart = m_time;
 }
 
-void App::fillScene(DrawList& list, bool highlight) {
+void App::fillScene(DrawList& list, bool highlight, bool fullDetail) {
     const std::vector<u32> selection = m_selection;
     const u32 selected = m_selected;
     if (!highlight) {
         m_selection.clear();
         m_selected = 0;
     }
+    m_fullDetail = fullDetail;
     addScene(list);
+    m_fullDetail = false;
     m_selection = selection;
     m_selected = selected;
 }
@@ -311,7 +313,7 @@ void App::fill(DrawList& list) {
             while (m_probeSize * 2 <= static_cast<u32>(std::clamp(size, 16.0f, 512.0f))) m_probeSize *= 2;
         }
         m_bakeList.clear();
-        fillScene(m_bakeList, false);
+        fillScene(m_bakeList, false, !m_probeQueue.empty());
         m_bakeListReady = true;
     }
 }
@@ -452,8 +454,25 @@ const std::vector<BoneMatrix>& App::posePalette(const Entity& e, const ModelEntr
     return m_palette;
 }
 
+MeshId App::modelMesh(const ModelEntry& model, Vec3 at, Vec3 scale, bool keep, u32& lod) const {
+    lod = 0;
+    if (m_fullDetail) return model.mesh;
+    const f32 radius = length(model.boundsMax - model.boundsMin) * 0.5f * std::max({std::fabs(scale.x), std::fabs(scale.y), std::fabs(scale.z)});
+    const f32 cull = !m_gameLook || keep                         ? 0.0f
+                     : model.folder == ModelFolder::Characters  ? m_look.cullCharactersSize
+                     : model.folder == ModelFolder::Environment ? m_look.cullEnvironmentSize
+                                                                : m_look.cullPropsSize;
+    const int level = pickLod(radius, length(at - cameraEye()), static_cast<u32>(model.lods.size()), cull);
+    if (level < 0) return kNoMesh;
+    lod = static_cast<u32>(level);
+    return model.lods[lod];
+}
+
 void App::addScene(DrawList& list) {
     m_lights.clear();
+    m_waters.clear();
+    const Vec3 eye = cameraEye();
+    const bool lodColors = m_debugView == DebugView::Lod;
     for (const Entity& e : m_scene.entities) {
         if (m_hidden.count(e.id)) continue;
         const Transform w = worldTransform(m_scene, e);
@@ -523,13 +542,21 @@ void App::addScene(DrawList& list) {
                 }
                 continue;
             }
+            f32 drawDistance = 120.0f; // engine scene::ScatterFields
+            parseFloat(e.field("drawDistance"), drawDistance);
+            const bool everywhere = m_fullDetail || !m_gameLook;
             for (const ScatterItem& item : sc.items) {
+                if (!everywhere && !scatterDrawn(item.position, eye, drawDistance)) continue;
                 InstanceData inst;
                 inst.position = item.position;
                 inst.rotation = axisAngle({0, 1, 0}, item.yaw);
                 inst.scale = {item.scale, item.scale, item.scale};
                 inst.color = 0xFFFFFFFF;
-                list.add(m.mesh, inst);
+                u32 lod = 0;
+                const MeshId mesh = modelMesh(m, inst.position, inst.scale, false, lod);
+                if (mesh == kNoMesh) continue;
+                if (lodColors) inst.flags |= lod << kInstanceLodShift;
+                list.add(mesh, inst);
             }
             continue;
         }
@@ -545,6 +572,14 @@ void App::addScene(DrawList& list) {
             l.color = Vec3{srgbToLinear(c[0]), srgbToLinear(c[1]), srgbToLinear(c[2])} * intensity;
             m_lights.push_back(l);
             continue;
+        }
+        if (e.is(kKindWater)) {
+            const Vec3 half = Vec3{std::fabs(w.scale.x), std::fabs(w.scale.y), std::fabs(w.scale.z)} * 0.5f;
+            WaterArea area;
+            area.min = w.position - half;
+            area.max = w.position + half;
+            parseVec3(e.field("flow"), area.flow);
+            if (m_waters.size() < kMaxWaterAreas) m_waters.push_back(area);
         }
         if (isMarker(e) || isArea(e) || e.is(kKindScatter) || e.is(kKindSprite) || e.is(kKindTilemap)) continue;
         // Collision only (a solid box with no model and alpha 0): the game doesn't draw it, and drawn here it was a filled wall in the
@@ -573,7 +608,10 @@ void App::addScene(DrawList& list) {
                 continue;
             }
             if (m.ok) {
-                mesh = m.mesh;
+                u32 lod = 0;
+                mesh = modelMesh(m, w.position, w.scale, isSelected(e.id), lod);
+                if (mesh == kNoMesh) continue;
+                if (lodColors) inst.flags |= lod << kInstanceLodShift;
             } else if (std::find(m_modelProblems.begin(), m_modelProblems.end(), e.model) == m_modelProblems.end()) {
                 m_modelProblems.push_back(e.model);
                 log("Model " + e.model + ": " + m.error + " (drawn as a box)");
@@ -605,6 +643,7 @@ void App::frame(f64 dt) {
     if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
     autosave();
     if (!m_project.empty() && fileTime(kindsPath()) != m_kindsTime) reloadKinds();
+    pollLook();
     pollLink();
     m_dirtyNow = dirty();
 

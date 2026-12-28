@@ -344,24 +344,16 @@ const SpriteClipRow* Assets::spriteClip(const std::string& name) {
     return nullptr;
 }
 
-const SpriteEntry& Assets::sprite(const std::string& image, int columns, int rows, int cell, f32 pivotX, f32 pivotY, bool flipX, bool flipY) {
-    columns = std::max(columns, 1);
-    rows = std::max(rows, 1);
-    cell = std::clamp(cell, 0, columns * rows - 1);
-    char key[96];
-    std::snprintf(key, sizeof(key), "|%d|%d|%d|%g|%g|%d%d", columns, rows, cell, pivotX, pivotY, flipX ? 1 : 0, flipY ? 1 : 0);
-    auto found = m_sprites.find(image + key);
-    if (found != m_sprites.end()) return found->second;
-    SpriteEntry& s = m_sprites[image + key];
-    ImageEntry& img = m_images[image];
+Assets::ImageEntry& Assets::image(const std::string& path) {
+    ImageEntry& img = m_images[path];
     if (!img.width && img.error.empty()) {
-        std::ifstream in(pathOf(resolve(image)), std::ios::binary);
+        std::ifstream in(pathOf(resolve(path)), std::ios::binary);
         const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         int w = 0, h = 0, comp = 0;
         stbi_uc* pixels = bytes.empty() ? nullptr
                                         : stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &w, &h, &comp, 4);
         if (!pixels) {
-            img.error = in ? std::string("image: ") + stbi_failure_reason() : "cannot open " + image;
+            img.error = in ? std::string("image: ") + stbi_failure_reason() : "cannot open " + path;
         } else {
             TextureImage t;
             t.width = static_cast<u32>(w);
@@ -375,13 +367,28 @@ const SpriteEntry& Assets::sprite(const std::string& image, int columns, int row
             init.format = mkrhi::Format::Rgba8Srgb;
             init.data = mips.data();
             MaterialData m;
-            m.baseColorTexture = m_renderer->createTexture(init);
+            m.baseColorTexture = img.texture = m_renderer->createTexture(init);
             m.alphaCutoff = 0.5f;
             img.material = m_renderer->createMaterial(m);
             img.width = t.width;
             img.height = t.height;
         }
     }
+    return img;
+}
+
+u32 Assets::picture(const std::string& path) { return image(path).texture; }
+
+const SpriteEntry& Assets::sprite(const std::string& image, int columns, int rows, int cell, f32 pivotX, f32 pivotY, bool flipX, bool flipY) {
+    columns = std::max(columns, 1);
+    rows = std::max(rows, 1);
+    cell = std::clamp(cell, 0, columns * rows - 1);
+    char key[96];
+    std::snprintf(key, sizeof(key), "|%d|%d|%d|%g|%g|%d%d", columns, rows, cell, pivotX, pivotY, flipX ? 1 : 0, flipY ? 1 : 0);
+    auto found = m_sprites.find(image + key);
+    if (found != m_sprites.end()) return found->second;
+    SpriteEntry& s = m_sprites[image + key];
+    const ImageEntry& img = this->image(image);
     if (!img.error.empty()) {
         s.error = img.error;
         return s;

@@ -697,7 +697,7 @@ void App::prepareSideViews() {
     m_sideList.clear();
     fillScene(m_sideList, true, true);
     FrameParams& frame = m_sideFrame;
-    frame = frameParams();
+    frame = frameParams(false);
     frame.viewport = {0.0f, 0.0f, static_cast<f32>(kSideSize), static_cast<f32>(kSideSize)};
     const Vec3 eye = s.view.center - axes.forward * std::max(s.view.halfHeight * 2.0f, 10.0f);
     frame.viewProj = lookAtLH(eye, s.view.center, axes.up) * orthographicReversedZ(s.view.halfHeight, s.view.width / s.view.height, -4000.0f, 4000.0f);

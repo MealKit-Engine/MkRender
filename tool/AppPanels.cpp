@@ -1,5 +1,6 @@
 // MkRender window: Hierarchy, Inspector, Composition, Environment, Stats, viewport overlay.
 #include "AppShared.h"
+#include "Lights.h"
 
 namespace mkrender::tool {
 void App::drawHierarchy() {
@@ -166,6 +167,10 @@ void App::drawFields(Entity& e) {
                     if (ImGui::Selectable(name.c_str(), name == value)) value = name;
                 ImGui::EndCombo();
             }
+        } else if (key == "cookie" && e.is(kKindPointLight)) {
+            const float width = form::label(kf && !kf->label.empty() ? kf->label.c_str() : key.c_str(), key.c_str());
+            ImGui::SetNextItemWidth(std::max(width - removeWidth, 1.0f));
+            picturePicker("##v", value);
         } else {
             mkkit::Property p = fieldProperty(e.kind, key, value);
             p.values = {value};
@@ -624,6 +629,7 @@ void App::drawEnvironment() {
     if (ImGui::Begin(panelTitle(kIconBrightness, "Environment").c_str(), open)) {
         Environment env = m_scene.environment; // the widgets edit this copy; update() turns what changed into edit ops
         const Environment base = env;
+        drawTimeOfDay(env);
         form::section(tr("Sun"));
         const Vec3 d = normalize(env.sunDirection);
         f32 azimuth = std::atan2(d.x, d.z) / kDeg, elevation = std::asin(std::clamp(d.y, -1.0f, 1.0f)) / kDeg;
@@ -875,7 +881,8 @@ void App::drawOverlay() {
                 parseColorText(e.field("color"), c);
                 color = IM_COL32(c[0], c[1], c[2], 240);
                 glyph = "L";
-                if (selected && !findKindField(e.kind, "range")) { // range circle on the ground plane (with a kinds file: the range handle)
+                if (selected) drawSpotCone(e, color);
+                if (selected && !isSpot(e) && !findKindField(e.kind, "range")) { // range circle on the ground plane (with a kinds file: the range handle)
                     f32 range = 6.0f;
                     parseFloat(e.field("range"), range);
                     ImVec2 prev{};

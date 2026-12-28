@@ -400,7 +400,7 @@ Entity App::makeEntity(const std::string& kind, const Vec3* at) {
     e.position = at ? *at : m_pivot;
     e.fields = defaultFields(kind);
     if (kind == kKindSpawn) e.color = rgba(255, 220, 90);
-    if (kind == kKindProbe || kind == kKindReverb) e.scale = {10, 5, 10};
+    if (kind == kKindProbe || kind == kKindReverb || kind == kKindPostArea) e.scale = {10, 5, 10};
     if (kind == kKindWater) e.scale = {8, 2, 8};
     if (kind == kKindTerrain) e.scale = {64, 8, 64};
     return e;
@@ -1131,7 +1131,7 @@ u32 App::pick(f32 mx, f32 my, f32* hitDistance) {
 
 // ---------------------------------------------------------------- Frame
 
-FrameParams App::frameParams() const {
+FrameParams App::frameParams(bool areas) const {
     FrameParams p;
     const Environment& env = m_scene.environment;
     p.viewport = m_view;
@@ -1171,6 +1171,10 @@ FrameParams App::frameParams() const {
     p.probes = m_probeList.data();
     p.probeCount = static_cast<u32>(std::min<size_t>(m_probeList.size(), kMaxReflectionProbes));
     post.lut = m_lutId;
+    if (areas && !m_postAreas.empty()) {
+        std::vector<PostArea> sorted = m_postAreas;
+        applyPostAreas(p, sorted);
+    }
     return p;
 }
 

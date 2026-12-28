@@ -1,5 +1,6 @@
 // MkRender window: editor link (play), probe bakes, offscreen rendering, thumbnails, the frame.
 #include "AppShared.h"
+#include "Lights.h"
 #include "Model.h" // buildMips
 
 #include <mkcontract/Files.h>
@@ -248,7 +249,7 @@ void App::renderOffscreen() {
             m_probeTargetSize = m_probeSize;
         }
         const Vec3 eye = worldTransform(m_scene, *e).position, forward = cubeFaceForward(m_probeFace);
-        FrameParams frame = frameParams();
+        FrameParams frame = frameParams(false);
         frame.viewport = {0.0f, 0.0f, static_cast<f32>(m_probeSize), static_cast<f32>(m_probeSize)};
         frame.viewProj = lookAtLH(eye, eye + forward, cubeFaceUp(m_probeFace)) * perspectiveReversedZ(3.14159265f * 0.5f, 1.0f, 0.05f, 2000.0f);
         frame.cameraPos = eye;
@@ -480,6 +481,7 @@ MeshId App::modelMesh(const ModelEntry& model, Vec3 at, Vec3 scale, bool keep, u
 
 void App::addScene(DrawList& list) {
     m_lights.clear();
+    m_postAreas.clear();
     m_waters.clear();
     const Vec3 eye = cameraEye();
     const bool lodColors = m_debugView == DebugView::Lod;
@@ -571,18 +573,17 @@ void App::addScene(DrawList& list) {
             continue;
         }
         if (e.is(kKindPointLight)) {
-            u8 c[4] = {255, 214, 160, 255};
-            parseColorText(e.field("color"), c);
-            f32 intensity = 3.0f, range = 6.0f;
-            parseFloat(e.field("intensity"), intensity);
-            parseFloat(e.field("range"), range);
             PointLight l;
-            l.position = w.position;
-            l.range = range;
-            l.color = Vec3{srgbToLinear(c[0]), srgbToLinear(c[1]), srgbToLinear(c[2])} * intensity;
+            if (!lightOf(m_scene, e, l, [this](const std::string& image) {
+                    const u32 cookie = m_assets.picture(image);
+                    if (!cookie) reportProblem("Light cookie " + image + ": cannot read it");
+                    return cookie;
+                }))
+                continue;
             m_lights.push_back(l);
             continue;
         }
+        if (e.is(kKindPostArea)) m_postAreas.push_back(postAreaOf(m_scene, e));
         if (e.is(kKindWater)) {
             const Vec3 half = Vec3{std::fabs(w.scale.x), std::fabs(w.scale.y), std::fabs(w.scale.z)} * 0.5f;
             WaterArea area;
@@ -705,6 +706,7 @@ void App::frame(f64 dt) {
     }
     drawInspector();
     drawEnvironment();
+    drawLights();
     drawComposition();
     drawLookDev();
     m_matGraph.iconFont = iconFont;
@@ -715,6 +717,7 @@ void App::frame(f64 dt) {
         drawViewMode();
         drawGizmo();
         drawFieldHandles();
+        drawSpotHandle();
         drawPathHandles();
         drawMeasure();
     }

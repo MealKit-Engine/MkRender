@@ -182,10 +182,8 @@ constexpr PivotPreset kPivots[9] = {{trn("Top left"), 0.0f, 1.0f},    {trn("Top"
                                     {trn("Bottom left"), 0.0f, 0.0f}, {trn("Bottom"), 0.5f, 0.0f}, {trn("Bottom right"), 1.0f, 0.0f}};
 } // namespace
 
-bool App::imagePicker(Entity& e, const char* id) {
-    const std::string image = e.field("image");
+bool App::picturePicker(const char* id, std::string& image) {
     bool changed = false;
-    row(tr("Image"));
     if (ImGui::BeginCombo(id, image.empty() ? tr("(none)") : image.c_str(), ImGuiComboFlags_HeightLarge)) {
         static char search[64];
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -193,12 +191,13 @@ bool App::imagePicker(Entity& e, const char* id) {
         ImGui::InputTextWithHint("##search", tr("Search"), search, sizeof(search));
         const std::string s = lower(search);
         const f32 side = ImGui::GetTextLineHeight() * 1.6f;
+        if (ImGui::Selectable(tr("(none)"), image.empty())) image.clear(), changed = true;
         for (const std::string& f : m_assets.files(".png")) {
             if (!s.empty() && lower(f).find(s) == std::string::npos) continue;
             ImGui::PushID(f.c_str());
             const ImVec2 at = ImGui::GetCursorScreenPos();
             if (ImGui::Selectable("##pick", f == image, 0, {0.0f, side})) {
-                e.setField("image", f);
+                image = f;
                 changed = true;
             }
             ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -211,6 +210,14 @@ bool App::imagePicker(Entity& e, const char* id) {
         ImGui::EndCombo();
     }
     return changed;
+}
+
+bool App::imagePicker(Entity& e, const char* id) {
+    std::string image = e.field("image");
+    row(tr("Image"));
+    if (!picturePicker(id, image)) return false;
+    e.setField("image", image);
+    return true;
 }
 
 void App::drawSpriteInspector(Entity& e) {

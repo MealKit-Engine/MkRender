@@ -22,6 +22,7 @@ void App::layoutDocks(unsigned dockspace) {
     ImGui::DockBuilderDockWindow("###Side Views", leftBottom);
     ImGui::DockBuilderDockWindow("###Inspector", right);
     ImGui::DockBuilderDockWindow("###Environment", right);
+    ImGui::DockBuilderDockWindow("###Lights", right);
     ImGui::DockBuilderDockWindow("###Composition", right);
     ImGui::DockBuilderDockWindow("###Look Dev", right);
     ImGui::DockBuilderFinish(dockspace);
@@ -178,6 +179,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Environment")),
         {.name = trn("Composition"), .run = [this] { m_shell.dock.show("Composition"); }, .section = trn("View"),
          .available = [this] { return !m_compose.empty(); }}, // not drawn without a game.compose
+        window(trn("Lights")),
         window(trn("Assets")),
         window(trn("Stats")),
         window(trn("Look Dev")),
@@ -478,7 +480,7 @@ void App::drawMenu() {
             c.menuItem("Play animations", m_playAnims);
             ImGui::SetItemTooltip(tr("Skinned models loop the clip of their anim field (off: the clip's first frame plus its offset)"));
             if (ImGui::BeginMenu(c.label("Panels"))) {
-                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Composition", "Assets", "Stats", "Look Dev", "Layers", "Side Views", "History"});
+                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Lights", "Composition", "Assets", "Stats", "Look Dev", "Layers", "Side Views", "History"});
                 ImGui::EndMenu();
             }
             c.menuItem("Maximize Panel", m_shell.dock.maximized());
@@ -550,6 +552,7 @@ void App::drawAddMenu(const Vec3* at) {
             continue;
         }
         if (ImGui::MenuItem(k.label.c_str())) addEntity(k.name, at);
+        if (k.name == kKindPointLight && ImGui::MenuItem(tr("Spot light"))) addSpotLight(at);
     }
     if (!anyGame) return;
     ImGui::Separator();

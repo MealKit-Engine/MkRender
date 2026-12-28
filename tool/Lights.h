@@ -1,0 +1,28 @@
+#pragma once
+
+#include "SceneFile.h"
+
+#include <mkrender/PostArea.h>
+
+#include <functional>
+
+// Light and mood of a scene as the engine reads it: point_light objects (spots included), post_area objects, and the sun, sky and fog of a time
+// of day. No window, no GPU.
+namespace mkrender::tool {
+
+// A point_light object -> the renderer's light, the same as the engine's render::addSceneLights. cookie: a picture's texture index (0: none).
+// false: it gives no light (no intensity or range)
+bool lightOf(const Scene& scene, const Entity& e, PointLight& out, const std::function<u32(const std::string& image)>& cookie = {});
+bool isSpot(const Entity& e); // spotAngle above 0
+
+// A post_area object -> the renderer's area, the same as the engine's render::addPostAreas
+PostArea postAreaOf(const Scene& scene, const Entity& e);
+
+// Sun, sky, ground and fog at an hour (0..24, solar time) of an equinox day: the sun rises in the east at 6 and stands highest at 12. At night
+// the light is the moon's, opposite the sun. latitude: degrees north; north: which way north is, degrees from +z towards +x.
+// The values are ordinary scene lines: nothing else is stored, and a game that wants a moving sun changes them itself.
+// colors false: only the direction. Fog density, sky picture and post values stay
+void setTimeOfDay(Environment& env, f32 hour, f32 latitude, f32 north, bool colors);
+Vec3 sunAt(f32 hour, f32 latitude, f32 north); // towards the sun, below the horizon at night
+
+} // namespace mkrender::tool

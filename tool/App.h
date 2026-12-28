@@ -12,6 +12,8 @@
 #include "Prefab.h"
 #include "ViewTools.h"
 
+#include <mkrender/PostArea.h>
+
 #include "mkrender/DrawList.h"
 #include "mkrender/Renderer.h"
 
@@ -43,7 +45,7 @@ public:
     bool init(void* sdlWindow, Renderer& renderer);
     void shutdown();
     void frame(f64 dt); // between ImGui::NewFrame and ImGui::Render
-    FrameParams frameParams() const;
+    FrameParams frameParams(bool areas = true) const; // areas: with the post areas the camera is in (not for pictures taken from elsewhere)
     void fill(DrawList& list);
     // After the main view's DrawList::submit, before UI: reflection probe faces and the grading capture (offscreen targets)
     void renderOffscreen();
@@ -250,6 +252,17 @@ private:
     FrameParams m_sideFrame;
     u32 pickSide(const SideAxes& axes, const SideView& view, f32 mx, f32 my);
 
+    // ---- Lights and the time of day (AppLights.cpp, Lights.h)
+    void drawLights();
+    void addSpotLight(const Vec3* at = nullptr);
+    void drawSpotCone(const Entity& e, unsigned color);
+    void drawSpotHandle();
+    bool m_spotDrag = false;
+    void drawTimeOfDay(Environment& env);
+    f32 m_dayHour = 12.0f, m_dayLatitude = 40.0f, m_dayNorth = 0.0f;
+    bool m_dayColors = true;
+    std::vector<PostArea> m_postAreas; // of the scene, for frameParams()
+
     // ---- Prefab instances (AppPrefabs.cpp, Prefab.h)
     PrefabLibrary m_prefabs;
     std::map<std::string, std::filesystem::file_time_type> m_prefabTimes; // of the files m_prefabs has read
@@ -371,6 +384,7 @@ private:
 
     // Sprites (inspector): image picker, a sheet slicer over a picture of the whole image (click a cell), pivot presets
     void drawSpriteInspector(Entity& e);
+    bool picturePicker(const char* id, std::string& image); // combo with thumbnails
     bool imagePicker(Entity& e, const char* id); // image combo with thumbnails; true when the image changed
     void drawTilemapInspector(Entity& e);
     bool tilePaintActive() const;

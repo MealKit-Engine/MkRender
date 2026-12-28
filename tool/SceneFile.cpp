@@ -628,13 +628,41 @@ std::vector<KindInfo> builtinKindList() {
         info.cosmetic = cosmetic;
         return info;
     };
+    // With their fields, like the project's kinds file has them (engine scene/Scene.h PointLightFields, PostAreaFields)
+    const auto field = [](const char* path, const char* type, const char* value, const char* label, const char* hint = "") {
+        KindField f;
+        f.path = path, f.type = type, f.value = value, f.label = label, f.hint = hint;
+        return f;
+    };
+    KindInfo light = k(kKindPointLight, "Point light", true, false, true);
+    light.fields = {field("color", "color", "#FFD6A0", "Light color"), field("intensity", "float", "3", "Intensity"),
+                    field("range", "float", "6", "Range (m)", "gizmo=radius"),
+                    field("spotAngle", "float", "0", "Spot cone half angle (degrees, 0 = point light; points along the object's +z)"),
+                    field("spotSoftness", "float", "0.3", "Spot edge softness (0..1 of the angle)"),
+                    field("lightSize", "float", "0", "Light radius for soft shadow edges (m, 0 = fixed filter; costs more per lit pixel)"),
+                    field("castShadow", "bool", "false", "Casts shadows (needs shadowLocalSlots > 0 in the project settings; a spot takes 1 shadow tile, a point light 6)"),
+                    field("cookie", "string", "", "Picture the light shines through (PNG relative to assets, spots only)")};
+    KindInfo postArea = k(kKindPostArea, "Post area", false, true, true);
+    postArea.fields = {field("priority", "int", "0", "Priority (where areas overlap the higher one wins)", "group=Area"),
+                       field("blend", "float", "2", "Blend distance around the box (m)"),
+                       field("useExposure", "bool", "false", "Set the exposure", "group=Exposure"), field("exposure", "float", "0", "Exposure (EV)"),
+                       field("useBloom", "bool", "false", "Set the bloom", "group=Bloom"), field("bloomIntensity", "float", "0.25", "Bloom intensity"),
+                       field("bloomThreshold", "float", "1", "Bloom threshold"), field("bloomTint", "color", "#FFFFFF", "Bloom tint"),
+                       field("useLens", "bool", "false", "Set vignette, grain and chromatic aberration", "group=Lens"), field("vignette", "float", "0", "Vignette"),
+                       field("vignetteSmoothness", "float", "0.5", "Vignette start"), field("grain", "float", "0", "Film grain"),
+                       field("chromaticAberration", "float", "0", "Chromatic aberration"),
+                       field("useFog", "bool", "false", "Set the fog", "group=Fog"), field("fogColor", "color", "#C3DAF9", "Fog color"),
+                       field("fogDensity", "float", "0.003", "Fog density"),
+                       field("useHeightFog", "bool", "false", "Set the height fog", "group=Height fog"), field("heightFogDensity", "float", "0", "Height fog density (per m at the base height)"),
+                       field("heightFogBase", "float", "0", "Height fog base height (m)"), field("heightFogFalloff", "float", "0.5", "Height fog falloff (per m above the base)"),
+                       field("heightFogMaxOpacity", "float", "0.92", "Height fog max opacity (0..1)")};
     return {k(kKindSolid, "Solid box", false, false, false),       k(kKindDecoration, "Decoration (no collision)", false, false, true),
             k(kKindSpawn, "Spawn point", true, false, false),      k(kKindProbe, "Reflection probe", false, true, true),
-            k(kKindPointLight, "Point light", true, false, true),  k(kKindReverb, "Reverb zone", false, true, true),
+            light,                                                k(kKindReverb, "Reverb zone", false, true, true),
             k(kKindCamera, "Virtual camera", true, false, true),   k(kKindTerrain, "Terrain", false, false, false),
             k(kKindScatter, "Scatter layer", false, false, true),  k(kKindSprite, "Sprite", false, false, true),
             k(kKindTilemap, "Tilemap", false, false, false),       k(kKindPath, "Path", true, false, false),
-            k(kKindWater, "Water volume", false, true, false)};
+            k(kKindWater, "Water volume", false, true, false),     postArea};
 }
 
 std::vector<KindInfo>& kindList() {
@@ -895,7 +923,6 @@ std::string formatPathPoints(const std::vector<Vec3>& points) {
 namespace {
 
 TextFields builtinDefaults(const std::string& kind) {
-    if (kind == kKindPointLight) return {{"color", "#FFD6A0"}, {"intensity", "3"}, {"range", "6"}};
     if (kind == kKindReverb) return {{"roomSize", "0.6"}, {"damping", "0.5"}, {"wet", "0.35"}, {"width", "1"}, {"fade", "0.8"}};
     if (kind == kKindTerrain) // engine scene::TerrainFields (look fields: layered material and splat map)
         return {{"heightmap", ""}, {"layers", ""},      {"splatmap", ""},  {"tiling0", "4"},     {"tiling1", "4"},    {"tiling2", "4"},

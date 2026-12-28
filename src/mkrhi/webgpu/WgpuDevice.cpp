@@ -209,11 +209,21 @@ const wgpu::PassTimestampWrites* Device::Impl::nextPassTimestamps() {
     return &passTimestamps;
 }
 
+wgpu::Buffer Device::Impl::makeTimerReadback() const {
+    wgpu::BufferDescriptor bd;
+    bd.size = kQueriesPerFrame * 8; // whole frame section (copies are 256-byte aligned: 1 KB)
+    bd.usage = wgpu::BufferUsage::MapRead | wgpu::BufferUsage::CopyDst;
+    return device.CreateBuffer(&bd);
+}
+
 // A frame's timestamps once its readback is mapped (nanoseconds) into gpuTimes
 void Device::Impl::readTimers(TimerFrame& frame) {
     if (!frame.pending) return;
     frame.pending = false;
-    if (!wait(frame.mapped, "GPU timer readback")) return;
+    if (!wait(frame.mapped, "GPU timer readback")) { // still being mapped: a submit that uses it would be refused, with everything else in that frame
+        frame.readback = makeTimerReadback();
+        return;
+    }
     const u64* t = static_cast<const u64*>(frame.readback.GetConstMappedRange(0, kQueriesPerFrame * 8));
     auto ms = [&](u32 begin, u32 end) {
         if (frame.marks[begin] == kNoQuery || frame.marks[end] == kNoQuery) return 0.0f;
@@ -735,9 +745,7 @@ bool Device::init(const DeviceDesc& desc) {
         bd.size = static_cast<u64>(qd.count) * 8;
         bd.usage = wgpu::BufferUsage::QueryResolve | wgpu::BufferUsage::CopySrc;
         m->queryResolve = m->device.CreateBuffer(&bd);
-        bd.size = Impl::kQueriesPerFrame * 8;
-        bd.usage = wgpu::BufferUsage::MapRead | wgpu::BufferUsage::CopyDst; // whole frame section (copies are 256-byte aligned: 1 KB)
-        for (Impl::TimerFrame& f : m->timerFrames) f.readback = m->device.CreateBuffer(&bd);
+        for (Impl::TimerFrame& f : m->timerFrames) f.readback = m->makeTimerReadback();
     }
     return true;
 }

@@ -222,6 +222,7 @@ struct Device::Impl {
     std::array<TimerFrame, kFramesInFlight> timerFrames;
     wgpu::PassTimestampWrites passTimestamps; // filled by nextPassTimestamps
     const wgpu::PassTimestampWrites* nextPassTimestamps(); // for the pass about to begin (nullptr: none)
+    wgpu::Buffer makeTimerReadback() const;
     void readTimers(TimerFrame& frame);
     std::string initError;
 

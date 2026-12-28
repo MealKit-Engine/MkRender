@@ -283,7 +283,8 @@ void testReplace() {
     CHECK(b.scene.entities.size() == 2);
 }
 
-// One random change of any kind through the edit API
+// One random change of any kind through the edit API. Random numbers are drawn one statement at a time: the order in which a call's arguments are worked
+// out is the compiler's, and a seed has to mean the same changes everywhere
 void randomEdit(SceneEdit& edit, Scene& scene, std::mt19937& rng, int i) {
     const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
     const auto number = [&]() { return static_cast<f32>(static_cast<int>(rng() % 200) - 100) / 8.0f; };
@@ -303,7 +304,12 @@ void randomEdit(SceneEdit& edit, Scene& scene, std::mt19937& rng, int i) {
                 edit.update(base, e);
             }
             break;
-        case 1: if (id) edit.setField(id, keys[pick(6)], pick(4) ? std::to_string(number()) : std::string()); break;
+        case 1:
+            if (id) {
+                const char* key = keys[pick(6)];
+                edit.setField(id, key, pick(4) ? std::to_string(number()) : std::string());
+            }
+            break;
         case 2: if (id) edit.removeField(id, keys[pick(6)]); break;
         case 3: if (id) edit.setTransform(id, {{number(), number(), number()}, normalizeQuat({number(), 1, number(), 2}), {1 + number() * 0.1f, 1, 1}}); break;
         case 4: { // a parent that is not itself or below it, or none
@@ -314,9 +320,13 @@ void randomEdit(SceneEdit& edit, Scene& scene, std::mt19937& rng, int i) {
         case 5: { // the lines only the editor uses
             const std::string some = pick(2) ? "F" + std::to_string(rng() % 3) : std::string();
             if (!id) break;
-            if (pick(2)) edit.setFolder(id, some);
-            else if (pick(2)) edit.setLayer(id, some);
-            else edit.setOverride(id, pick(2) ? "position" : "field:mass", !some.empty());
+            const size_t line = pick(4);
+            if (line == 0) edit.setFolder(id, some);
+            else if (line == 1) edit.setLayer(id, some);
+            else {
+                const char* const names[] = {"position", "field:mass", "color"};
+                edit.setOverride(id, names[pick(3)], !some.empty());
+            }
             break;
         }
         case 6: { // create, sometimes under another object and in front of another
@@ -338,7 +348,8 @@ void randomEdit(SceneEdit& edit, Scene& scene, std::mt19937& rng, int i) {
             const std::string key = cells ? "cells" : "points";
             const char sep = cells ? ' ' : ';';
             std::vector<std::string> items = mkcontract::coedit::splitList(scene.find(id)->field(key), sep);
-            const std::string item = cells ? std::to_string(static_cast<int>(rng() % 9) - 1) : std::string(items.empty() ? "" : " ") + std::to_string(rng() % 20) + " 0 " + std::to_string(rng() % 20);
+            const int first = static_cast<int>(rng() % 20), second = static_cast<int>(rng() % 20);
+            const std::string item = cells ? std::to_string(first % 9 - 1) : std::string(items.empty() ? "" : " ") + std::to_string(first) + " 0 " + std::to_string(second);
             const size_t n = pick(4);
             if (items.empty() || n == 0) items.insert(items.begin() + static_cast<std::ptrdiff_t>(pick(items.size() + 1)), item);
             else if (n == 1 && items.size() > 1) items.erase(items.begin() + static_cast<std::ptrdiff_t>(pick(items.size())));
@@ -390,6 +401,31 @@ void randomEdit(SceneEdit& edit, Scene& scene, std::mt19937& rng, int i) {
         }
         default: break; // nothing this frame
         }
+}
+
+// The lines that repeat, taken away in the middle: undo puts them back in their place, here and for the others of a co-edit session
+void testOverridesKeepTheirPlace() {
+    Bench b;
+    b.edit.setSession(true);
+    std::vector<mkcontract::coedit::Op> sent;
+    for (const char* name : {"position", "field:mass", "color"}) b.edit.setOverride(2, name, true);
+    b.frameEnd();
+    mkcontract::coedit::Doc others;
+    std::string error;
+    CHECK(others.parse(writeScene(b.scene), error));
+    for (const char* name : {"position", "field:mass", "color"}) {
+        const std::string before = writeScene(b.scene);
+        b.edit.onLocalOp = [&](uint32_t, const mkcontract::coedit::Op& op) { sent.push_back(op); };
+        b.edit.setOverride(2, name, false);
+        b.frameEnd();
+        CHECK(writeScene(b.scene) != before);
+        CHECK(b.edit.step(true, nullptr));
+        CHECK(writeScene(b.scene) == before);
+        for (const auto& op : sent) CHECK(others.apply(op));
+        CHECK(others.text() == before);
+        sent.clear();
+    }
+    CHECK(b.clean());
 }
 
 // Random changes of every kind, 2000 of them in steps of 1 to 4: no mismatch, and every undo and redo step gives the recorded text
@@ -489,7 +525,8 @@ void randomAsset(Peer& p, std::mt19937& rng) {
         op.value = itemsText(add, 0);
     } else if (kind == 4) {
         op.how = "e";
-        op.value = std::to_string(pick(37)) + " " + std::to_string(pick(41)) + " " + std::to_string(2 + pick(8));
+        const u32 x = pick(37), z = pick(41), size = 2 + pick(8);
+        op.value = std::to_string(x) + " " + std::to_string(z) + " " + std::to_string(size);
     } else {
         if (pick(8) != 0) return;
         op.how = "c";
@@ -749,6 +786,7 @@ int main() {
     testUpdateKeepsOtherChanges();
     testMismatchIsReported();
     testReplace();
+    testOverridesKeepTheirPlace();
     testCost();
     for (unsigned seed : {1u, 2u, 3u, 4u, 5u}) {
         const auto t0 = std::chrono::steady_clock::now();

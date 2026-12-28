@@ -81,7 +81,10 @@ bool setEntityLine(Scene& scene, Entity& e, const std::string& key, const std::s
     else if (key == "prefab") {
         if (!PrefabLink::parse(value, e.prefab)) return drop(why, "bad prefab link");
     } else if (key.size() > 9 && key.compare(0, 9, "override ") == 0 && key.find(' ', 9) == std::string::npos) {
-        if (!e.hasOverride(key.substr(9))) e.overrides.push_back(key.substr(9));
+        const std::string name = key.substr(9);
+        if (e.hasOverride(name)) return true;
+        if (before && before - 1 < e.overrides.size()) e.overrides.insert(e.overrides.begin() + (before - 1), name); // in front of the N-th override
+        else e.overrides.push_back(name);
     } else if (key == "model") e.model = value;
     else if (key == "position" || key == "scale") {
         if (!readFloatList(value, v, 3)) return drop(why, "bad vector");
@@ -249,6 +252,9 @@ bool SceneEdit::inverse(const Op& fwd, Op& inv) const {
                     inv.before = static_cast<u32>(i + 1);
                     break;
                 }
+        } else if (fwd.type == OpType::Unset && fwd.key.compare(0, 9, "override ") == 0) {
+            if (const Entity* e = m_scene.find(fwd.id))
+                inv.before = static_cast<u32>(std::find(e->overrides.begin(), e->overrides.end(), fwd.key.substr(9)) - e->overrides.begin() + 1);
         }
         return true;
     }

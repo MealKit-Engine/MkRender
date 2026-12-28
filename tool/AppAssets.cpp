@@ -220,6 +220,39 @@ void App::findUses(const std::string& path) {
     say(trn("%s: %u objects in this scene use it (selected)"), path.c_str(), static_cast<unsigned>(m_selection.size()));
 }
 
+void App::drawAssetRename() {
+    using Kind = mkkit::AssetRename::Result::Kind;
+    if (m_assetRename.isOpen() && coeditBlocks("Renaming an asset")) m_assetRename = {}; // the others have the old files
+    const auto result = m_assetRename.draw(m_dirtyNow, iconFont);
+    if (result.kind == Kind::Renamed) {
+        assetsRenamed(result.done);
+        post(mkkit::AssetRename::sentence(result.done), mkkit::AssetRename::sentence(result.done)); // the last one is shown
+    } else if (result.kind == Kind::Open) {
+        std::string error;
+        if (result.use.file.ends_with(".scene")) guarded(Pending::OpenPath, mkcontract::joinPath(m_project, result.use.file));
+        else if (!mkkit::openFile(m_project, result.use.file, error)) say(trn("Cannot open %s: %s"), result.use.file.c_str(), error.c_str());
+    }
+}
+
+void App::undoAssetRename() {
+    mkcontract::AssetRename done;
+    std::string notice;
+    const bool ok = mkkit::AssetRename::undo(m_project, done, notice);
+    if (ok) assetsRenamed(done);
+    post(notice, notice);
+}
+
+void App::assetsRenamed(const mkcontract::AssetRename& done) {
+    const std::string open = "assets/" + m_assets.relative(m_path);
+    const bool changed = std::any_of(done.changes.begin(), done.changes.end(), [&](const auto& c) { return c.file == open; });
+    const auto moved = std::find_if(done.moves.begin(), done.moves.end(), [&](const auto& m) { return m.from == open; });
+    if (moved != done.moves.end()) m_path = mkcontract::joinPath(m_project, moved->to);
+    m_assets.reloadAll();
+    m_assets.rescan();
+    m_modelProblems.clear();
+    if (changed || moved != done.moves.end()) reloadFromDisk();
+}
+
 void App::drawAssets() {
     if (m_prefabPopup) {
         ImGui::OpenPopup("###saveprefab");
@@ -317,6 +350,8 @@ void App::drawAssets() {
                                 if ((kind == ".glb" || kind == ".prefab") && menuItem(kIconRefresh, tr("Replace the selection with this"), nullptr, false, m_selected != 0)) replaceSelected(f);
                                 if (menuItem(kIconFrame, tr("Find uses in this scene"))) findUses(f);
                                 if (menuItem(kIconCopy, tr("Copy path"))) ImGui::SetClipboardText(f.c_str());
+                                ImGui::Separator();
+                                m_assetRename.menuItems(m_project, f, iconFont);
                                 ImGui::EndPopup();
                             }
                             ImGui::PopID();

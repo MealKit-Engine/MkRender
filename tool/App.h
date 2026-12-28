@@ -18,6 +18,7 @@
 #include "mkrender/Renderer.h"
 
 #include <mkcontract/Live.h>
+#include <mkkit/AssetRename.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Recovery.h>
 #include <mkkit/Shell.h>
@@ -347,6 +348,9 @@ private:
     void drawGizmo();
     void viewportInput();
     void drawSaveDialog();
+    void drawAssetRename();
+    void assetsRenamed(const mkcontract::AssetRename& done); // reads what is open here again
+    void undoAssetRename();
     void drawAddMenu(const Vec3* at = nullptr); // at: where the new object goes (the view centre without it)
     void openSceneDialog();
     void openProjectDialog();
@@ -655,6 +659,7 @@ private:
     bool m_blankScene = false; // "New scene" without a project: past the start screen
     mkcontract::ProjectInfo m_info; // of m_project
     mkkit::ProjectPicker m_picker;
+    mkkit::AssetRename m_assetRename;
     std::map<std::string, u64> m_projectIcons; // by directory; "" the logo
     bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
     bool m_hideUiThisFrame = false;

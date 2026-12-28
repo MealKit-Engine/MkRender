@@ -115,6 +115,8 @@ Editing beyond one object: the inspector of several objects changes the values a
 
 **Prefab instances**: what is placed from a `.prefab` keeps a link to it (scene format 6: `prefab` and `override` lines). When the file changes, the instances in the open scene follow; a value changed in the scene stays, is marked in the inspector, and can be applied to the prefab or taken back, one by one or all. Prefabs can hold instances of other prefabs, and one that is nothing but an instance with its own changes is a variant. The objects in the scene are always whole, so games read them without the prefab. `--check-prefabs <project>` lists broken links and scenes that are behind (exit code 1), `--update-prefabs <project>` brings them up to date without a window.
 
+**Assets by path**: right-click an asset in **Assets** for **Where it is used** (every place in the project that names it: scenes, prefabs, tables, screens, effects, sounds, game code) and **Rename or move**, which changes all these places at once. **Edit > Undo asset rename** takes the newest rename back. Not during a co-edit session.
+
 **Editing tools**: copy, cut and paste as text, also into another scene or window; replacing the selection with a model or prefab (right click in Assets); dragging with V held puts a corner on another corner, with N held on the surface under the mouse, on request turned to it; a pivot that moves (Insert); measuring (M); layers to hide or lock groups of objects; top, front and side views beside the 3D view (the **Side Views** panel).
 
 **Light**: spot lights with a cone handle, cookies and shadows; the **Lights** panel lists every light with its values and says when there are more than the project draws; `post_area` boxes change exposure, bloom, lens effects and fog while the camera is inside (`include/mkrender/PostArea.h`, the same code in the engine); a time of day (hour, latitude, north) sets the sun and the sky colors.
@@ -141,6 +143,9 @@ MkRender --check-prefabs <project>    # links of its scenes and prefabs: broken,
 MkRender --update-prefabs <project>   # writes the scenes and prefabs that are behind
 MkRender --write <scenes/x.scene|prefabs/x.prefab> --from <text file> --project <folder> [--base <text file>] [--dry-run]   # no window: the whole new text of that file under assets, checked first; prints the difference, exit 1 when it brings in a mistake (MealKit-Contract docs/CONTRACT.md "Writing asset files")
 MkRender --undo-write <scenes/x.scene|prefabs/x.prefab> --project <folder> [--dry-run]   # takes back the newest --write of that file, unless it was changed since
+MkRender --uses <asset> --project <folder>   # no window: every place in the project that names the asset (a path under assets, or a folder of them)
+MkRender --rename-asset <asset> --to <path> --project <folder> [--dry-run] [--anyway]   # renames or moves it and changes all these places, all or nothing
+MkRender --undo-rename --project <folder> [--dry-run]   # takes the newest rename back, unless one of its files was changed since
 MkRender --check-terrain <file.png|file.scatter>   # decode + encode with mkterrain: same bytes, or the same samples from another encoder
 MkRender --project <folder> --render-golden <shots.txt> <out folder>   # the MealKit engine's graphics regression shots (engine/tests/golden), 1600 x 900, no UI
 ```

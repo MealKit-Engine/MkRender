@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Anim.h"
+#include "ModelLod.h"
 #include "PaintedFiles.h"
 #include "PickMesh.h"
 #include "mkrender/Bake.h"
@@ -18,7 +19,9 @@
 namespace mkrender::tool {
 
 struct ModelEntry {
-    MeshId mesh = kNoMesh;
+    MeshId mesh = kNoMesh; // the full one
+    std::vector<MeshId> lods; // mesh and its simpler versions (ModelLod.h)
+    ModelFolder folder = ModelFolder::Props;
     Vec3 boundsMin{-0.5f, -0.5f, -0.5f}, boundsMax{0.5f, 0.5f, 0.5f}; // model space
     bool ok = false;
     std::string error;
@@ -116,6 +119,7 @@ public:
     u32 paintedSettled() const { return m_paintedSettled; } // counts saves and drops: what paintedFiles() gave before is no unsaved work any more
 
     // Sprite quad of one cell of an image sheet (cached per image and cell layout)
+    u32 picture(const std::string& path); // the texture index of a PNG (light cookies); 0: it cannot be read
     const SpriteEntry& sprite(const std::string& image, int columns, int rows, int cell, f32 pivotX, f32 pivotY, bool flipX, bool flipY);
     // Flipbook clips of the project (reread when the table changes on disk, checked once a second); empty without the table
     const std::vector<SpriteClipRow>& spriteClips();
@@ -176,9 +180,10 @@ private:
     std::map<std::string, HeightmapFile> m_heightmaps;
     HeightmapFile& heightmapFile(const std::string& path);
     struct ImageEntry {
-        u32 material = 0, width = 0, height = 0;
+        u32 material = 0, texture = 0, width = 0, height = 0;
         std::string error;
     };
+    ImageEntry& image(const std::string& path); // read once
     std::map<std::string, ImageEntry> m_images; // sprite textures by path
     std::map<std::string, SpriteEntry> m_sprites;
     std::vector<SpriteClipRow> m_clips;

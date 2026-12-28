@@ -37,6 +37,8 @@ public:
     void setList(u32 id, const std::string& key, char separator, const std::string& text);
     void setParent(u32 id, u32 parent);                  // the line only: keep the world position by setting the transform too (App::reparent)
     void setFolder(u32 id, const std::string& folder);
+    void setLayer(u32 id, const std::string& layer);
+    void setOverride(u32 id, const std::string& name, bool on); // of an object from a prefab (Prefab.h)
     u32 create(Entity e, u32 before = 0);                // id 0: the next free id. Returns the id (0: not created)
     void remove(u32 id);                                 // one object; its children go to the top level
     void removeSubtree(u32 id);                          // the object and everything under it, children first
@@ -44,6 +46,7 @@ public:
     bool applyOpen(const Op& op) { return apply(op); }   // part of the open step (a drag): commit() closes it
     bool applyStep(const Op& op);                        // one op as a step of its own (scripts, tests). false: dropped
     void replace(const Scene& next);                     // the whole scene becomes `next`, as ops (undo goes back)
+    void become(const Scene& next);                      // the same, only what differs: objects both have keep their place in the list
 
     // ---- Undo. Changes wait in a step until commit(); a brush stroke (painted file data the app swaps itself) is a step of its own
     void commit();
@@ -52,6 +55,9 @@ public:
     // One step back (undo) or forward (redo). false: nothing to do. A brush step sets *brush and leaves the swap to the caller
     bool step(bool back, int* brush);
     bool hasPending() const { return !m_pending.empty(); }
+    // The changes of the open step, for what follows from them before commit() (overrides of prefab instances)
+    std::vector<Op> pendingOps() const;
+    std::vector<Entity> pendingDeleted() const; // as they were
     // The steps of the History panel: "Cube: position 0 0 0 → 1 0 0", "+ Lamp", "- Tree (3)". The oldest first, stepsDone() of them applied
     std::vector<std::string> stepNames() const { return m_history.names(); }
     size_t stepsDone() const { return m_history.steps(true); }

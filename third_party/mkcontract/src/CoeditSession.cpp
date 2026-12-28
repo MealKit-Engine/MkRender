@@ -1,6 +1,7 @@
 #include "mkcontract/CoeditSession.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <charconv>
 
 namespace mkcontract::coedit {
@@ -52,7 +53,11 @@ bool safeAssetPath(std::string_view path) {
 Server::Server(const std::string& sceneText, std::string hash, uint32_t idBlock, std::string token)
     : m_hash(std::move(hash)), m_idBlock(idBlock ? idBlock : 1000), m_token(std::move(token)) {
     m_valid = m_doc.parse(sceneText, m_error);
-    for (uint32_t id : m_doc.ids()) m_nextIds = std::max(m_nextIds, id + 1);
+    for (uint32_t id : m_doc.ids()) {
+        m_nextIds = std::max(m_nextIds, id + 1);
+        // Nor the number of a prefab instance ("prefab <instance> ..."): the object that gave it its number may be gone
+        m_nextIds = std::max(m_nextIds, static_cast<uint32_t>(std::strtoul(m_doc.value(id, "prefab").c_str(), nullptr, 10)) + 1);
+    }
 }
 
 void Server::broadcast(std::vector<Out>& out, const std::string& line) const {

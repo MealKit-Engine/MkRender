@@ -1,0 +1,11 @@
+# MealKit third-party metadata ("key value" lines). tools\gen_notices.ps1 builds third_party/VERSIONS.txt and
+# THIRD_PARTY_NOTICES.txt from these files; tools\check_layout.ps1 checks them. Keys: docs/CODING_MODEL.md.
+name meshoptimizer
+version v1.3
+license MIT
+licenseFile LICENSE.md
+source https://github.com/zeux/meshoptimizer
+usedIn the scene editor (LODs of models in the view)
+inGame no
+kept src/
+why model optimization and LOD generation.

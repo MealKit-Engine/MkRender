@@ -77,7 +77,12 @@ bool setEntityLine(Scene& scene, Entity& e, const std::string& key, const std::s
         if (parent && (!scene.find(parent) || isDescendant(scene, parent, e.id))) return drop(why, "parent is not there or makes a cycle");
         e.parent = parent;
     } else if (key == "folder") e.folder = value;
-    else if (key == "model") e.model = value;
+    else if (key == "layer") e.layer = value;
+    else if (key == "prefab") {
+        if (!PrefabLink::parse(value, e.prefab)) return drop(why, "bad prefab link");
+    } else if (key.size() > 9 && key.compare(0, 9, "override ") == 0 && key.find(' ', 9) == std::string::npos) {
+        if (!e.hasOverride(key.substr(9))) e.overrides.push_back(key.substr(9));
+    } else if (key == "model") e.model = value;
     else if (key == "position" || key == "scale") {
         if (!readFloatList(value, v, 3)) return drop(why, "bad vector");
         (key == "position" ? e.position : e.scale) = {v[0], v[1], v[2]};
@@ -106,6 +111,9 @@ bool setEntityLine(Scene& scene, Entity& e, const std::string& key, const std::s
 bool unsetEntityLine(Entity& e, const std::string& key, std::string* why) {
     if (key == "parent") e.parent = 0;
     else if (key == "folder") e.folder.clear();
+    else if (key == "layer") e.layer.clear();
+    else if (key == "prefab") e.prefab = {};
+    else if (key.size() > 9 && key.compare(0, 9, "override ") == 0) std::erase(e.overrides, key.substr(9));
     else if (key == "model") e.model.clear();
     else if (key.size() > 6 && key.compare(0, 6, "field ") == 0) {
         const std::string path = key.substr(6);
@@ -485,6 +493,29 @@ void SceneEdit::setFolder(u32 id, const std::string& folder) {
     else apply({OpType::Set, id, "folder", folder, 0});
 }
 
+void SceneEdit::setLayer(u32 id, const std::string& layer) {
+    if (layer.empty()) apply({OpType::Unset, id, "layer", {}, 0});
+    else apply({OpType::Set, id, "layer", layer, 0});
+}
+
+void SceneEdit::setOverride(u32 id, const std::string& name, bool on) { apply({on ? OpType::Set : OpType::Unset, id, "override " + name, {}, 0}); }
+
+std::vector<Op> SceneEdit::pendingOps() const {
+    std::vector<Op> ops;
+    for (const Change& c : m_pending) ops.push_back(c.fwd);
+    return ops;
+}
+
+std::vector<Entity> SceneEdit::pendingDeleted() const {
+    std::vector<Entity> gone;
+    for (const Change& c : m_pending) {
+        Scene one;
+        std::string error;
+        if (c.fwd.type == OpType::Delete && readScene(c.inv.value, one, error, nullptr) && !one.entities.empty()) gone.push_back(std::move(one.entities.front()));
+    }
+    return gone;
+}
+
 u32 SceneEdit::create(Entity e, u32 before) {
     if (!e.id) e.id = allocateId ? allocateId() : m_scene.nextId;
     if (!e.id || m_scene.find(e.id)) return 0;
@@ -534,6 +565,26 @@ void SceneEdit::replace(const Scene& next) {
     }
     for (const Entity& e : next.entities)
         if (e.parent) setParent(e.id, e.parent);
+}
+
+void SceneEdit::become(const Scene& next) {
+    update(Environment(m_scene.environment), next.environment);
+    u32 after = 0; // from the last to the first: what a new object stands in front of is there already
+    for (size_t i = next.entities.size(); i-- > 0;) {
+        Entity e = next.entities[i];
+        if (!m_scene.find(e.id)) {
+            e.parent = 0;
+            create(e, after);
+        }
+        after = e.id;
+    }
+    for (const Entity& e : next.entities)
+        if (const Entity* now = m_scene.find(e.id)) update(Entity(*now), e);
+    std::vector<u32> gone;
+    for (const Entity& e : m_scene.entities)
+        if (!next.find(e.id)) gone.push_back(e.id);
+    for (const u32 id : gone)
+        if (m_scene.find(id)) remove(id);
 }
 
 // ---------------------------------------------------------------- Undo

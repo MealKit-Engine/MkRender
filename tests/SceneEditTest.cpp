@@ -33,7 +33,7 @@ int g_failures = 0;
     } while (0)
 
 const char* const kStart =
-    "# MealKit scene\n@format scene 5\n\n"
+    "# MealKit scene\n@format scene 6\n\n"
     "sun 0.4 0.8 0.3\nsunColor 1 0.95 0.85\nsky 0.18 0.36 0.85\ngroundColor 0.2 0.17 0.14\nfog 0.55 0.7 0.95 0.003\n"
     "post toneMapping true\npost punchy true\npost exposure 0\npost lut \npost bloomIntensity 0.25\npost bloomThreshold 1\npost bloomTint 1 1 1\n"
     "post vignette 0\npost vignetteSmoothness 0.5\npost grain 0\npost chromaticAberration 0\npost heightFogDensity 0\npost heightFogBase 0\n"
@@ -156,6 +156,11 @@ void testEveryKindOfChange() {
     b.frameEnd();
     b.edit.setParent(3, 1);
     b.edit.setFolder(3, {});
+    change(3, [](Entity& e) { e.layer = "Set dressing", e.prefab = {3, 1, "prefabs/my lamp.prefab"}, e.overrides = {"position"}; });
+    b.edit.setOverride(3, "field:range", true);
+    b.edit.setOverride(3, "position", false);
+    b.frameEnd();
+    CHECK(b.scene.find(3)->overrides == std::vector<std::string>{"field:range"} && b.scene.find(3)->prefab.file == "prefabs/my lamp.prefab");
     b.edit.setTransform(3, {{1, 1, 1}, {}, {1, 1, 1}});
     b.frameEnd();
     b.edit.move(7, 1); // the tilemap to the front
@@ -264,7 +269,7 @@ void testReplace() {
     Bench b;
     Scene other;
     std::string error;
-    CHECK(readScene("@format scene 5\n\nsun 1 0 0\nsunColor 1 1 1\nsky 0 0 1\ngroundColor 0 0 0\nfog 1 1 1 0\n"
+    CHECK(readScene("@format scene 6\n\nsun 1 0 0\nsunColor 1 1 1\nsky 0 0 1\ngroundColor 0 0 0\nfog 1 1 1 0\n"
                     "\nentity\nid 4\nname Z\nkind solid\nposition 1 1 1\nrotation 0 0 0 1\nscale 1 1 1\ncolor FFFFFFFF\nflags 0\nend\n"
                     "\nentity\nid 5\nname Y\nkind solid\nparent 4\nposition 2 2 2\nrotation 0 0 0 1\nscale 1 1 1\ncolor FFFFFFFF\nflags 0\nend\n",
                     other, error, nullptr));
@@ -306,7 +311,14 @@ void randomEdit(SceneEdit& edit, Scene& scene, std::mt19937& rng, int i) {
             if (id && (!parent || !isDescendant(scene, parent, id))) edit.setParent(id, parent);
             break;
         }
-        case 5: if (id) edit.setFolder(id, pick(2) ? "F" + std::to_string(rng() % 3) : std::string()); break;
+        case 5: { // the lines only the editor uses
+            const std::string some = pick(2) ? "F" + std::to_string(rng() % 3) : std::string();
+            if (!id) break;
+            if (pick(2)) edit.setFolder(id, some);
+            else if (pick(2)) edit.setLayer(id, some);
+            else edit.setOverride(id, pick(2) ? "position" : "field:mass", !some.empty());
+            break;
+        }
         case 6: { // create, sometimes under another object and in front of another
             Entity e;
             e.name = "new" + std::to_string(i);
@@ -690,9 +702,43 @@ void testPaintedFiles() {
     fs::remove_all(dir, ec);
 }
 
+// The scene becomes another one by its differences only: a new object in the middle of the list, one gone whose child stays, a value, the environment
+void testBecome() {
+    Scene scene;
+    SceneEdit edit(scene);
+    edit.setCheck(true);
+    for (const char* name : {"A", "B", "C", "D"}) {
+        Entity e;
+        e.name = name;
+        edit.create(e);
+    }
+    edit.setParent(4, 2);
+    edit.commit();
+    const std::string before = writeScene(scene);
+    Scene next = scene;
+    next.entities.erase(next.entities.begin() + 1); // B
+    next.find(4)->parent = 1;
+    next.find(1)->position.x = 5.0f;
+    Entity added;
+    added.id = 9;
+    added.name = "New";
+    added.parent = 3;
+    next.entities.insert(next.entities.begin() + 1, added);
+    next.environment.setPost("exposure", "1");
+    const size_t ops = edit.opsRecorded();
+    edit.become(next);
+    edit.commit();
+    CHECK(writeScene(scene) == writeScene(next));
+    CHECK(edit.opsRecorded() - ops <= 6); // not the whole scene again
+    CHECK(edit.verify() == 0);
+    int brush = -1;
+    CHECK(edit.step(true, &brush) && writeScene(scene) == before);
+}
+
 } // namespace
 
 int main() {
+    testBecome();
     testStepNames();
     std::printf("painted files\n");
     testPaintedFiles();

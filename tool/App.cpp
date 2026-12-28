@@ -1,6 +1,7 @@
 // MkRender window: setup, scene files, undo, selection, view state, preferences, camera, picking, terrain brush.
 #include "AppShared.h"
 #include "AssetOps.h"
+#include <stb_image.h>
 
 namespace mkrender::tool {
 
@@ -57,10 +58,68 @@ void App::setLightingModel(LightingModel model) {
     m_renderer->setLightingModel(model);
 }
 
+namespace {
+bool loadRampImage(const std::string& path, Image& out) {
+    std::string bytes;
+    int w = 0, h = 0, comp = 0;
+    if (!readText(path, bytes)) return false;
+    stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &w, &h, &comp, 4);
+    if (!pixels) return false;
+    out.width = static_cast<u32>(w);
+    out.height = static_cast<u32>(h);
+    out.rgba.assign(pixels, pixels + static_cast<size_t>(w) * h * 4);
+    stbi_image_free(pixels);
+    return true;
+}
+} // namespace
+
+void App::readLook() {
+    const std::string path = utf8Of(pathOf(m_project) / "mealkit.project");
+    std::ifstream in(pathOf(path), std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string before = m_look.lightingModel;
+    const bool first = m_lookTime == std::filesystem::file_time_type{};
+    m_look = parseProjectLook(text);
+    m_lookTime = fileTime(path);
+    // A model picked in the View menu stays until the project's own changes
+    if (first || before != m_look.lightingModel)
+        setLightingModel(m_look.lightingModel == "Toon" ? LightingModel::Toon : m_look.lightingModel == "Unlit" ? LightingModel::Unlit : LightingModel::Pbr);
+    applyLook();
+}
+
+void App::applyLook() {
+    applyProjectLook(m_gameLook ? m_look : ProjectLook{}, *m_renderer, m_lensEffects);
+    applyToonRamp();
+}
+
+void App::applyToonRamp() {
+    const std::string path = m_gameLook && !m_look.toonRamp.empty() ? m_assets.resolve(m_look.toonRamp) : std::string();
+    m_rampTime = path.empty() ? std::filesystem::file_time_type{} : fileTime(path);
+    Image ramp;
+    if (!path.empty() && !loadRampImage(path, ramp)) reportProblem("Toon ramp " + m_look.toonRamp + ": cannot read the image, the default 3 steps are used");
+    m_renderer->setToonRamp(ramp.width ? &ramp : nullptr);
+}
+
+void App::pollLook() {
+    if (m_project.empty() || m_time < m_lookCheck) return;
+    m_lookCheck = m_time + 1.0;
+    if (fileTime(utf8Of(pathOf(m_project) / "mealkit.project")) != m_lookTime) readLook();
+    else if (m_gameLook && !m_look.toonRamp.empty() && fileTime(m_assets.resolve(m_look.toonRamp)) != m_rampTime) applyToonRamp();
+}
+
 void App::projectOpened() {
+    m_lookTime = {}; // another project: its lighting model is taken
+
     mkcontract::readProject(m_project, m_info);
     if (m_remember && m_info.valid) mkcontract::addRecentProject(m_project);
     m_recovery.open(m_userDir, m_project);
+    m_prefabs = PrefabLibrary([this](const std::string& file, std::string& text) {
+        std::ifstream in(pathOf(m_assets.resolve(file)), std::ios::binary);
+        if (!in) return false;
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        return true;
+    });
+    m_prefabTimes.clear();
 }
 
 bool App::openProject(const std::string& dir) {
@@ -75,8 +134,7 @@ bool App::openProject(const std::string& dir) {
     projectOpened();
     m_assets.setAssetsDir(utf8Of(pathOf(m_project) / "assets"));
     reloadKinds();
-    const std::string model = projectSetting("lightingModel");
-    setLightingModel(model == "Toon" ? LightingModel::Toon : model == "Unlit" ? LightingModel::Unlit : LightingModel::Pbr);
+    readLook();
     m_view2d = projectSetting("view2d") == "true";
     if (m_view2d) { // face the XY plane around the origin
         m_yaw = m_pitch = 0.0f;
@@ -103,8 +161,7 @@ bool App::openFile(const std::string& path) {
                 projectOpened();
                 m_assets.setAssetsDir(utf8Of(p / "assets"));
                 reloadKinds();
-                const std::string model = projectSetting("lightingModel");
-                setLightingModel(model == "Toon" ? LightingModel::Toon : model == "Unlit" ? LightingModel::Unlit : LightingModel::Pbr);
+                readLook();
             }
             break;
         }
@@ -182,6 +239,8 @@ void App::newScene() {
     m_selectionHistory.clear();
     m_hidden.clear();
     m_locked.clear();
+    m_hiddenLayers.clear();
+    m_lockedLayers.clear();
     for (Bookmark& b : m_bookmarks) b = {};
     m_pivot = {};
     m_distance = 12.0f;
@@ -310,9 +369,13 @@ void App::requestQuit() { guarded(Pending::Quit); }
 
 // ---------------------------------------------------------------- Editing
 
-void App::endEditStep() { m_edit.commit(); }
+void App::endEditStep() {
+    markOverrides();
+    m_edit.commit();
+}
 
 void App::undo(bool redo) {
+    if (m_edit.hasPending()) endEditStep();
     int brush = -1;
     if (!m_edit.step(!redo, &brush)) return;
     if (brush >= 0) { // a brush stroke: swap the painted file's data
@@ -337,7 +400,7 @@ Entity App::makeEntity(const std::string& kind, const Vec3* at) {
     e.position = at ? *at : m_pivot;
     e.fields = defaultFields(kind);
     if (kind == kKindSpawn) e.color = rgba(255, 220, 90);
-    if (kind == kKindProbe || kind == kKindReverb) e.scale = {10, 5, 10};
+    if (kind == kKindProbe || kind == kKindReverb || kind == kKindPostArea) e.scale = {10, 5, 10};
     if (kind == kKindWater) e.scale = {8, 2, 8};
     if (kind == kKindTerrain) e.scale = {64, 8, 64};
     return e;
@@ -365,28 +428,12 @@ void App::createGroup(std::vector<Entity> copies) {
 }
 
 void App::duplicateSelected() {
-    const std::vector<u32> roots = selectedRoots();
-    if (roots.empty()) return;
-    std::vector<u32> newRoots;
-    for (u32 root : roots) {
-        const std::vector<u32> ids = subtree(m_scene, root);
-        const std::vector<u32> fresh = m_edit.reserveIds(ids.size()); // the scene's next ids, or this editor's block in a session
-        if (std::find(fresh.begin(), fresh.end(), 0u) != fresh.end()) {
-            coeditNotice("No free object ids from the host yet: try again in a moment");
-            return;
-        }
-        std::map<u32, u32> remap;
-        for (size_t i = 0; i < ids.size(); ++i) remap[ids[i]] = fresh[i];
-        std::vector<Entity> copies;
-        for (u32 id : ids) {
-            Entity e = *m_scene.find(id);
-            e.id = remap[id];
-            if (id != root) e.parent = remap[e.parent];
-            copies.push_back(std::move(e));
-        }
-        createGroup(std::move(copies));
-        newRoots.push_back(remap[root]);
-    }
+    std::vector<Entity> copies;
+    for (const u32 root : selectedRoots())
+        for (const u32 id : subtree(m_scene, root)) copies.push_back(*m_scene.find(id));
+    if (copies.empty()) return;
+    const std::vector<u32> newRoots = addCopies(std::move(copies));
+    if (newRoots.empty()) return;
     m_selection = newRoots;
     m_selected = newRoots.back();
 }
@@ -514,7 +561,7 @@ void App::dropToFloor() {
         f32 floor = 0.0f;
         bool found = false;
         for (const Entity& o : m_scene.entities) {
-            if (isSelected(o.id) || m_hidden.count(o.id) || isMarker(o) || isArea(o) || o.is(kKindScatter) || isDescendant(m_scene, o.id, id)) continue;
+            if (isSelected(o.id) || isHidden(o) || isMarker(o) || isArea(o) || o.is(kKindScatter) || isDescendant(m_scene, o.id, id)) continue;
             Vec3 olo, ohi;
             if (!worldBox(o, olo, ohi)) continue;
             if (ohi.x < lo.x || olo.x > hi.x || ohi.z < lo.z || olo.z > hi.z || ohi.y > lo.y + 0.01f) continue;
@@ -537,6 +584,7 @@ void App::loadViewState() {
     m_hidden.clear();
     m_locked.clear();
     for (Bookmark& b : m_bookmarks) b = {};
+    loadLayerState();
     const std::string path = viewStatePath();
     if (path.empty()) return;
     std::ifstream in(pathOf(path));
@@ -606,6 +654,7 @@ std::string prefsFile() {
 } // namespace
 
 void App::loadPrefs() {
+    if (!m_keepPrefs) return;
     const std::string path = prefsFile();
     if (path.empty()) return;
     std::ifstream in(pathOf(path));
@@ -622,6 +671,10 @@ void App::loadPrefs() {
         else if (key == "alwaysSnap") m_alwaysSnap = value == "true";
         else if (key == "markers") m_showMarkers = value != "false";
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
+        else if (key == "gameLook") m_gameLook = value != "false";
+        else if (key == "lensEffects") m_lensEffects = value == "true";
+        else if (key == "alignNormal") m_alignNormal = value != "false";
+        else if (key == "linkSavedPrefab") m_linkSaved = value != "false";
         else if (key == "thumbnails") m_showThumbs = value != "false";
         else if (number && key == "gridStep") m_gridStep = std::max(v, 0.01f);
         else if (number && key == "snapMove") m_snapMove = std::max(v, 0.001f);
@@ -632,6 +685,7 @@ void App::loadPrefs() {
 }
 
 void App::savePrefs() const {
+    if (!m_keepPrefs) return;
     const std::string path = prefsFile();
     if (path.empty()) return;
     std::ofstream out(pathOf(path), std::ios::binary);
@@ -639,7 +693,9 @@ void App::savePrefs() const {
     out << "grid " << (m_showGrid ? "true" : "false") << "\ngridStep " << floatText(m_gridStep) << "\nalwaysSnap " << (m_alwaysSnap ? "true" : "false")
         << "\nmarkers " << (m_showMarkers ? "true" : "false") << "\nsnapMove " << floatText(m_snapMove) << "\nsnapRotate " << floatText(m_snapRotate)
         << "\nsnapScale " << floatText(m_snapScale) << "\nautosaveMinutes " << floatText(m_autosaveMinutes)
-        << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false") << "\n";
+        << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false")
+        << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false")
+        << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
     for (const std::string& r : m_recent) out << "recent " << r << "\n";
 }
 
@@ -814,6 +870,8 @@ void App::frameSelected() {
     const Vec3 size = shape ? hi - lo : Vec3{1, 1, 1};
     const f32 radius = length(Vec3{size.x * t.scale.x, size.y * t.scale.y, size.z * t.scale.z}) * 0.5f;
     m_distance = std::clamp(radius / std::sin(m_fov * kDeg * 0.5f) * 1.2f, 1.0f, 1000.0f);
+    m_sideCenter = m_pivot;
+    m_sideHalf = std::max(radius * 1.5f, 0.5f);
 }
 
 // ---------------------------------------------------------------- View math
@@ -916,11 +974,22 @@ void App::mouseRay(f32 mx, f32 my, Vec3& eye, Vec3& dir) const {
     eye = cameraEye();
 }
 
-f32 App::rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed) {
+f32 App::rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed, Vec3* normal) {
     const Transform w = worldTransform(m_scene, e);
     if (e.is(kKindTerrain)) { // the heights, not the box
-    const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale, terrainLook(e));
-    return t.map ? raycastTerrain(*t.map, w.position, w.scale, eye, dir, 1e5f) : -1.0f;
+        const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale, terrainLook(e));
+        const f32 d = t.map ? raycastTerrain(*t.map, w.position, w.scale, eye, dir, 1e5f) : -1.0f;
+        if (d >= 0.0f && normal) { // the slope around the point
+            const Vec3 at = eye + dir * d;
+            const f32 step = std::max(w.scale.x / static_cast<f32>(t.map->size), 0.01f);
+            f32 left = at.y, right = at.y, back = at.y, front = at.y;
+            terrainHeightAt(*t.map, w.position, w.scale, at.x - step, at.z, &left);
+            terrainHeightAt(*t.map, w.position, w.scale, at.x + step, at.z, &right);
+            terrainHeightAt(*t.map, w.position, w.scale, at.x, at.z - step, &back);
+            terrainHeightAt(*t.map, w.position, w.scale, at.x, at.z + step, &front);
+            *normal = normalize(Vec3{left - right, 2.0f * step, back - front});
+        }
+        return d;
     }
     // Ray in the object's space (scale divided out)
     const Quat inv{-w.rotation.x, -w.rotation.y, -w.rotation.z, w.rotation.w};
@@ -929,17 +998,27 @@ f32 App::rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed) {
         return Vec3{r.x / (w.scale.x != 0 ? w.scale.x : 1), r.y / (w.scale.y != 0 ? w.scale.y : 1), r.z / (w.scale.z != 0 ? w.scale.z : 1)};
     };
     const Vec3 o = toLocal(eye - w.position), d = toLocal(dir);
+    const auto toWorldNormal = [&](Vec3 n) { // a scaled object's normals lean the other way
+        *normal = normalize(rotate(w.rotation, {n.x / (w.scale.x != 0 ? w.scale.x : 1), n.y / (w.scale.y != 0 ? w.scale.y : 1), n.z / (w.scale.z != 0 ? w.scale.z : 1)}));
+    };
     if (!e.model.empty() && !isArea(e) && !e.is(kKindTilemap) && !e.is(kKindSprite)) { // drawn as its model: its triangles
         const ModelEntry& m = m_assets.model(e.model);
         const bool mirrored = w.scale.x * w.scale.y * w.scale.z < 0.0f;
         if (m.ok && !m.pick.empty() && (posed || !m.skinned())) // dir has length 1, so the ray's t is the distance
-            return m.skinned() ? m.pick.raySkinned(o, d, posePalette(e, m), mirrored) : m.pick.ray(o, d, mirrored);
+        {
+            if (m.skinned()) return m.pick.raySkinned(o, d, posePalette(e, m), mirrored);
+            Vec3 n;
+            const f32 t = m.pick.ray(o, d, mirrored, normal ? &n : nullptr);
+            if (normal && t >= 0.0f) toWorldNormal(n);
+            return t;
+        }
     }
     // Everything else: slab test against its box
     Vec3 lo, hi;
     if (!entityBounds(e, lo, hi)) return -1.0f;
     f32 t0 = 0.0f, t1 = 1e30f;
     bool hit = true;
+    int side = 1; // the axis of the face the ray comes in through
     for (int a = 0; a < 3 && hit; ++a) {
         const f32 oa = (&o.x)[a], da = (&d.x)[a], la = (&lo.x)[a], ha = (&hi.x)[a];
         if (std::abs(da) < 1e-8f) {
@@ -948,11 +1027,16 @@ f32 App::rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed) {
         }
         f32 ta = (la - oa) / da, tb = (ha - oa) / da;
         if (ta > tb) std::swap(ta, tb);
-        t0 = std::max(t0, ta);
+        if (ta > t0) t0 = ta, side = a;
         t1 = std::min(t1, tb);
         hit = t0 <= t1;
     }
     if (!hit) return -1.0f;
+    if (normal) {
+        Vec3 n;
+        (&n.x)[side] = (&d.x)[side] > 0.0f ? -1.0f : 1.0f;
+        toWorldNormal(n);
+    }
     if (isArea(e) && t0 <= 0.0f) return -1.0f; // inside a volume: pick what's in it instead
     // t0 is in world units along dir (the local ray is the same ray, only rescaled per axis)
     const Vec3 hitLocal = o + d * t0;
@@ -963,7 +1047,7 @@ f32 App::rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed) {
 bool App::raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance) {
     distance = 1e30f;
     for (const Entity& e : m_scene.entities) {
-        if (e.id == skipId || m_hidden.count(e.id) || isMarker(e) || isArea(e) || e.is(kKindScatter) || e.is(kKindSprite)) continue;
+        if (e.id == skipId || isHidden(e) || isMarker(e) || isArea(e) || e.is(kKindScatter) || e.is(kKindSprite)) continue;
         const f32 d = rayEntity(e, eye, dir);
         if (d >= 0.0f && d < distance) distance = d;
     }
@@ -1028,7 +1112,7 @@ u32 App::pick(f32 mx, f32 my, f32* hitDistance) {
     u32 best = 0;
     f32 bestT = 1e30f;
     for (const Entity& e : m_scene.entities) {
-        if (m_hidden.count(e.id) || m_locked.count(e.id)) continue;
+        if (isHidden(e) || isLocked(e)) continue;
         const Transform w = worldTransform(m_scene, e);
         if (isMarker(e) || e.is(kKindScatter)) {
             if (!m_showMarkers) continue;
@@ -1049,7 +1133,7 @@ u32 App::pick(f32 mx, f32 my, f32* hitDistance) {
 
 // ---------------------------------------------------------------- Frame
 
-FrameParams App::frameParams() const {
+FrameParams App::frameParams(bool areas) const {
     FrameParams p;
     const Environment& env = m_scene.environment;
     p.viewport = m_view;
@@ -1081,12 +1165,18 @@ FrameParams App::frameParams() const {
     parseFloat(env.postValue("chromaticAberration"), post.chromaticAberration);
     p.lights = m_lights.data();
     p.lightCount = static_cast<u32>(m_lights.size());
+    p.waterAreas = m_waters.data();
+    p.waterAreaCount = static_cast<u32>(m_waters.size());
     p.environment = m_environmentId;
     p.environmentIntensity = env.hdriIntensity;
     p.environmentRotation = env.hdriRotation * kDeg;
     p.probes = m_probeList.data();
     p.probeCount = static_cast<u32>(std::min<size_t>(m_probeList.size(), kMaxReflectionProbes));
     post.lut = m_lutId;
+    if (areas && !m_postAreas.empty()) {
+        std::vector<PostArea> sorted = m_postAreas;
+        applyPostAreas(p, sorted);
+    }
     return p;
 }
 

@@ -2,12 +2,17 @@
 
 #include "Assets.h"
 #include "MatGraphPanel.h"
+#include "ProjectLook.h"
 #include "CoeditLink.h"
 #include "ComposeFile.h"
 #include "SceneEdit.h"
 #include "SceneFile.h"
 #include "SceneFilter.h"
 #include "Strings.h"
+#include "Prefab.h"
+#include "ViewTools.h"
+
+#include <mkrender/PostArea.h>
 
 #include "mkrender/DrawList.h"
 #include "mkrender/Renderer.h"
@@ -40,7 +45,7 @@ public:
     bool init(void* sdlWindow, Renderer& renderer);
     void shutdown();
     void frame(f64 dt); // between ImGui::NewFrame and ImGui::Render
-    FrameParams frameParams() const;
+    FrameParams frameParams(bool areas = true) const; // areas: with the post areas the camera is in (not for pictures taken from elsewhere)
     void fill(DrawList& list);
     // After the main view's DrawList::submit, before UI: reflection probe faces and the grading capture (offscreen targets)
     void renderOffscreen();
@@ -61,6 +66,7 @@ public:
     void coeditLeave();
     bool coeditActive() const { return m_coedit.active(); }
     void loadScript(const std::string& path);
+    void setKeepPrefs(bool on) { m_keepPrefs = on; } // before init. --script: starts with the defaults and leaves the user's settings alone
     void setEditCheck(bool on) { m_edit.setCheck(on); }       // --check-edits: compare the scene with the recorded edit ops every frame (on in debug builds)
     void setPixelInspect(i32 x, i32 y) { m_pixelInspect = true, m_pixelAutoX = x, m_pixelAutoY = y; } // --pixel x,y: reads that window pixel every frame
     std::string title() const;
@@ -160,6 +166,7 @@ private:
     void setHidden(const std::vector<u32>& ids, bool hidden);
     void setLocked(const std::vector<u32>& ids, bool locked);
     // Preferences (grid, snap, autosave, recent scenes) in the user's MkRender folder
+    bool m_keepPrefs = true;
     void loadPrefs();
     void savePrefs() const;
     void addRecent(const std::string& path);
@@ -178,6 +185,105 @@ private:
     void keepUnsaved();
     void recoverUnsaved(const std::vector<mkkit::RecoveryFile>& files);
     std::string sceneUsing(const std::vector<PaintedFile>& painted); // the first scene of the project that names one of them, "" if none
+    // ---- Editing tools of the view (AppViewTools.cpp)
+    // Copy and paste through the system clipboard, as text: also between scenes, projects and windows
+    void copySelected(bool cut);
+    bool paste(const Vec3* at = nullptr); // at: the first object comes there, else everything where it was copied from
+    std::vector<u32> addCopies(std::vector<Entity> copies); // ids and parents among themselves -> new objects; the top ones, empty: no ids yet
+    void replaceSelected(const std::string& asset);
+    // While a key is held: V drags a vertex of the selection onto another object's, N rests it on the surface under the mouse.
+    // Measuring stays on until Esc
+    enum class ViewTool { None, Vertex, Surface, Measure };
+    ViewTool viewTool() const;
+    bool viewToolInput(bool free); // true: the mouse belongs to the tool this frame
+    bool m_measuring = false;
+    int m_measured = 0; // points set: 0, 1 (the second follows the mouse) or 2
+    Vec3 m_measure[2];
+    bool m_alignNormal = true; // N turns the object's up to the surface
+    struct ToolDrag {
+        ViewTool tool = ViewTool::None;
+        Vec3 from;                                     // the vertex that was taken
+        std::vector<std::pair<u32, Transform>> start;  // the selected objects as they were, the primary (or what holds it) first
+    } m_toolDrag;
+    struct SurfaceHit {
+        Vec3 position, normal{0, 1, 0};
+    };
+    bool surfaceUnder(f32 mx, f32 my, bool skipSelected, SurfaceHit& out); // objects, else the y = 0 floor
+    bool nearestVertex(f32 mx, f32 my, int which, Vec3& out);              // within 14 pixels. which: 1 the selection's, -1 the others', 0 any
+    bool underSelection(const Entity& e) const;                            // selected or below something selected
+    void drawMeasure();
+    // What rotating and scaling turn about
+    enum class PivotMode { Object, Center, Custom };
+    PivotMode m_pivotMode = PivotMode::Object;
+    bool m_movePivot = false; // the gizmo moves the pivot, not the objects
+    Vec3 m_pivotPoint, m_dragPivot;
+    std::vector<u32> m_pivotFor; // the selection a custom pivot was set for
+    Vec3 gizmoPivot();
+    void setPivotMode(PivotMode mode);
+    // Layers: an object without one of its own is in its parent's. Which are hidden or locked: build/editor/<scene>.layers
+    std::set<std::string> m_hiddenLayers, m_lockedLayers;
+    std::string layerOf(const Entity& e) const;
+    bool isHidden(const Entity& e) const { return m_hidden.count(e.id) != 0 || (!m_hiddenLayers.empty() && m_hiddenLayers.count(layerOf(e)) != 0); }
+    bool isLocked(const Entity& e) const { return m_locked.count(e.id) != 0 || (!m_lockedLayers.empty() && m_lockedLayers.count(layerOf(e)) != 0); }
+    std::string layerStatePath() const;
+    void loadLayerState();
+    void saveLayerState() const;
+    void drawLayers();
+    bool layerPicker(const char* id, std::string& layer); // the scene's layers or a new name
+    std::vector<std::string> layerNames() const;
+    char m_newLayer[64] = {};
+    std::string m_layerRenaming;
+    char m_layerRename[64] = {};
+    // Top, front and side views in a panel: the scene straight on, objects picked and moved in them
+    void drawSideViews();
+    void prepareSideViews();
+    struct SidePicture {
+        mkrhi::RenderTarget target{};
+        bool visible = false, drawn = false;
+        SideView view;
+    } m_sides[3];
+    Vec3 m_sideCenter;
+    f32 m_sideHalf = 12.0f;
+    bool m_sideShown[3] = {true, true, true};
+    int m_sideNext = 0, m_sideDraw = -1; // the one drawn next, and the one renderOffscreen() draws this frame
+    int m_sideDrag = -1;                 // the view an object is dragged in
+    bool m_sideMoved = false;
+    Vec3 m_sideGrab;
+    std::vector<std::pair<u32, Transform>> m_sideStart;
+    DrawList m_sideList;
+    FrameParams m_sideFrame;
+    u32 pickSide(const SideAxes& axes, const SideView& view, f32 mx, f32 my);
+
+    // ---- Lights and the time of day (AppLights.cpp, Lights.h)
+    void drawLights();
+    void addSpotLight(const Vec3* at = nullptr);
+    void drawSpotCone(const Entity& e, unsigned color);
+    void drawSpotHandle();
+    bool m_spotDrag = false;
+    void drawTimeOfDay(Environment& env);
+    f32 m_dayHour = 12.0f, m_dayLatitude = 40.0f, m_dayNorth = 0.0f;
+    bool m_dayColors = true;
+    std::vector<PostArea> m_postAreas; // of the scene, for frameParams()
+
+    // ---- Prefab instances (AppPrefabs.cpp, Prefab.h)
+    PrefabLibrary m_prefabs;
+    std::map<std::string, std::filesystem::file_time_type> m_prefabTimes; // of the files m_prefabs has read
+    f64 m_prefabCheck = 0.0;
+    void pollPrefabs();         // the files changed: the instances follow, as one undo step
+    void updateInstances();
+    void markOverrides();       // before a step ends: values that now differ from the prefab get their override line
+    bool writePrefabFile(const std::string& file, const std::string& text); // and the prefabs that hold it
+    const Scene* prefabOf(const Entity& e); // nullptr with a notice: it can't be read
+    bool prefabBlocked(); // only the host of a co-edit session has the files
+    std::string overrideLabel(const Entity& e, const std::string& name);
+    void applyToPrefab(u32 id, const std::string& name); // "" : the whole instance
+    void revertToPrefab(u32 id, const std::string& name); // the same
+    void selectInstance();
+    void unpackSelected();
+    void drawPrefabInspector(const Entity& e);
+    void prefabMenuItems(const Entity& e);
+    bool m_linkSaved = true; // "Save selection as prefab" links the selection to it
+
     // Assets
     void drawAssets();
     void placeAsset(const std::string& path, Vec3 at);
@@ -267,7 +373,7 @@ private:
     bool isArea(const Entity& e) const;
     // Distance to e's surface, -1 if missed: a model's triangles, terrain heights, the box of everything else. posed: a skinned model
     // as its animation shows it now, else its box
-    f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false);
+    f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false, Vec3* normal = nullptr); // normal: of the surface, towards the eye
     const std::vector<BoneMatrix>& posePalette(const Entity& e, const ModelEntry& model); // the skin as drawn now
     bool raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance); // nearest solid surface (not markers, areas, scatter, sprites)
 
@@ -280,6 +386,7 @@ private:
 
     // Sprites (inspector): image picker, a sheet slicer over a picture of the whole image (click a cell), pivot presets
     void drawSpriteInspector(Entity& e);
+    bool picturePicker(const char* id, std::string& image); // combo with thumbnails
     bool imagePicker(Entity& e, const char* id); // image combo with thumbnails; true when the image changed
     void drawTilemapInspector(Entity& e);
     bool tilePaintActive() const;
@@ -434,6 +541,20 @@ private:
     f32 m_clickX = 0, m_clickY = 0;
 
     LightingModel m_lighting = LightingModel::Pbr;
+    // The project's look settings on the view (ProjectLook.h). Off: the renderer's plain look. Reread when mealkit.project changes
+    ProjectLook m_look;
+    bool m_gameLook = true;    // View > Game look
+    bool m_lensEffects = false; // View > Depth of field and motion blur
+    std::filesystem::file_time_type m_lookTime{}, m_rampTime{};
+    f64 m_lookCheck = 0.0;
+    void readLook();  // from the project file, with its lighting model
+    void applyLook(); // to the renderer
+    void applyToonRamp();
+    void pollLook();
+    bool m_fullDetail = false; // while a probe is baked: no LODs, nothing left out for its size or distance
+    // The mesh of a model at a place as the game picks it (LOD, too small to draw); kNoMesh: not drawn. lod: the level
+    MeshId modelMesh(const ModelEntry& model, Vec3 at, Vec3 scale, bool keep, u32& lod) const;
+    std::vector<WaterArea> m_waters; // the scene's water boxes: their current moves the sheets inside
     // View modes (the engine editor's: lit, wireframe, normals, LOD, overdraw, material features). The scene view only;
     // thumbnails, look dev, probe bakes and the grading capture always draw lit. A pill at the viewport's top left picks one
     DebugView m_debugView = DebugView::None;
@@ -465,7 +586,7 @@ private:
     void reportProblem(const std::string& what); // logged once
     std::string sceneStem() const;
     void addScene(DrawList& list); // objects, point lights
-    void fillScene(DrawList& list, bool highlight);
+    void fillScene(DrawList& list, bool highlight, bool fullDetail);
     // Probe baking and grading capture
     std::vector<u32> m_probeQueue;
     u32 m_probeFace = 0, m_probeSize = 0;

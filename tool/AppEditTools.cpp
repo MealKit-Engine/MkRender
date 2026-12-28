@@ -5,16 +5,18 @@ namespace mkrender::tool {
 void App::drawGizmo() {
     m_gizmoUsing = false;
     Entity* e = m_scene.find(m_selected);
-    if (!e || m_uiW < 2.0f || e->is(kKindScatter) || brushActive()) return;
+    if (!e || m_uiW < 2.0f || e->is(kKindScatter) || brushActive() || viewTool() != ViewTool::None) return;
     ImGuizmo::SetOrthographic(m_view2d);
     ImGuizmo::SetDrawlist(ImGui::GetBackgroundDrawList());
     ImGuizmo::SetRect(m_uiX, m_uiY, m_uiW, m_uiH);
     ImGuizmo::SetGizmoSizeClipSpace(0.13f);
     f32 matrix[16];
-    const Transform before = worldTransform(m_scene, *e);
+    Transform before = worldTransform(m_scene, *e);
+    if (!ImGuizmo::IsUsing()) m_dragPivot = gizmoPivot(); // a drag keeps the one it began with: the middle of a turning selection moves
+    before.position = m_dragPivot;
     compose(before, matrix);
-    ImGuizmo::OPERATION op = m_gizmo == Gizmo::Translate ? ImGuizmo::TRANSLATE : m_gizmo == Gizmo::Rotate ? ImGuizmo::ROTATE : ImGuizmo::SCALE;
-    if (isMarker(*e) && op == ImGuizmo::SCALE) op = ImGuizmo::TRANSLATE;
+    ImGuizmo::OPERATION op = m_gizmo == Gizmo::Translate || m_movePivot ? ImGuizmo::TRANSLATE : m_gizmo == Gizmo::Rotate ? ImGuizmo::ROTATE : ImGuizmo::SCALE;
+    if (isMarker(*e) && op == ImGuizmo::SCALE && m_selection.size() <= 1) op = ImGuizmo::TRANSLATE;
     if (m_view2d && op == ImGuizmo::ROTATE) op = ImGuizmo::ROTATE_Z; // 2D: turning on the plane only
     if (m_view2d && op == ImGuizmo::TRANSLATE) op = static_cast<ImGuizmo::OPERATION>(ImGuizmo::TRANSLATE_X | ImGuizmo::TRANSLATE_Y);
     const ImGuizmo::MODE mode = (m_gizmoLocal || op == ImGuizmo::SCALE) ? ImGuizmo::LOCAL : ImGuizmo::WORLD;
@@ -25,29 +27,40 @@ void App::drawGizmo() {
     if (ImGuizmo::Manipulate(&view.m[0][0], &proj.m[0][0], op, mode, matrix, nullptr, snapping ? snap : nullptr)) {
         Transform world;
         decompose(matrix, world);
-        setWorld(e->id, world);
-        m_eulerFor = 0;
-        // The other selected objects follow the primary one
-        const Quat dq = normalizeQuat(mul(world.rotation, conjugate(before.rotation)));
-        const Vec3 ratio{world.scale.x / (before.scale.x != 0 ? before.scale.x : 1), world.scale.y / (before.scale.y != 0 ? before.scale.y : 1),
-                         world.scale.z / (before.scale.z != 0 ? before.scale.z : 1)};
-        for (u32 id : selectedRoots()) {
-            Entity* other = m_scene.find(id);
-            if (!other || id == m_selected || isDescendant(m_scene, id, m_selected) || m_locked.count(id)) continue;
-            Transform w = worldTransform(m_scene, *other);
-            if (op == ImGuizmo::TRANSLATE) {
-                w.position += world.position - before.position;
-            } else if (op == ImGuizmo::ROTATE) {
-                w.position = world.position + rotate(dq, w.position - before.position);
-                w.rotation = normalizeQuat(mul(dq, w.rotation));
-            } else {
-                Vec3 local = rotate(conjugate(before.rotation), w.position - before.position);
-                local = {local.x * ratio.x, local.y * ratio.y, local.z * ratio.z};
-                w.position = before.position + rotate(before.rotation, local);
-                w.scale = {w.scale.x * ratio.x, w.scale.y * ratio.y, w.scale.z * ratio.z};
+        m_dragPivot = world.position;
+        if (m_movePivot || m_pivotMode == PivotMode::Custom) m_pivotPoint = world.position;
+        if (m_movePivot) {
+            m_pivotMode = PivotMode::Custom;
+        } else {
+            m_eulerFor = 0;
+            // Every selected object turns, scales and moves with the pivot
+            const Quat dq = normalizeQuat(mul(world.rotation, conjugate(before.rotation)));
+            const Vec3 ratio{world.scale.x / (before.scale.x != 0 ? before.scale.x : 1), world.scale.y / (before.scale.y != 0 ? before.scale.y : 1),
+                             world.scale.z / (before.scale.z != 0 ? before.scale.z : 1)};
+            for (u32 id : selectedRoots()) {
+                const Entity* other = m_scene.find(id);
+                if (!other || (id != m_selected && isLocked(*other))) continue;
+                Transform w = worldTransform(m_scene, *other);
+                if (id == m_selected && m_pivotMode == PivotMode::Object) {
+                    w = world; // exactly what the gizmo shows
+                } else if (op == ImGuizmo::SCALE) {
+                    Vec3 local = rotate(conjugate(before.rotation), w.position - before.position);
+                    local = {local.x * ratio.x, local.y * ratio.y, local.z * ratio.z};
+                    w.position = world.position + rotate(before.rotation, local);
+                    if (!isMarker(*other)) w.scale = {w.scale.x * ratio.x, w.scale.y * ratio.y, w.scale.z * ratio.z};
+                } else if (op == ImGuizmo::TRANSLATE) {
+                    w.position += world.position - before.position;
+                } else {
+                    w.position = world.position + rotate(dq, w.position - before.position);
+                    w.rotation = normalizeQuat(mul(dq, w.rotation));
+                }
+                setWorld(id, w);
             }
-            setWorld(id, w);
         }
+    }
+    if (m_movePivot) { // told apart from moving the object
+        f32 x, y;
+        if (project(gizmoPivot(), x, y)) ImGui::GetBackgroundDrawList()->AddCircle({x, y}, 8.0f, IM_COL32(255, 200, 60, 255), 0, 2.0f);
     }
     m_gizmoUsing = ImGuizmo::IsUsing() || ImGuizmo::IsOver();
 }
@@ -63,7 +76,8 @@ void App::viewportInput() {
     }
     const bool picking = m_pixelInspect && free; // the pixel inspector takes the left button: no selecting, brushes or tile paint
     if (picking && (ImGui::IsMouseDown(ImGuiMouseButton_Left)) && !m_gizmoUsing) samplePixel(mouse.x, mouse.y, false);
-    const bool brushing = brushInput(free && !m_pixelInspect) || m_brushStroke || tilePaintInput(free && !m_pixelInspect) || m_tileStroke;
+    const bool tool = viewToolInput(free && !m_pixelInspect);
+    const bool brushing = tool || brushInput(free && !m_pixelInspect) || m_brushStroke || tilePaintInput(free && !m_pixelInspect) || m_tileStroke;
     if (free && !m_pixelInspect && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !m_gizmoUsing && !m_handleUsing && !brushing && !(io.KeyAlt && (brushActive() || tilePaintActive()))) {
         m_clickCandidate = true;
         m_clickX = mouse.x;
@@ -79,7 +93,7 @@ void App::viewportInput() {
             const f32 x0 = std::min(m_clickX, mouse.x), x1 = std::max(m_clickX, mouse.x), y0 = std::min(m_clickY, mouse.y), y1 = std::max(m_clickY, mouse.y);
             if (!toggle) clickSelect(0, false);
             for (const Entity& e : m_scene.entities) {
-                if (m_hidden.count(e.id) || m_locked.count(e.id)) continue;
+                if (isHidden(e) || isLocked(e)) continue;
                 f32 x, y;
                 if (project(worldTransform(m_scene, e).position, x, y) && x >= x0 && x <= x1 && y >= y0 && y <= y1 && !isSelected(e.id)) clickSelect(e.id, true);
             }
@@ -168,10 +182,8 @@ constexpr PivotPreset kPivots[9] = {{trn("Top left"), 0.0f, 1.0f},    {trn("Top"
                                     {trn("Bottom left"), 0.0f, 0.0f}, {trn("Bottom"), 0.5f, 0.0f}, {trn("Bottom right"), 1.0f, 0.0f}};
 } // namespace
 
-bool App::imagePicker(Entity& e, const char* id) {
-    const std::string image = e.field("image");
+bool App::picturePicker(const char* id, std::string& image) {
     bool changed = false;
-    row(tr("Image"));
     if (ImGui::BeginCombo(id, image.empty() ? tr("(none)") : image.c_str(), ImGuiComboFlags_HeightLarge)) {
         static char search[64];
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -179,12 +191,13 @@ bool App::imagePicker(Entity& e, const char* id) {
         ImGui::InputTextWithHint("##search", tr("Search"), search, sizeof(search));
         const std::string s = lower(search);
         const f32 side = ImGui::GetTextLineHeight() * 1.6f;
+        if (ImGui::Selectable(tr("(none)"), image.empty())) image.clear(), changed = true;
         for (const std::string& f : m_assets.files(".png")) {
             if (!s.empty() && lower(f).find(s) == std::string::npos) continue;
             ImGui::PushID(f.c_str());
             const ImVec2 at = ImGui::GetCursorScreenPos();
             if (ImGui::Selectable("##pick", f == image, 0, {0.0f, side})) {
-                e.setField("image", f);
+                image = f;
                 changed = true;
             }
             ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -197,6 +210,14 @@ bool App::imagePicker(Entity& e, const char* id) {
         ImGui::EndCombo();
     }
     return changed;
+}
+
+bool App::imagePicker(Entity& e, const char* id) {
+    std::string image = e.field("image");
+    row(tr("Image"));
+    if (!picturePicker(id, image)) return false;
+    e.setField("image", image);
+    return true;
 }
 
 void App::drawSpriteInspector(Entity& e) {
@@ -518,7 +539,7 @@ void App::drawFieldHandles() {
     m_handleUsing = false;
     Entity* e = m_scene.find(m_selected);
     const KindInfo* kind = e ? findKind(e->kind) : nullptr;
-    if (!e || !kind || m_uiW < 2.0f || m_hidden.count(e->id) || brushActive()) {
+    if (!e || !kind || m_uiW < 2.0f || isHidden(*e) || brushActive() || viewTool() != ViewTool::None) {
         m_radiusDrag.clear();
         return;
     }
@@ -606,7 +627,7 @@ void App::drawPathHandles() {
     m_pathDelete = false;
     m_pathHot = -1;
     Entity* e = m_scene.find(m_selected);
-    if (!e || !e->is(kKindPath) || m_uiW < 2.0f || m_hidden.count(e->id) || brushActive() || m_selection.size() > 1) {
+    if (!e || !e->is(kKindPath) || m_uiW < 2.0f || isHidden(*e) || brushActive() || viewTool() != ViewTool::None || m_selection.size() > 1) {
         m_pathDrag = -1;
         return;
     }

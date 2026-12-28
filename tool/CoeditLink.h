@@ -38,6 +38,7 @@ public:
 
     Mode mode() const { return m_mode; }
     bool active() const { return m_mode != Mode::Off; }
+    bool joined() const { return m_mode == Mode::Join; } // in somebody else's session
     bool lan() const { return m_lan; }
     bool reconnecting() const { return m_mode == Mode::Join && !m_link.open(); }
     uint16_t port() const { return m_port; }

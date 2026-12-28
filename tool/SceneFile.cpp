@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 
 namespace mkrender::tool {
@@ -73,6 +74,22 @@ std::string Entity::field(const std::string& key) const {
     for (const auto& [k, v] : fields)
         if (k == key) return v;
     return {};
+}
+
+bool Entity::hasOverride(const std::string& name) const { return std::find(overrides.begin(), overrides.end(), name) != overrides.end(); }
+
+std::string PrefabLink::text() const { return std::to_string(instance) + " " + std::to_string(item) + " " + file; }
+
+bool PrefabLink::parse(const std::string& text, PrefabLink& out) {
+    char* end = nullptr;
+    PrefabLink link;
+    link.instance = static_cast<u32>(std::strtoul(text.c_str(), &end, 10));
+    if (*end != ' ') return false;
+    link.item = static_cast<u32>(std::strtoul(end, &end, 10));
+    if (*end != ' ' || !end[1] || !link.instance || !link.item) return false;
+    link.file = end + 1;
+    out = std::move(link);
+    return true;
 }
 
 void Entity::setField(const std::string& key, const std::string& value) {
@@ -248,6 +265,9 @@ std::string entitiesText(const std::vector<Entity>& entities) {
         out += "\nentity\nid " + std::to_string(e.id) + "\nname " + e.name + "\nkind " + e.kind + "\n";
         if (e.parent) out += "parent " + std::to_string(e.parent) + "\n";
         if (!e.folder.empty()) out += "folder " + e.folder + "\n";
+        if (!e.layer.empty()) out += "layer " + e.layer + "\n";
+        if (e.prefab) out += "prefab " + e.prefab.text() + "\n";
+        for (const std::string& name : e.overrides) out += "override " + name + "\n";
         line(out, "position", floatsText(&e.position.x, 3));
         line(out, "rotation", floatsText(&e.rotation.x, 4));
         line(out, "scale", floatsText(&e.scale.x, 3));
@@ -272,6 +292,9 @@ std::vector<std::pair<std::string, std::string>> entityLines(const Entity& e) {
     lines.emplace_back("kind", e.kind);
     if (e.parent) lines.emplace_back("parent", std::to_string(e.parent));
     if (!e.folder.empty()) lines.emplace_back("folder", e.folder);
+    if (!e.layer.empty()) lines.emplace_back("layer", e.layer);
+    if (e.prefab) lines.emplace_back("prefab", e.prefab.text());
+    for (const std::string& name : e.overrides) lines.emplace_back("override " + name, std::string());
     lines.emplace_back("position", floatsText(&e.position.x, 3));
     lines.emplace_back("rotation", floatsText(&e.rotation.x, 4));
     lines.emplace_back("scale", floatsText(&e.scale.x, 3));
@@ -307,7 +330,31 @@ Transform combineTransforms(const Transform& parent, const Transform& local) {
             {parent.scale.x * local.scale.x, parent.scale.y * local.scale.y, parent.scale.z * local.scale.z}};
 }
 
-std::string writePrefab(const Scene& scene, const std::vector<u32>& roots) {
+void relinkCopies(std::vector<Entity>& copies, const Scene& from) {
+    using Key = std::pair<u32, std::string>;
+    std::map<Key, size_t> there, here;
+    std::map<Key, u32> numbers;
+    for (const Entity& e : from.entities)
+        if (e.prefab) ++there[{e.prefab.instance, e.prefab.file}];
+    for (const Entity& e : copies)
+        if (e.prefab) {
+            const Key key{e.prefab.instance, e.prefab.file};
+            ++here[key];
+            numbers.try_emplace(key, e.id);
+        }
+    for (Entity& e : copies) {
+        if (!e.prefab) continue;
+        const Key key{e.prefab.instance, e.prefab.file};
+        if (here[key] >= there[key]) {
+            e.prefab.instance = numbers[key];
+        } else {
+            e.prefab = {};
+            e.overrides.clear();
+        }
+    }
+}
+
+std::vector<Entity> copyOut(const Scene& scene, const std::vector<u32>& roots) {
     std::vector<u32> ids;
     for (const Entity& e : scene.entities)
         for (u32 root : roots)
@@ -315,10 +362,6 @@ std::string writePrefab(const Scene& scene, const std::vector<u32>& roots) {
                 ids.push_back(e.id);
                 break;
             }
-    const Entity* first = roots.empty() ? nullptr : scene.find(roots.front());
-    if (ids.empty() || !first) return {};
-    Vec3 origin = worldTransform(scene, *first).position;
-    origin.y = 0.0f; // heights above the y = 0 floor are kept
     const auto newId = [&](u32 id) { return static_cast<u32>(std::find(ids.begin(), ids.end(), id) - ids.begin()) + 1; };
     std::vector<Entity> entities;
     for (u32 id : ids) {
@@ -327,17 +370,47 @@ std::string writePrefab(const Scene& scene, const std::vector<u32>& roots) {
         e.id = newId(id);
         if (std::find(roots.begin(), roots.end(), id) != roots.end()) {
             const Transform world = worldTransform(scene, source);
-            e.position = world.position - origin;
+            e.position = world.position;
             e.rotation = world.rotation;
             e.scale = world.scale;
             e.parent = 0;
-            e.folder.clear();
         } else {
             e.parent = newId(source.parent);
         }
         entities.push_back(std::move(e));
     }
-    return "# MealKit prefab. Placed in scenes as copies from the editor's [Assets] window\n@format prefab 1\n" + entitiesText(entities);
+    relinkCopies(entities, scene);
+    return entities;
+}
+
+std::string writePrefab(const std::vector<Entity>& entities) {
+    return "# MealKit prefab. Placed in scenes from MkRender's Assets panel\n@format prefab " + std::to_string(kPrefabFormatVersion) + "\n" + entitiesText(entities);
+}
+
+std::string writePrefab(const Scene& scene, const std::vector<u32>& roots) {
+    const Entity* first = roots.empty() ? nullptr : scene.find(roots.front());
+    if (!first) return {};
+    Vec3 origin = worldTransform(scene, *first).position;
+    origin.y = 0.0f; // heights above the y = 0 floor are kept
+    std::vector<Entity> entities = copyOut(scene, roots);
+    for (Entity& e : entities) {
+        e.layer.clear(); // where it stands in a scene's lists isn't the prefab's
+        if (e.parent) continue;
+        e.position = e.position - origin;
+        e.folder.clear();
+    }
+    return writePrefab(entities);
+}
+
+bool readPrefab(std::string text, Scene& out, std::string& error) {
+    const size_t at = text.find("@format prefab");
+    if (at == std::string::npos) {
+        error = "not a prefab file";
+        return false;
+    }
+    const size_t end = text.find('\n', at);
+    text.replace(at, end == std::string::npos ? std::string::npos : end - at, "@format scene " + std::to_string(kSceneFormatVersion));
+    return readScene(text, out, error, nullptr);
 }
 
 bool loadPrefab(const std::string& path, Scene& out, std::string& error) {
@@ -346,18 +419,10 @@ bool loadPrefab(const std::string& path, Scene& out, std::string& error) {
         error = "cannot open " + path;
         return false;
     }
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const size_t at = text.find("@format prefab");
-    if (at == std::string::npos) {
-        error = "not a prefab file";
-        return false;
-    }
-    const size_t end = text.find('\n', at);
-    text.replace(at, end == std::string::npos ? std::string::npos : end - at, "@format scene 5");
-    return readScene(text, out, error, nullptr);
+    return readPrefab(std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()), out, error);
 }
 
-std::vector<u32> placePrefab(Scene& scene, const Scene& prefab, const Transform& at, const std::vector<u32>& ids) {
+std::vector<u32> placePrefab(Scene& scene, const Scene& prefab, const Transform& at, const std::vector<u32>& ids, const std::string& file) {
     std::vector<std::pair<u32, u32>> remap;
     for (size_t i = 0; i < prefab.entities.size(); ++i) remap.push_back({prefab.entities[i].id, i < ids.size() ? ids[i] : scene.nextId++});
     const auto mapped = [&](u32 id) {
@@ -366,20 +431,30 @@ std::vector<u32> placePrefab(Scene& scene, const Scene& prefab, const Transform&
         return 0u;
     };
     std::vector<u32> roots;
+    std::vector<Entity> placed;
     for (const Entity& source : prefab.entities) {
         Entity e = source;
         e.id = mapped(source.id);
         if (source.parent) {
             e.parent = mapped(source.parent);
         } else {
-            const Transform placed = combineTransforms(at, {source.position, source.rotation, source.scale});
-            e.position = placed.position;
-            e.rotation = placed.rotation;
-            e.scale = placed.scale;
+            const Transform world = combineTransforms(at, {source.position, source.rotation, source.scale});
+            e.position = world.position;
+            e.rotation = world.rotation;
+            e.scale = world.scale;
             roots.push_back(e.id);
         }
-        scene.entities.push_back(std::move(e));
+        placed.push_back(std::move(e));
     }
+    if (file.empty()) {
+        relinkCopies(placed, prefab); // a plain copy: what the prefab itself placed keeps its links
+    } else {
+        for (size_t i = 0; i < placed.size(); ++i) {
+            placed[i].prefab = {placed.front().id, prefab.entities[i].id, file};
+            placed[i].overrides.clear();
+        }
+    }
+    for (Entity& e : placed) scene.entities.push_back(std::move(e));
     return roots;
 }
 
@@ -426,6 +501,14 @@ bool readScene(const std::string& text, Scene& out, std::string& error, std::vec
             if (key == "id") e.id = static_cast<u32>(std::strtoul(rest.c_str(), nullptr, 10));
             else if (key == "parent") e.parent = static_cast<u32>(std::strtoul(rest.c_str(), nullptr, 10));
             else if (key == "folder") e.folder = rest;
+            else if (key == "layer") e.layer = rest;
+            else if (key == "prefab") {
+                if (!PrefabLink::parse(rest, e.prefab)) warn("a prefab link that can't be read dropped");
+            }
+            else if (key == "override") {
+                ok = !rest.empty() && rest.find(' ') == std::string::npos;
+                if (ok && !e.hasOverride(rest)) e.overrides.push_back(rest);
+            }
             else if (key == "name") e.name = rest;
             else if (key == "kind") {
                 ok = validKindName(rest.c_str());
@@ -481,6 +564,7 @@ bool readScene(const std::string& text, Scene& out, std::string& error, std::vec
     for (const Entity& ent : scene.entities) maxId = std::max(maxId, ent.id);
     for (Entity& ent : scene.entities)
         if (ent.id == 0) ent.id = ++maxId;
+    for (const Entity& ent : scene.entities) maxId = std::max(maxId, ent.prefab.instance); // also not the number of an instance whose first object is gone
     scene.nextId = maxId + 1;
     for (Entity& ent : scene.entities) { // missing parents or cycles go to the top level, like the engine
         if (!ent.parent) continue;
@@ -544,13 +628,41 @@ std::vector<KindInfo> builtinKindList() {
         info.cosmetic = cosmetic;
         return info;
     };
+    // With their fields, like the project's kinds file has them (engine scene/Scene.h PointLightFields, PostAreaFields)
+    const auto field = [](const char* path, const char* type, const char* value, const char* label, const char* hint = "") {
+        KindField f;
+        f.path = path, f.type = type, f.value = value, f.label = label, f.hint = hint;
+        return f;
+    };
+    KindInfo light = k(kKindPointLight, "Point light", true, false, true);
+    light.fields = {field("color", "color", "#FFD6A0", "Light color"), field("intensity", "float", "3", "Intensity"),
+                    field("range", "float", "6", "Range (m)", "gizmo=radius"),
+                    field("spotAngle", "float", "0", "Spot cone half angle (degrees, 0 = point light; points along the object's +z)"),
+                    field("spotSoftness", "float", "0.3", "Spot edge softness (0..1 of the angle)"),
+                    field("lightSize", "float", "0", "Light radius for soft shadow edges (m, 0 = fixed filter; costs more per lit pixel)"),
+                    field("castShadow", "bool", "false", "Casts shadows (needs shadowLocalSlots > 0 in the project settings; a spot takes 1 shadow tile, a point light 6)"),
+                    field("cookie", "string", "", "Picture the light shines through (PNG relative to assets, spots only)")};
+    KindInfo postArea = k(kKindPostArea, "Post area", false, true, true);
+    postArea.fields = {field("priority", "int", "0", "Priority (where areas overlap the higher one wins)", "group=Area"),
+                       field("blend", "float", "2", "Blend distance around the box (m)"),
+                       field("useExposure", "bool", "false", "Set the exposure", "group=Exposure"), field("exposure", "float", "0", "Exposure (EV)"),
+                       field("useBloom", "bool", "false", "Set the bloom", "group=Bloom"), field("bloomIntensity", "float", "0.25", "Bloom intensity"),
+                       field("bloomThreshold", "float", "1", "Bloom threshold"), field("bloomTint", "color", "#FFFFFF", "Bloom tint"),
+                       field("useLens", "bool", "false", "Set vignette, grain and chromatic aberration", "group=Lens"), field("vignette", "float", "0", "Vignette"),
+                       field("vignetteSmoothness", "float", "0.5", "Vignette start"), field("grain", "float", "0", "Film grain"),
+                       field("chromaticAberration", "float", "0", "Chromatic aberration"),
+                       field("useFog", "bool", "false", "Set the fog", "group=Fog"), field("fogColor", "color", "#C3DAF9", "Fog color"),
+                       field("fogDensity", "float", "0.003", "Fog density"),
+                       field("useHeightFog", "bool", "false", "Set the height fog", "group=Height fog"), field("heightFogDensity", "float", "0", "Height fog density (per m at the base height)"),
+                       field("heightFogBase", "float", "0", "Height fog base height (m)"), field("heightFogFalloff", "float", "0.5", "Height fog falloff (per m above the base)"),
+                       field("heightFogMaxOpacity", "float", "0.92", "Height fog max opacity (0..1)")};
     return {k(kKindSolid, "Solid box", false, false, false),       k(kKindDecoration, "Decoration (no collision)", false, false, true),
             k(kKindSpawn, "Spawn point", true, false, false),      k(kKindProbe, "Reflection probe", false, true, true),
-            k(kKindPointLight, "Point light", true, false, true),  k(kKindReverb, "Reverb zone", false, true, true),
+            light,                                                k(kKindReverb, "Reverb zone", false, true, true),
             k(kKindCamera, "Virtual camera", true, false, true),   k(kKindTerrain, "Terrain", false, false, false),
             k(kKindScatter, "Scatter layer", false, false, true),  k(kKindSprite, "Sprite", false, false, true),
             k(kKindTilemap, "Tilemap", false, false, false),       k(kKindPath, "Path", true, false, false),
-            k(kKindWater, "Water volume", false, true, false)};
+            k(kKindWater, "Water volume", false, true, false),     postArea};
 }
 
 std::vector<KindInfo>& kindList() {
@@ -811,7 +923,6 @@ std::string formatPathPoints(const std::vector<Vec3>& points) {
 namespace {
 
 TextFields builtinDefaults(const std::string& kind) {
-    if (kind == kKindPointLight) return {{"color", "#FFD6A0"}, {"intensity", "3"}, {"range", "6"}};
     if (kind == kKindReverb) return {{"roomSize", "0.6"}, {"damping", "0.5"}, {"wet", "0.35"}, {"width", "1"}, {"fade", "0.8"}};
     if (kind == kKindTerrain) // engine scene::TerrainFields (look fields: layered material and splat map)
         return {{"heightmap", ""}, {"layers", ""},      {"splatmap", ""},  {"tiling0", "4"},     {"tiling1", "4"},    {"tiling2", "4"},

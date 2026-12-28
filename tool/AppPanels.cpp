@@ -1,5 +1,6 @@
 // MkRender window: Hierarchy, Inspector, Composition, Environment, Stats, viewport overlay.
 #include "AppShared.h"
+#include "Lights.h"
 
 namespace mkrender::tool {
 void App::drawHierarchy() {
@@ -18,7 +19,7 @@ void App::drawHierarchy() {
         if (!filter.empty())
             for (const Entity& e : m_scene.entities) {
                 const KindInfo* kind = findKind(e.kind);
-                if (filter.matches({e.name, e.kind, kind ? kind->label : std::string(), m_hidden.count(e.id) != 0, m_locked.count(e.id) != 0, m_badges.count(e.id) != 0}))
+                if (filter.matches({e.name, e.kind, kind ? kind->label : std::string(), isHidden(e), isLocked(e), m_badges.count(e.id) != 0}))
                     found.push_back(e.id);
             }
         const int shown = static_cast<int>(filter.empty() ? m_scene.entities.size() : found.size());
@@ -166,6 +167,10 @@ void App::drawFields(Entity& e) {
                     if (ImGui::Selectable(name.c_str(), name == value)) value = name;
                 ImGui::EndCombo();
             }
+        } else if (key == "cookie" && e.is(kKindPointLight)) {
+            const float width = form::label(kf && !kf->label.empty() ? kf->label.c_str() : key.c_str(), key.c_str());
+            ImGui::SetNextItemWidth(std::max(width - removeWidth, 1.0f));
+            picturePicker("##v", value);
         } else {
             mkkit::Property p = fieldProperty(e.kind, key, value);
             p.values = {value};
@@ -221,6 +226,7 @@ void App::drawManyInspector() {
     row(named("kind", tr("Kind"), Type::ReadOnly), [](const Entity& e) { return e.kind; }, [](Entity&, const std::string&) {});
     if (std::none_of(all.begin(), all.end(), [](const Entity& e) { return e.parent != 0; }))
         row(named("folder", tr("Folder"), Type::Text), [](const Entity& e) { return e.folder; }, [](Entity& e, const std::string& v) { e.folder = v; });
+    row(named("layer", tr("Layer"), Type::Text), [](const Entity& e) { return e.layer; }, [](Entity& e, const std::string& v) { e.layer = v; });
 
     form::section(tr("Transform (parent-relative)"));
     mkkit::Property position = named("position", tr("Position"), Type::Vec3), rotation = named("rotation", tr("Rotation"), Type::Vec3), scale = named("scale", tr("Scale"), Type::Vec3);
@@ -348,6 +354,10 @@ void App::drawInspector() {
                 row(tr("Folder"));
                 inputString("##folder", e.folder);
             }
+
+            row(tr("Layer"));
+            layerPicker("##layer", e.layer);
+            drawPrefabInspector(*found);
 
             form::section(tr("Transform (parent-relative)"));
             row(tr("Position"));
@@ -619,6 +629,7 @@ void App::drawEnvironment() {
     if (ImGui::Begin(panelTitle(kIconBrightness, "Environment").c_str(), open)) {
         Environment env = m_scene.environment; // the widgets edit this copy; update() turns what changed into edit ops
         const Environment base = env;
+        drawTimeOfDay(env);
         form::section(tr("Sun"));
         const Vec3 d = normalize(env.sunDirection);
         f32 azimuth = std::atan2(d.x, d.z) / kDeg, elevation = std::asin(std::clamp(d.y, -1.0f, 1.0f)) / kDeg;
@@ -801,7 +812,7 @@ void App::drawOverlay() {
         }
     }
     for (const Entity& e : m_scene.entities) {
-        if (m_hidden.count(e.id)) continue;
+        if (isHidden(e)) continue;
         const Transform w = worldTransform(m_scene, e);
         const bool selected = isSelected(e.id);
         if (e.is(kKindCamera) && (m_showMarkers || selected)) { // frustum: looks along +z of the object
@@ -870,7 +881,8 @@ void App::drawOverlay() {
                 parseColorText(e.field("color"), c);
                 color = IM_COL32(c[0], c[1], c[2], 240);
                 glyph = "L";
-                if (selected && !findKindField(e.kind, "range")) { // range circle on the ground plane (with a kinds file: the range handle)
+                if (selected) drawSpotCone(e, color);
+                if (selected && !isSpot(e) && !findKindField(e.kind, "range")) { // range circle on the ground plane (with a kinds file: the range handle)
                     f32 range = 6.0f;
                     parseFloat(e.field("range"), range);
                     ImVec2 prev{};
@@ -921,6 +933,8 @@ void App::drawViewportMenu() {
     const bool any = m_selected != 0;
     ImGui::Separator();
     if (menuItem(kIconFrame, tr("Frame selection"), keysOf("Frame selection").c_str(), false, any)) frameSelected();
+    if (menuItem(kIconCopy, tr("Copy"), keysOf("Copy").c_str(), false, any)) copySelected(false);
+    if (menuItem(kIconPaste, tr("Paste here"))) paste(&m_menuPoint);
     if (menuItem(kIconCopy, tr("Duplicate"), keysOf("Duplicate").c_str(), false, any)) duplicateSelected();
     if (menuItem(kIconDelete, tr("Delete"), keysOf("Delete").c_str(), false, any)) deleteSelected();
     if (menuItem(kIconHide, tr("Hide"), keysOf("Hide").c_str(), false, any)) setHidden(m_selection, true);

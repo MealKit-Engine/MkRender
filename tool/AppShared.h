@@ -218,6 +218,8 @@ inline bool parseVec3(const std::string& text, Vec3& v) {
     return static_cast<bool>(in >> v.x >> v.y >> v.z);
 }
 
+inline constexpr u32 kSideSize = 1024; // a side view's target, pixels: the picture fills it and is stretched back to the view's shape
+
 inline bool inputString(const char* label, std::string& value) {
     char buf[512];
     std::snprintf(buf, sizeof(buf), "%s", value.c_str());
@@ -253,6 +255,13 @@ inline void saveCapture(const Image& image, void* user) {
 
 inline const SDL_DialogFileFilter kSceneFilters[] = {{"Scene", "scene"}, {"glTF model", "gltf;glb"}};
 
+inline constexpr const char* kIconLayers = "\xEF\x93\x8B";   // layer
+inline constexpr const char* kIconRuler = "\xEF\x99\xBC";    // ruler Measure
+inline constexpr const char* kIconPaste = "\xEF\x8B\x95";    // clipboard_paste
+inline constexpr const char* kIconCut = "\xEF\x8C\xBA";      // cut
+inline constexpr const char* kIconLinked = "\xEE\x90\xB1";   // cube_link an object from a prefab
+inline constexpr const char* kIconUnlink = "\xEE\x9D\xB3";   // link_dismiss Unpack prefab
+inline constexpr const char* kIconSides = "\xEE\x85\x9D";    // board_split Side Views
 inline constexpr const char* kIconView = "\xEE\x97\xB2"; // eye View: the view mode pill (menus and the Inspector)
 } // namespace detail
 using namespace detail;

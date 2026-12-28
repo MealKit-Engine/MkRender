@@ -117,6 +117,19 @@ void testTree() {
     CHECK(hits > 200 && hits < 1950);
 }
 
+// The normal of what was hit points at the viewer, whichever side is seen
+void testNormal() {
+    MeshData mesh;
+    addWall(mesh, -1, 0, 1, 1, 0);
+    MaterialData both;
+    both.features = kMaterialDoubleSided;
+    const PickMesh pick(mesh, {both});
+    Vec3 n;
+    CHECK(pick.points().size() == mesh.vertices.size());
+    CHECK(pick.ray({0, 0.5f, -5}, {0, 0, 1}, false, &n) > 0 && isNear(n.z, -1));
+    CHECK(pick.ray({0, 0.5f, 5}, {0, 0, -1}, false, &n) > 0 && isNear(n.z, 1));
+}
+
 // A posed skin is hit where it is drawn, not in its bind pose
 void testSkin() {
     MeshData mesh;
@@ -169,6 +182,7 @@ int main() {
     testOpening();
     testSides();
     testTree();
+    testNormal();
     testSkin();
     testCost();
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);

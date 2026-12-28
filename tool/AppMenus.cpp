@@ -6,6 +6,7 @@ void App::layoutDocks(unsigned dockspace) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     m_shell.dock.reset(); // a maximized panel goes back into the new layout
     m_shell.dock.openAll();
+    m_shell.dock.close("Side Views"); // draws the scene again: only for who asks for it (View > Panels)
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_DockSpace) | ImGuiDockNodeFlags_PassthruCentralNode);
     ImGui::DockBuilderSetNodeSize(dockspace, vp->WorkSize);
@@ -14,11 +15,14 @@ void App::layoutDocks(unsigned dockspace) {
     const ImGuiID right = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.27f, nullptr, &rest);
     const ImGuiID leftBottom = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.3f, nullptr, &left);
     ImGui::DockBuilderDockWindow("###Hierarchy", left);
+    ImGui::DockBuilderDockWindow("###Layers", left);
     ImGui::DockBuilderDockWindow("###History", left);
     ImGui::DockBuilderDockWindow("###Stats", leftBottom);
     ImGui::DockBuilderDockWindow("###Assets", leftBottom);
+    ImGui::DockBuilderDockWindow("###Side Views", leftBottom);
     ImGui::DockBuilderDockWindow("###Inspector", right);
     ImGui::DockBuilderDockWindow("###Environment", right);
+    ImGui::DockBuilderDockWindow("###Lights", right);
     ImGui::DockBuilderDockWindow("###Composition", right);
     ImGui::DockBuilderDockWindow("###Look Dev", right);
     ImGui::DockBuilderFinish(dockspace);
@@ -68,6 +72,9 @@ void App::buildCommands(const std::string& userDir) {
          .run = [this] { graphKeys() ? m_matGraph.step(false) : undo(true); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelected(); }, .section = trn("Edit")},
+        {.name = trn("Cut"), .chord = ImGuiMod_Ctrl | ImGuiKey_X, .enabled = selected, .run = [this] { copySelected(true); }, .section = trn("Edit")},
+        {.name = trn("Copy"), .chord = ImGuiMod_Ctrl | ImGuiKey_C, .enabled = selected, .run = [this] { copySelected(false); }, .section = trn("Edit")},
+        {.name = trn("Paste"), .chord = ImGuiMod_Ctrl | ImGuiKey_V, .run = [this] { paste(); }, .section = trn("Edit")},
         {.name = trn("Delete path point"), .chord = kDelete, .enabled = [this] { return m_pathHot >= 0; }, .run = [this] { m_pathDelete = true; },
          .section = trn("Edit"), .flags = mkkit::kSharesKey},
         {.name = trn("Delete"), .chord = kDelete, .enabled = selected, .run = [this] { deleteSelected(); }, .section = trn("Edit")},
@@ -82,21 +89,27 @@ void App::buildCommands(const std::string& userDir) {
              m_selected = 0;
          },
          .section = trn("Edit")},
-        {.name = trn("Show all"), .chord = ImGuiMod_Shift | ImGuiKey_H, .enabled = [this] { return !m_hidden.empty(); },
+        {.name = trn("Show all"), .chord = ImGuiMod_Shift | ImGuiKey_H, .enabled = [this] { return !m_hidden.empty() || !m_hiddenLayers.empty(); },
          .run = [this] {
              m_hidden.clear();
+             m_hiddenLayers.clear();
+             saveLayerState();
              saveViewState();
          },
          .section = trn("Edit")},
         {.name = trn("Lock"), .enabled = selected, .run = [this] { setLocked(m_selection, true); }, .section = trn("Edit")},
-        {.name = trn("Unlock all"), .enabled = [this] { return !m_locked.empty(); },
+        {.name = trn("Unlock all"), .enabled = [this] { return !m_locked.empty() || !m_lockedLayers.empty(); },
          .run = [this] {
              m_locked.clear();
+             m_lockedLayers.clear();
+             saveLayerState();
              saveViewState();
          },
          .section = trn("Edit")},
         {.name = trn("Save selection as prefab..."), .enabled = [this] { return m_selected != 0 && !m_assets.assetsDir().empty(); },
          .run = [this] { m_prefabPopup = true; }, .section = trn("Edit")},
+        {.name = trn("Unpack prefab"), .enabled = [this] { const Entity* e = m_scene.find(m_selected); return e && e->prefab; },
+         .run = [this] { unpackSelected(); }, .section = trn("Edit")},
         {.name = trn("Paint brush"), .chord = ImGuiKey_B, .run = [this] { toggleBrush(); }, .section = trn("Edit")},
         {.name = trn("Search"), .chord = kFind,
          .run = [this] {
@@ -109,6 +122,21 @@ void App::buildCommands(const std::string& userDir) {
         gizmo(trn("Rotate"), ImGuiKey_E, Gizmo::Rotate),
         gizmo(trn("Scale"), ImGuiKey_R, Gizmo::Scale),
         {.name = trn("Local axes"), .run = [this] { m_gizmoLocal = !m_gizmoLocal; }, .section = trn("View")},
+        {.name = trn("Pivot: object"), .run = [this] { setPivotMode(PivotMode::Object); }, .section = trn("View")},
+        {.name = trn("Pivot: middle of the selection"), .run = [this] { setPivotMode(PivotMode::Center); }, .section = trn("View")},
+        {.name = trn("Move pivot"), .chord = ImGuiKey_Insert, .enabled = selected, .run = [this] { m_movePivot = !m_movePivot; }, .section = trn("View")},
+        {.name = trn("Align to surface normal"),
+         .run = [this] {
+             m_alignNormal = !m_alignNormal;
+             savePrefs();
+         },
+         .section = trn("View")},
+        {.name = trn("Measure"), .chord = ImGuiKey_M,
+         .run = [this] {
+             m_measuring = !m_measuring;
+             m_measured = 0;
+         },
+         .section = trn("View")},
         {.name = trn("Markers and areas"),
          .run = [this] {
              m_showMarkers = !m_showMarkers;
@@ -127,6 +155,20 @@ void App::buildCommands(const std::string& userDir) {
              savePrefs();
          },
          .section = trn("View")},
+        {.name = trn("Game look"),
+         .run = [this] {
+             m_gameLook = !m_gameLook;
+             applyLook();
+             savePrefs();
+         },
+         .section = trn("View")},
+        {.name = trn("Depth of field and motion blur"), .enabled = [this] { return m_gameLook; },
+         .run = [this] {
+             m_lensEffects = !m_lensEffects;
+             applyLook();
+             savePrefs();
+         },
+         .section = trn("View")},
         {.name = trn("Play animations"), .run = [this] { m_playAnims = !m_playAnims; }, .section = trn("View")},
         {.name = trn("Bake reflection probes"), .enabled = [this] { return !bakingProbes() && !m_project.empty(); },
          .run = [this] { bakeProbes(); }, .section = trn("View")},
@@ -137,9 +179,12 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Environment")),
         {.name = trn("Composition"), .run = [this] { m_shell.dock.show("Composition"); }, .section = trn("View"),
          .available = [this] { return !m_compose.empty(); }}, // not drawn without a game.compose
+        window(trn("Lights")),
         window(trn("Assets")),
         window(trn("Stats")),
         window(trn("Look Dev")),
+        window(trn("Layers")),
+        window(trn("Side Views")),
         window(trn("History")),
         {.name = trn("Material Graph"), .enabled = project, .run = [this] { m_showMatGraph = !m_showMatGraph; }, .section = trn("View")},
         {.name = trn("Save material graph"), .enabled = [this] { return m_showMatGraph && m_matGraph.hasGraph(); },
@@ -155,6 +200,7 @@ void App::buildCommands(const std::string& userDir) {
     m_shell.shortcuts.fixed = {{trn("Fly the camera"), trn("Right drag + WASD/QE")}, {trn("Pan the camera"), trn("Middle drag")},
                                {trn("Orbit the camera"), trn("Alt + left drag")}, {trn("Go to camera bookmark"), "1 - 9"},
                                {trn("Save camera bookmark"), "Ctrl + 1 - 9"}, {trn("Snap while dragging a gizmo"), "Ctrl"},
+                               {trn("Move a corner onto another corner"), trn("Hold V + drag")}, {trn("Put objects on the surface under the mouse"), trn("Hold N + drag")},
                                {trn("Add a path point"), trn("Shift + click")}};
     // With the material graph focused its own keys work (Delete, node editing) and save, undo and redo are the graph's; the scene's stay off
     for (mkkit::Command& c : m_shell.commands.all()) {
@@ -184,7 +230,7 @@ void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
 void App::selectAll() {
     m_selection.clear();
     for (const Entity& e : m_scene.entities)
-        if (!m_hidden.count(e.id) && !m_locked.count(e.id)) m_selection.push_back(e.id);
+        if (!isHidden(e) && !isLocked(e)) m_selection.push_back(e.id);
     m_selected = m_selection.empty() ? 0 : m_selection.back();
 }
 
@@ -195,7 +241,7 @@ void App::selectKind() {
     const u32 keep = m_selected; // stays the one the inspector shows
     m_selection.clear();
     for (const Entity& e : m_scene.entities)
-        if (e.id != keep && wanted.count(e.kind) && !m_hidden.count(e.id) && !m_locked.count(e.id)) m_selection.push_back(e.id);
+        if (e.id != keep && wanted.count(e.kind) && !isHidden(e) && !isLocked(e)) m_selection.push_back(e.id);
     m_selection.push_back(keep);
 }
 
@@ -319,6 +365,10 @@ void App::drawMenu() {
                 drawAddMenu();
                 ImGui::EndMenu();
             }
+            c.menuItem("Cut");
+            c.menuItem("Copy");
+            c.menuItem("Paste");
+            ImGui::SetItemTooltip("%s", tr("Objects are copied as text: they can be pasted into another scene or another MkRender window"));
             c.menuItem("Duplicate");
             c.menuItem("Delete");
             c.menuItem("Select all");
@@ -349,6 +399,7 @@ void App::drawMenu() {
             c.menuItem("Unlock all");
             ImGui::Separator();
             c.menuItem("Save selection as prefab...");
+            c.menuItem("Unpack prefab");
             ImGui::EndMenu();
         }
         drawLinkMenu();
@@ -363,6 +414,16 @@ void App::drawMenu() {
             c.menuItem("Rotate", m_gizmo == Gizmo::Rotate);
             c.menuItem("Scale", m_gizmo == Gizmo::Scale);
             c.menuItem("Local axes", m_gizmoLocal);
+            if (ImGui::BeginMenu(tr("Pivot"))) {
+                c.menuItem("Pivot: object", m_pivotMode == PivotMode::Object);
+                c.menuItem("Pivot: middle of the selection", m_pivotMode == PivotMode::Center);
+                c.menuItem("Move pivot", m_movePivot);
+                ImGui::SetItemTooltip("%s", tr("The gizmo moves the point that objects turn and scale about, until this is off again. Hold V to put it on a corner. Another selection has its own pivot"));
+                ImGui::EndMenu();
+            }
+            c.menuItem("Align to surface normal", m_alignNormal);
+            ImGui::SetItemTooltip("%s", tr("While N is held and an object is dragged: its up axis turns to the surface"));
+            c.menuItem("Measure", m_measuring);
             c.menuItem("Markers and areas", m_showMarkers);
             c.menuItem("Grid", m_showGrid);
             if (ImGui::BeginMenu(tr("Grid and snap"))) {
@@ -399,6 +460,10 @@ void App::drawMenu() {
             int model = static_cast<int>(m_lighting);
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
             if (ImGui::Combo(tr("Lighting model"), &model, "PBR\0Toon\0Unlit\0")) setLightingModel(static_cast<LightingModel>(model));
+            c.menuItem("Game look", m_gameLook);
+            ImGui::SetItemTooltip(tr("Shadows, ambient occlusion, reflections, fog, outlines and draw distances as mealkit.project sets them"));
+            c.menuItem("Depth of field and motion blur", m_gameLook && m_lensEffects);
+            ImGui::SetItemTooltip(tr("Only where the project turns them on. The focus distance is meant for the game's camera"));
             ImGui::Separator();
             c.menuItem("Bake reflection probes");
             c.menuItem("Grading capture");
@@ -415,7 +480,7 @@ void App::drawMenu() {
             c.menuItem("Play animations", m_playAnims);
             ImGui::SetItemTooltip(tr("Skinned models loop the clip of their anim field (off: the clip's first frame plus its offset)"));
             if (ImGui::BeginMenu(c.label("Panels"))) {
-                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Composition", "Assets", "Stats", "Look Dev", "History"});
+                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Lights", "Composition", "Assets", "Stats", "Look Dev", "Layers", "Side Views", "History"});
                 ImGui::EndMenu();
             }
             c.menuItem("Maximize Panel", m_shell.dock.maximized());
@@ -487,6 +552,7 @@ void App::drawAddMenu(const Vec3* at) {
             continue;
         }
         if (ImGui::MenuItem(k.label.c_str())) addEntity(k.name, at);
+        if (k.name == kKindPointLight && ImGui::MenuItem(tr("Spot light"))) addSpotLight(at);
     }
     if (!anyGame) return;
     ImGui::Separator();
@@ -541,8 +607,9 @@ void App::drawTreeNode(const Entity& e) {
         if (badge != m_badges.end()) text("!", ImGui::ColorConvertFloat4ToU32(badge->second.error ? mkkit::danger() : mkkit::warning()));
         const KindInfo* kindInfo = findKind(e.kind);
         std::string kind = kindInfo && kindInfo->game ? kindInfo->label : e.kind;
-        if (m_hidden.count(e.id)) kind += tr("  (hidden)");
-        if (m_locked.count(e.id)) kind += tr("  (locked)");
+        if (e.prefab) kind += (iconFont ? std::string("  ") + kIconLinked : std::string("  [P]")) + (e.overrides.empty() ? "" : "*"); // from a prefab, * with values of its own
+        if (isHidden(e)) kind += tr("  (hidden)");
+        if (isLocked(e)) kind += tr("  (locked)");
         text(kind.c_str(), ImGui::GetColorU32(ImGuiCol_TextDisabled));
         if (rowHovered) {
             const bool cut = x - gap > rowMax.x;
@@ -567,10 +634,14 @@ void App::drawTreeNode(const Entity& e) {
         if (menuItem(locked ? kIconUnlock : kIconLock, locked ? tr("Unlock") : tr("Lock (not picked in the view)"))) setLocked(m_selection, !locked);
         if (ImGui::MenuItem(tr("Select all of this kind"))) selectKind();
         ImGui::Separator();
+        if (menuItem(kIconCut, tr("Cut"), keysOf("Cut").c_str())) copySelected(true);
+        if (menuItem(kIconCopy, tr("Copy"), keysOf("Copy").c_str())) copySelected(false);
+        if (menuItem(kIconPaste, tr("Paste"), keysOf("Paste").c_str())) paste();
         if (menuItem(kIconCopy, tr("Duplicate"), keysOf("Duplicate").c_str())) duplicateSelected();
         if (menuItem(kIconDelete, tr("Delete"), keysOf("Delete").c_str())) deleteSelected();
         if (e.parent && menuItem(kIconUp, tr("Move to top level"))) reparent(e.id, 0);
         if (menuItem(kIconFrame, tr("Frame"), keysOf("Frame selection").c_str())) frameSelected();
+        prefabMenuItems(e);
         ImGui::EndPopup();
     }
     const u32 id = e.id; // e may move when the list changes below
@@ -635,14 +706,11 @@ bool App::viewModeItems() {
     bool picked = false;
     for (u32 i = 0; i < static_cast<u32>(DebugView::Count); ++i) {
         const auto view = static_cast<DebugView>(i);
-        // MkRender loads a model's full mesh only (LODs are made when the engine cooks it), so its LOD view would be all green
-        const bool lodOnly = view == DebugView::Lod;
-        const bool usable = m_renderer->supportsDebugView(view) && !lodOnly;
+        const bool usable = m_renderer->supportsDebugView(view);
         if (ImGui::MenuItem(tr(kViewModes[i].name), nullptr, m_debugView == view, usable)) {
             m_debugView = view;
             picked = true;
         }
-        if (lodOnly) ImGui::SetItemTooltip("%s", tr("MkRender draws each model's full mesh: LOD levels show in MkEditor"));
         if (i == 0) ImGui::Separator();
     }
     return picked;

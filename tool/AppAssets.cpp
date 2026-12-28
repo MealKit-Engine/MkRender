@@ -166,12 +166,12 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         return;
     }
     if (ext == ".prefab") {
-        Scene prefab;
-        std::string error;
-        if (!loadPrefab(m_assets.resolve(path), prefab, error)) {
-            say(trn("Cannot place %s: %s"), path.c_str(), error.c_str());
+        const Scene* found = m_prefabs.get(path);
+        if (!found) {
+            say(trn("Cannot place %s: %s"), path.c_str(), m_prefabs.error(path).c_str());
             return;
         }
+        const Scene prefab = *found;
         Scene placed; // the copies with their new ids, then created one by one
         placed.nextId = m_scene.nextId;
         const std::vector<u32> ids = m_edit.reserveIds(prefab.entities.size());
@@ -179,7 +179,7 @@ void App::placeAsset(const std::string& path, Vec3 at) {
             coeditNotice("No free object ids from the host yet: try again in a moment");
             return;
         }
-        const std::vector<u32> roots = placePrefab(placed, prefab, {at, {}, {1, 1, 1}}, ids);
+        const std::vector<u32> roots = placePrefab(placed, prefab, {at, {}, {1, 1, 1}}, ids, path);
         createGroup(placed.entities);
         m_selection = roots;
         m_selected = roots.empty() ? 0 : roots.back();
@@ -211,25 +211,13 @@ void App::placeAsset(const std::string& path, Vec3 at) {
 void App::findUses(const std::string& path) {
     m_selection.clear();
     for (const Entity& e : m_scene.entities) {
-        bool used = e.model == path;
+        bool used = e.model == path || e.prefab.file == path;
         for (const auto& [key, value] : e.fields) used |= value == path;
         if (used) m_selection.push_back(e.id);
     }
     m_selected = m_selection.empty() ? 0 : m_selection.back();
     if (m_scene.environment.hdri == path || m_scene.environment.postValue("lut") == path) say(trn("%s: used by the scene environment"), path.c_str());
     say(trn("%s: %u objects in this scene use it (selected)"), path.c_str(), static_cast<unsigned>(m_selection.size()));
-}
-
-void App::savePrefab(const std::string& name) {
-    const std::string text = writePrefab(m_scene, selectedRoots());
-    if (text.empty() || m_assets.assetsDir().empty()) return;
-    const std::filesystem::path path = pathOf(m_assets.assetsDir()) / "prefabs" / (name + ".prefab");
-    std::error_code ec;
-    std::filesystem::create_directories(path.parent_path(), ec);
-    std::ofstream out(path, std::ios::binary);
-    out << text;
-    out.close();
-    say(out ? trn("Saved prefab %s") : trn("Cannot write %s"), utf8Of(path).c_str());
 }
 
 void App::drawAssets() {
@@ -245,10 +233,13 @@ void App::drawAssets() {
         ImGui::Text(tr("Saves the %zu selected objects (with their children) to assets/prefabs/<name>.prefab"), selectedRoots().size());
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         const bool enter = ImGui::InputText(tr("Name"), m_prefabName, sizeof(m_prefabName), ImGuiInputTextFlags_EnterReturnsTrue);
+        checkbox(tr("Link the selection to it"), &m_linkSaved);
+        ImGui::SetItemTooltip("%s", tr("The selected objects become the prefab's first instance. A selection that is an instance itself makes a variant of its prefab"));
         const bool valid = m_prefabName[0] && !std::strpbrk(m_prefabName, "\\/:*?\"<>|");
         ImGui::BeginDisabled(!valid);
         if (mkkit::actionButton(kIconSave, tr("Save"), {.primary = true, .iconFont = iconFont}) || (enter && valid)) {
             savePrefab(m_prefabName);
+            savePrefs();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();
@@ -322,6 +313,8 @@ void App::drawAssets() {
                             }
                             if (ImGui::BeginPopupContextItem("assetctx")) {
                                 if (menuItem(kIconAdd, tr("Place at the view center"))) placeAsset(f, m_pivot);
+                                const std::string kind = ext;
+                                if ((kind == ".glb" || kind == ".prefab") && menuItem(kIconRefresh, tr("Replace the selection with this"), nullptr, false, m_selected != 0)) replaceSelected(f);
                                 if (menuItem(kIconFrame, tr("Find uses in this scene"))) findUses(f);
                                 if (menuItem(kIconCopy, tr("Copy path"))) ImGui::SetClipboardText(f.c_str());
                                 ImGui::EndPopup();
@@ -335,7 +328,7 @@ void App::drawAssets() {
                     ImGui::EndTabItem();
                 };
                 list(tr("Models"), ".glb", tr("Drag into the view to place, double-click places at the view center"));
-                list(tr("Prefabs"), ".prefab", tr("Placed as plain copies (Edit > Save selection as prefab makes one)"));
+                list(tr("Prefabs"), ".prefab", tr("Placed objects stay linked: they follow the prefab except where you change them (Edit > Save selection as prefab makes one)"));
                 list(tr("Images"), ".png", tr("Placed as sprites"));
                 list(tr("Scenes"), ".scene", tr("Double-click opens"));
                 ImGui::EndTabBar();

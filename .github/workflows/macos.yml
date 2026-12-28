@@ -1,0 +1,78 @@
+# macOS, apart from ci.yml: GitHub is often out of Macs, and a pull request doesn't wait for one. Merge when CI passes; a failure here is
+# fixed right after. A release needs the newest run on main to be green (MealKit-Releases checks it). macos-retry.yml starts again what got no Mac.
+name: macOS
+
+on:
+  push:
+    branches: [main] # a pull request's commits run once, through pull_request
+    paths-ignore: ["**.md", "docs/**"] # the same list in ci.yml and macos.yml
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency: # a newer commit stops the run of the one before
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read # the state of ci.yml's run
+
+jobs:
+  linux:
+    # There is no Linux job here. A commit that fails on Windows doesn't ask for a Mac, which GitHub has too few of
+    name: Wait for Windows MSVC (Vulkan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      run: ${{ steps.wait.outputs.run }}
+    steps:
+      - id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          JOB: Windows MSVC (Vulkan)
+        run: |
+          while true; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&per_page=1" --jq '.workflow_runs[0].id // empty' || true)
+            if [ -n "$run" ]; then
+              result=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | select(.name == env.JOB) | .conclusion // empty' || true)
+              if [ "$result" = success ]; then echo "run=$run" >> "$GITHUB_OUTPUT"; exit 0; fi
+              if [ -n "$result" ]; then echo "::error::$JOB: $result, so no Mac was used. Fix it, or start this run's failed jobs again after it passes"; exit 1; fi
+            fi
+            sleep 15
+          done
+
+  macos:
+    needs: linux
+    # macOS on MoltenVK (Vulkan over Metal): the LunarG SDK brings the loader, MoltenVK and a DXC with SPIR-V, so the whole renderer
+    # and its goldens build and run on the runner's GPU (a bare CAMetalLayer, tests/MetalLayer.h). Goldens print SKIP without a GPU.
+    name: macOS ARM64 (Vulkan on MoltenVK)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Vulkan SDK
+        run: |
+          brew install ninja || true
+          curl -sSL -o sdk.zip https://sdk.lunarg.com/sdk/download/latest/mac/vulkan_sdk.zip
+          unzip -q sdk.zip -d sdk
+          app=$(find sdk -maxdepth 1 -name '*.app' | head -1)
+          exe=$(find "$app/Contents/MacOS" -type f | head -1)
+          sudo "$exe" --root "$HOME/VulkanSDK" --accept-licenses --default-answer --confirm-command install
+          echo "VULKAN_SDK=$HOME/VulkanSDK/macOS" >> $GITHUB_ENV
+          echo "$HOME/VulkanSDK/macOS/bin" >> $GITHUB_PATH
+          echo "DYLD_FALLBACK_LIBRARY_PATH=$HOME/VulkanSDK/macOS/lib:/usr/local/lib:/usr/lib" >> $GITHUB_ENV
+          echo "VK_ICD_FILENAMES=$HOME/VulkanSDK/macOS/share/vulkan/icd.d/MoltenVK_icd.json" >> $GITHUB_ENV
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKRHI_BACKEND=Vulkan -DMKRENDER_DXC="$VULKAN_SDK/bin/dxc"
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -V
+      - name: Golden images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-golden
+          path: build/golden
+          if-no-files-found: ignore

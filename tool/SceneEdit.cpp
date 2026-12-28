@@ -77,7 +77,12 @@ bool setEntityLine(Scene& scene, Entity& e, const std::string& key, const std::s
         if (parent && (!scene.find(parent) || isDescendant(scene, parent, e.id))) return drop(why, "parent is not there or makes a cycle");
         e.parent = parent;
     } else if (key == "folder") e.folder = value;
-    else if (key == "model") e.model = value;
+    else if (key == "layer") e.layer = value;
+    else if (key == "prefab") {
+        if (!PrefabLink::parse(value, e.prefab)) return drop(why, "bad prefab link");
+    } else if (key.size() > 9 && key.compare(0, 9, "override ") == 0 && key.find(' ', 9) == std::string::npos) {
+        if (!e.hasOverride(key.substr(9))) e.overrides.push_back(key.substr(9));
+    } else if (key == "model") e.model = value;
     else if (key == "position" || key == "scale") {
         if (!readFloatList(value, v, 3)) return drop(why, "bad vector");
         (key == "position" ? e.position : e.scale) = {v[0], v[1], v[2]};
@@ -106,6 +111,9 @@ bool setEntityLine(Scene& scene, Entity& e, const std::string& key, const std::s
 bool unsetEntityLine(Entity& e, const std::string& key, std::string* why) {
     if (key == "parent") e.parent = 0;
     else if (key == "folder") e.folder.clear();
+    else if (key == "layer") e.layer.clear();
+    else if (key == "prefab") e.prefab = {};
+    else if (key.size() > 9 && key.compare(0, 9, "override ") == 0) std::erase(e.overrides, key.substr(9));
     else if (key == "model") e.model.clear();
     else if (key.size() > 6 && key.compare(0, 6, "field ") == 0) {
         const std::string path = key.substr(6);

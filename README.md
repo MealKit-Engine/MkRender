@@ -139,6 +139,8 @@ MkRender [--project <folder>] [--file <.scene|.gltf|.glb>] [--select <id>] [--li
 MkRender --check-scene <file.scene>   # read + write in memory: same / upgraded / FAIL with the first differing line
 MkRender --check-prefabs <project>    # links of its scenes and prefabs: broken, or behind their file
 MkRender --update-prefabs <project>   # writes the scenes and prefabs that are behind
+MkRender --write <scenes/x.scene|prefabs/x.prefab> --from <text file> --project <folder> [--base <text file>] [--dry-run]   # no window: the whole new text of that file under assets, checked first; prints the difference, exit 1 when it brings in a mistake (MealKit-Contract docs/CONTRACT.md "Writing asset files")
+MkRender --undo-write <scenes/x.scene|prefabs/x.prefab> --project <folder> [--dry-run]   # takes back the newest --write of that file, unless it was changed since
 MkRender --check-terrain <file.png|file.scatter>   # decode + encode with mkterrain: same bytes, or the same samples from another encoder
 MkRender --project <folder> --render-golden <shots.txt> <out folder>   # the MealKit engine's graphics regression shots (engine/tests/golden), 1600 x 900, no UI
 ```

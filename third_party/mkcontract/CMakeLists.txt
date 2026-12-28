@@ -2,10 +2,10 @@
 # add_subdirectory, only the libraries.
 #   cmake -S . -B build/linux && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 # Targets:
-#   mkcontract          text files, user folder, tool manifests, live connection info, module list, co-edit ops (standard library only)
+#   mkcontract          text files, user folder, tool manifests, live connection info, module list, co-edit ops, writing asset files (standard library only)
 #   mkcontract_client   live connection client (sockets). Tools link it; the engine doesn't
 cmake_minimum_required(VERSION 3.25)
-project(mkcontract VERSION 0.17.1 LANGUAGES CXX)
+project(mkcontract VERSION 0.18.0 LANGUAGES CXX)
 
 option(MKCONTRACT_BUILD_TESTS "Build mkcontract tests" ${PROJECT_IS_TOP_LEVEL})
 
@@ -21,6 +21,7 @@ add_library(mkcontract STATIC
     include/mkcontract/Coedit.h
     include/mkcontract/CoeditPaint.h
     include/mkcontract/CoeditSession.h
+    include/mkcontract/Write.h
     src/Text.cpp
     src/Files.cpp
     src/User.cpp
@@ -31,7 +32,8 @@ add_library(mkcontract STATIC
     src/Modules.cpp
     src/Coedit.cpp
     src/CoeditPaint.cpp
-    src/CoeditSession.cpp)
+    src/CoeditSession.cpp
+    src/Write.cpp)
 target_include_directories(mkcontract PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 target_compile_features(mkcontract PUBLIC cxx_std_20)
 target_compile_definitions(mkcontract PUBLIC MKCONTRACT_VERSION="${PROJECT_VERSION}")

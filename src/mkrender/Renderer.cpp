@@ -77,6 +77,9 @@
 #include "g_ShaftVS.h"
 #include "g_UberPS.h"
 #include "g_UiPS.h"
+#include "g_UiBlurVS.h"
+#include "g_UiHalfPS.h"
+#include "g_UiBlurPS.h"
 #include "g_UiVS.h"
 
 namespace mkrender {
@@ -264,11 +267,23 @@ struct UiPush {
     f32 screenSize[2] = {};
     u32 ring = 0;
     u32 quadOffset = 0;
-    u32 glyphAtlas = 0;
-    u32 imageAtlas = 0;
+    u32 glyphAtlas[kUiMaxAtlasPages] = {};
+    u32 imageAtlas[kUiMaxAtlasPages] = {};
     u32 firstQuad = 0; // where this draw starts in the list
-    u32 pad = 0;
+    u32 layer = 0;     // what a blur draws, the highest bit: opaque
+    f32 layerScale[2] = {}; // 0: blurs draw nothing
 };
+static_assert(sizeof(UiPush) == mkrhi::Device::kPushConstantBytes);
+
+struct UiBlurPush { // shaders/UiBlur.hlsl BlurPush
+    f32 area[4] = {};
+    f32 scale[2] = {};
+    f32 step[2] = {};
+    u32 source = 0;
+    f32 sigma = 0.0f;
+    f32 pad[2] = {};
+};
+static_assert(sizeof(UiBlurPush) == 48);
 
 // shaders/Post.hlsl PostPush (48 bytes)
 struct PostPush {
@@ -524,6 +539,18 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc forwardDebugDesc, forwardDebugSkinDesc;
 #endif
     mkrhi::Pipeline ui, uiInvert, uiAdd, uiMultiply, uiScreen; // one per blend of a quad (kUiBlendMask)
+    mkrhi::Pipeline uiHalf, uiBlur; // shaders/UiBlur.hlsl
+    mkrhi::PipelineDesc uiHalfDesc, uiBlurDesc;
+    // For the UI's blurs, made at the first one: the layers and a copy of the back buffer, then two of each halving (0: whole size)
+    static constexpr u32 kUiHalves = 6;
+    mkrhi::RenderTarget uiLayers[kUiMaxLayers], uiBehind, uiShrunk[kUiHalves][2];
+    u32 uiShrunkSize(u32 halves, bool down) const { return std::max(1u, ((down ? device.height() : device.width()) + (1u << halves) - 1u) >> halves); }
+    mkrhi::RenderTarget uiTarget(mkrhi::RenderTarget& target, u32 halves = 0) {
+        if (!target) target = device.createRenderTarget(uiShrunkSize(halves, false), uiShrunkSize(halves, true), mkrhi::TargetKind::Ldr);
+        return target;
+    }
+    // Blurs a part of a target of the window's size and tells push where the result is
+    void blurUi(mkrhi::RenderTarget source, const f32 box[4], f32 radius, UiPush& push);
     // shaders/ParticleLook.hlsl: [0] blends, [1] multiplies, [2] and [3] the same for GPU particles. [0] of the list is the built-in shader, then createParticleShader's
     struct LookShader {
         mkrhi::Pipeline pipeline[4];
@@ -818,7 +845,7 @@ struct Renderer::Impl {
     f32 hatchSpacing = 4.0f, hatchStrength = 0.0f, hatchThreshold = 0.6f; // setHatching (strength 0 = off)
 
     // 2D UI (shaders/Ui.hlsl): glyph SDF atlas + image atlas
-    mkrhi::Texture uiAtlas[2];
+    mkrhi::Texture uiAtlas[2][kUiMaxAtlasPages]; // the first page from the start, the others when something is on them
     struct TextureUpload {
         mkrhi::Texture texture;
         u32 bpp;
@@ -931,6 +958,8 @@ struct Renderer::Impl {
             {"Ui.hlsl", &uiAdd, &uiAddDesc, "VSMain", "PSMain", ""},
             {"Ui.hlsl", &uiMultiply, &uiMultiplyDesc, "VSMain", "PSMain", ""},
             {"Ui.hlsl", &uiScreen, &uiScreenDesc, "VSMain", "PSMain", ""},
+            {"UiBlur.hlsl", &uiHalf, &uiHalfDesc, "VSMain", "PSHalf", ""},
+            {"UiBlur.hlsl", &uiBlur, &uiBlurDesc, "VSMain", "PSBlur", ""},
             {"Post.hlsl", &bloomDown, &bloomDownDesc, "VSMain", "PSBloomDown", ""},
             {"Post.hlsl", &bloomUp, &bloomUpDesc, "VSMain", "PSBloomUp", ""},
             {"Post.hlsl", &uber, &uberDesc, "VSMain", "PSUber", ""},
@@ -1168,6 +1197,11 @@ bool Renderer::init(const RendererDesc& desc) {
     ui.screenBlend = true;
     m->uiScreen = m->device.createPipeline(ui);
     m->uiScreenDesc = ui;
+    m->uiHalfDesc.vs = m->uiBlurDesc.vs = {g_UiBlurVS, sizeof(g_UiBlurVS)};
+    m->uiHalfDesc.ps = {g_UiHalfPS, sizeof(g_UiHalfPS)}, m->uiBlurDesc.ps = {g_UiBlurPS, sizeof(g_UiBlurPS)};
+    m->uiHalfDesc.target = m->uiBlurDesc.target = mkrhi::Target::Overlay;
+    m->uiHalfDesc.cullBack = m->uiBlurDesc.cullBack = false;
+    m->uiHalf = m->device.createPipeline(m->uiHalfDesc), m->uiBlur = m->device.createPipeline(m->uiBlurDesc);
     mkrhi::PipelineDesc sky;
     sky.vs = {g_SkyVS, sizeof(g_SkyVS)};
     sky.ps = {g_SkyPS, sizeof(g_SkyPS)};
@@ -1358,8 +1392,8 @@ bool Renderer::init(const RendererDesc& desc) {
         identity[i * 3 + 2] = static_cast<f32>(i / (kLutSize * kLutSize)) / (kLutSize - 1);
     }
     createLut(identity.data()); // index 0: identity (for color blindness correction only)
-    m->uiAtlas[0] = m->device.createTexture(kUiAtlasSize, kUiAtlasSize, mkrhi::Format::R8Unorm);
-    m->uiAtlas[1] = m->device.createTexture(kUiAtlasSize, kUiAtlasSize, mkrhi::Format::Rgba8Unorm);
+    m->uiAtlas[0][0] = m->device.createTexture(kUiAtlasSize, kUiAtlasSize, mkrhi::Format::R8Unorm);
+    m->uiAtlas[1][0] = m->device.createTexture(kUiAtlasSize, kUiAtlasSize, mkrhi::Format::Rgba8Unorm);
     m->toonRamp = m->device.createTexture(kToonRampWidth, 1, mkrhi::Format::Rgba8Unorm);
     setToonRamp(nullptr);
     return true;
@@ -2676,6 +2710,10 @@ void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
         taaHistoryValid = false;
         device.destroyRenderTarget(shaftTarget), shaftTarget = {};
         shaftSize[0] = shaftSize[1] = 0;
+        device.destroyRenderTarget(uiBehind), uiBehind = {};
+        for (mkrhi::RenderTarget& t : uiLayers) device.destroyRenderTarget(t), t = {};
+        for (auto& pair : uiShrunk)
+            for (mkrhi::RenderTarget& t : pair) device.destroyRenderTarget(t), t = {};
     }
     chain.scene = device.createRenderTarget(width, height, mkrhi::TargetKind::Scene);
     chain.width = width;
@@ -4081,14 +4119,26 @@ void Renderer::beginOverlay() {
     m->beginPass(GpuPass::Ui); // UI + debug UI
 }
 
+u32 Renderer::uiAtlasPages() const {
+#if defined(MKRHI_BACKEND_WEBGPU)
+    return 1; // a draw there binds two of the textures that aren't pooled
+#else
+    return kUiMaxAtlasPages;
+#endif
+}
+
 void Renderer::updateUiAtlas(UiAtlas atlas, u32 x, u32 y, u32 w, u32 h, const u8* pixels) {
-    if (!m || w == 0 || h == 0 || x + w > kUiAtlasSize || y + h > kUiAtlasSize) return;
+    const u32 page = x / kUiAtlasSize;
+    x %= kUiAtlasSize;
+    if (!m || w == 0 || h == 0 || page >= uiAtlasPages() || x + w > kUiAtlasSize || y + h > kUiAtlasSize) return;
     const u32 bpp = atlas == UiAtlas::Glyphs ? 1u : 4u;
+    mkrhi::Texture& texture = m->uiAtlas[static_cast<u32>(atlas)][page];
+    if (!texture) texture = m->device.createTexture(kUiAtlasSize, kUiAtlasSize, bpp == 1 ? mkrhi::Format::R8Unorm : mkrhi::Format::Rgba8Unorm);
     // Large regions are split into row batches (so they fit in the frame upload ring)
     const u32 rowsPerPiece = std::max(1u, static_cast<u32>((1u << 20) / (w * bpp)));
     for (u32 row = 0; row < h; row += rowsPerPiece) {
         Impl::TextureUpload u;
-        u.texture = m->uiAtlas[static_cast<u32>(atlas)];
+        u.texture = texture;
         u.bpp = bpp;
         u.x = x;
         u.y = y + row;
@@ -4097,6 +4147,54 @@ void Renderer::updateUiAtlas(UiAtlas atlas, u32 x, u32 y, u32 w, u32 h, const u8
         u.pixels.assign(pixels + static_cast<size_t>(row) * w * bpp, pixels + static_cast<size_t>(row + u.h) * w * bpp);
         m->uploads.push_back(std::move(u));
     }
+}
+
+void Renderer::Impl::blurUi(mkrhi::RenderTarget source, const f32 box[4], f32 radius, UiPush& push) {
+    mkrhi::CommandList& cmd = device.cmd();
+    // As wide as mkui's own (three box blurs of a third of the radius to each side)
+    const f32 third = std::max(radius, 0.0f) / 3.0f, wide = third * (third + 1.0f);
+    u32 halves = 0;
+    while (halves + 1 < kUiHalves && std::sqrt(wide) / static_cast<f32>(1u << halves) > 4.0f) ++halves;
+    const u32 unit = 1u << halves;
+    // Halving and stretching blur too: that much less is left to do
+    const f32 sigma = std::sqrt(std::max(wide / static_cast<f32>(unit * unit) - (halves ? 0.25f : 0.0f), 0.01f));
+    // The part that is needed, in whole pixels of the smallest size
+    const f32 reach = sigma * 3.0f * static_cast<f32>(unit) + static_cast<f32>(unit * 2);
+    const u32 last[2] = {uiShrunkSize(halves, false), uiShrunkSize(halves, true)};
+    u32 from[2], to[2];
+    for (u32 i = 0; i < 2; ++i) {
+        from[i] = static_cast<u32>(std::clamp((box[i] - reach) / static_cast<f32>(unit), 0.0f, static_cast<f32>(last[i] - 1)));
+        to[i] = std::clamp(static_cast<u32>(std::max(std::ceil((box[2 + i] + reach) / static_cast<f32>(unit)), 0.0f)), from[i] + 1, last[i]);
+    }
+    const auto pass = [&](mkrhi::RenderTarget target, u32 level, mkrhi::Pipeline pipeline, u32 sourceLevel, f32 stepX, f32 stepY) {
+        UiBlurPush p;
+        const f32 w = static_cast<f32>(uiShrunkSize(sourceLevel, false)), h = static_cast<f32>(uiShrunkSize(sourceLevel, true));
+        const f32 times = static_cast<f32>(1u << (level - sourceLevel)), own = static_cast<f32>(1u << (halves - sourceLevel));
+        p.scale[0] = times / w, p.scale[1] = times / h;
+        // Centers of the texels at the edges: the sampler never mixes in one from outside
+        p.area[0] = (static_cast<f32>(from[0]) * own + 0.5f) / w, p.area[1] = (static_cast<f32>(from[1]) * own + 0.5f) / h;
+        p.area[2] = (std::min(static_cast<f32>(to[0]) * own, w) - 0.5f) / w, p.area[3] = (std::min(static_cast<f32>(to[1]) * own, h) - 0.5f) / h;
+        for (u32 i = 0; i < 2; ++i) p.area[i] -= 1e-6f, p.area[2 + i] += 1e-6f;
+        p.step[0] = stepX / w, p.step[1] = stepY / h;
+        p.source = device.textureIndex(device.renderTargetTexture(source));
+        p.sigma = sigma;
+        const u32 size = 1u << (halves - level);
+        const f32 x = static_cast<f32>(from[0] * size), y = static_cast<f32>(from[1] * size);
+        cmd.beginTarget(target, nullptr, 0.0f);
+        cmd.setViewport(x, y, static_cast<f32>(std::min(to[0] * size, uiShrunkSize(level, false)) - from[0] * size), static_cast<f32>(std::min(to[1] * size, uiShrunkSize(level, true)) - from[1] * size));
+        cmd.setPipeline(pipeline);
+        cmd.useTextures({p.source});
+        cmd.pushConstants(&p, sizeof(p));
+        cmd.draw(3, 1);
+        cmd.endTarget(target);
+        stats.drawCalls += 1;
+        source = target;
+    };
+    for (u32 level = 1; level <= halves; ++level) pass(uiTarget(uiShrunk[level][0], level), level, uiHalf, level - 1, 0.0f, 0.0f);
+    pass(uiTarget(uiShrunk[halves][1], halves), halves, uiBlur, halves, 1.0f, 0.0f);
+    pass(uiTarget(uiShrunk[halves][0], halves), halves, uiBlur, halves, 0.0f, 1.0f);
+    push.layer = device.textureIndex(device.renderTargetTexture(source));
+    push.layerScale[0] = 1.0f / static_cast<f32>(unit * last[0]), push.layerScale[1] = 1.0f / static_cast<f32>(unit * last[1]);
 }
 
 void Renderer::drawUi(const UiQuad* quads, u32 count) {
@@ -4114,27 +4212,80 @@ void Renderer::drawUi(const UiQuad* quads, u32 count) {
     }
     std::memcpy(cpu, quads, bytes);
     mkrhi::CommandList& cmd = m->device.cmd();
-    cmd.beginOverlay();
-    cmd.setViewport(0.0f, 0.0f, static_cast<f32>(width()), static_cast<f32>(height()));
+    const f32 screenW = static_cast<f32>(width()), screenH = static_cast<f32>(height());
+    u32 depth = 0; // layers open
+    const auto bind = [&] {
+        if (depth) cmd.beginTarget(m->uiLayers[depth - 1], nullptr, 0.0f);
+        else cmd.beginOverlay();
+        cmd.setViewport(0.0f, 0.0f, screenW, screenH);
+    };
+    bind();
     UiPush push;
-    push.screenSize[0] = static_cast<f32>(width());
-    push.screenSize[1] = static_cast<f32>(height());
+    push.screenSize[0] = screenW;
+    push.screenSize[1] = screenH;
     push.ring = m->device.uploadBufferIndex();
     push.quadOffset = static_cast<u32>(offset);
-    push.glyphAtlas = m->device.textureIndex(m->uiAtlas[0]);
-    push.imageAtlas = m->device.textureIndex(m->uiAtlas[1]);
-    // Runs of quads with the same blend. The whole list stays bound: masks are named by their place in it
-    for (u32 start = 0; start < count;) {
+    for (u32 page = 0; page < kUiMaxAtlasPages; ++page) {
+        push.glyphAtlas[page] = m->device.textureIndex(m->uiAtlas[0][m->uiAtlas[0][page] ? page : 0]);
+        push.imageAtlas[page] = m->device.textureIndex(m->uiAtlas[1][m->uiAtlas[1][page] ? page : 0]);
+    }
+    const auto draw = [&](u32 start, u32 end, bool blurred) {
         const u32 blend = quads[start].flags & kUiBlendMask;
-        u32 end = start + 1;
-        while (end < count && (quads[end].flags & kUiBlendMask) == blend) ++end;
         cmd.setPipeline(blend & kUiInvert ? m->uiInvert : blend == kUiAdd ? m->uiAdd : blend == kUiMultiply ? m->uiMultiply : blend == kUiScreen ? m->uiScreen : m->ui);
-        cmd.useTextures({push.glyphAtlas, push.imageAtlas});
+        cmd.useTextures({blurred ? push.layer & 0x7FFFFFFFu : push.glyphAtlas[0], push.imageAtlas[0]});
         push.firstQuad = start;
         cmd.pushConstants(&push, sizeof(push));
         cmd.draw(6, end - start);
         m->stats.drawCalls += 1;
-        start = end;
+    };
+    const auto blurs = [&](u32 i) { return (quads[i].flags & kUiKinds) == kUiBackdrop || (quads[i].flags & kUiKinds) == kUiLayer; };
+    // Runs of quads with the same blend. The whole list stays bound: masks are named by their place in it
+    for (u32 start = 0; start < count;) {
+        const UiQuad& q = quads[start];
+        if (!blurs(start)) {
+            u32 end = start + 1;
+            while (end < count && !blurs(end) && (quads[end].flags & kUiBlendMask) == (q.flags & kUiBlendMask)) ++end;
+            draw(start, end, false);
+            start = end;
+            continue;
+        }
+        const u32 at = start++;
+        const bool layer = (q.flags & kUiKinds) == kUiLayer;
+        if (layer && !(q.flags & kUiLayerEnd)) {
+            if (depth == kUiMaxLayers) continue; // mkui never opens more
+            if (depth) cmd.endTarget(m->uiLayers[depth - 1]);
+            const f32 empty[4] = {};
+            cmd.beginTarget(m->uiTarget(m->uiLayers[depth++]), empty, 0.0f);
+            cmd.setViewport(0.0f, 0.0f, screenW, screenH);
+            continue;
+        }
+        if (layer && !depth) continue;
+        const f32 box[4] = {std::max({q.rect[0], q.clip[0], 0.0f}), std::max({q.rect[1], q.clip[1], 0.0f}), std::min({q.rect[0] + q.rect[2], q.clip[2], screenW}),
+                            std::min({q.rect[1] + q.rect[3], q.clip[3], screenH})};
+        const bool seen = box[0] < box[2] && box[1] < box[3];
+        if (!layer && !seen) continue;
+        mkrhi::RenderTarget source = depth ? m->uiLayers[depth - 1] : m->uiTarget(m->uiBehind);
+        const bool opaque = depth == 0;
+        bool there = seen;
+        if (depth) cmd.endTarget(source);
+        else { // the part the blur reads
+            const f32 reach = q.softness * 1.5f + 64.0f;
+            const u32 x = static_cast<u32>(std::max(box[0] - reach, 0.0f)), y = static_cast<u32>(std::max(box[1] - reach, 0.0f));
+            const u32 right = static_cast<u32>(std::min(std::ceil(box[2] + reach), screenW)), bottom = static_cast<u32>(std::min(std::ceil(box[3] + reach), screenH));
+            there = cmd.copyOverlay(source, x, y, right - x, bottom - y);
+        }
+        if (layer) --depth;
+        if (there) m->blurUi(source, box, q.softness, push);
+        bind();
+        if (!there) continue;
+        if (opaque) push.layer |= 0x80000000u;
+        draw(at, at + 1, true);
+        push.layerScale[0] = push.layerScale[1] = 0.0f;
+    }
+    if (depth) { // an end is missing
+        cmd.endTarget(m->uiLayers[depth - 1]);
+        depth = 0;
+        bind();
     }
 }
 

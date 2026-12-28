@@ -1339,6 +1339,25 @@ void CommandList::copySceneColor(RenderTarget scene, RenderTarget copy) {
     m->list->ResourceBarrier(2, end); // the render targets stay bound
 }
 
+bool CommandList::copyOverlay(RenderTarget copy, u32 x, u32 y, u32 width, u32 height) {
+    Device::Impl* m = m_device->impl();
+    if (!m->backBufferIsTarget) return false; // nothing drawn yet
+    ID3D12Resource* from = m->backBuffers[m->backBufferIndex].Get();
+    ID3D12Resource* to = m->textures[m->targets[copy.id - 1].texture - 1].resource.Get();
+    const D3D12_RESOURCE_BARRIER begin[2] = {transition(from, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                                             transition(to, toD3d(TextureState::ShaderRead), D3D12_RESOURCE_STATE_COPY_DEST)};
+    m->list->ResourceBarrier(2, begin);
+    D3D12_TEXTURE_COPY_LOCATION source{}, target{};
+    source.pResource = from, target.pResource = to;
+    source.Type = target.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    const D3D12_BOX box{x, y, 0, x + width, y + height, 1};
+    m->list->CopyTextureRegion(&target, x, y, 0, &source, &box);
+    const D3D12_RESOURCE_BARRIER end[2] = {transition(from, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET),
+                                           transition(to, D3D12_RESOURCE_STATE_COPY_DEST, toD3d(TextureState::ShaderRead))};
+    m->list->ResourceBarrier(2, end);
+    return true;
+}
+
 void CommandList::endTarget(RenderTarget target) {
     Device::Impl* m = m_device->impl();
     const Device::Impl::TargetEntry& t = m->targets[target.id - 1];

@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.26.0 LANGUAGES C CXX)
+project(mkrender VERSION 0.27.0 LANGUAGES C CXX)
 
 set(MKRHI_BACKEND "DX12" CACHE STRING "mkrhi graphics backend (DX12, Vulkan or WebGPU)")
 set_property(CACHE MKRHI_BACKEND PROPERTY STRINGS DX12 Vulkan WebGPU)
@@ -116,6 +116,9 @@ elseif(MKRHI_BACKEND STREQUAL "WebGPU" AND EMSCRIPTEN)
     target_link_options(mkrhi PUBLIC --use-port=emdawnwebgpu -sJSPI -sALLOW_MEMORY_GROWTH -sSTACK_SIZE=1MB)
 elseif(MKRHI_BACKEND STREQUAL "WebGPU")
     target_link_libraries(mkrhi PRIVATE dawn::webgpu_dawn)
+endif()
+if(MKRHI_BACKEND STREQUAL "WebGPU")
+    target_compile_definitions(mkrhi PUBLIC MKRHI_BACKEND_WEBGPU=1) # Renderer::uiAtlasPages
 endif()
 # Usage requirements only (not linked): an ImGui or Tracy OBJECT library linked here would put its objects in mkrhi a second time
 foreach(t ${MKRHI_IMGUI_TARGET} ${MKRHI_TRACY_TARGET})
@@ -392,6 +395,9 @@ if(MKRENDER_DXC)
     mkrender_shader(Post.hlsl PSUber ps_6_6 g_UberPS)
     mkrender_shader(Ui.hlsl VSMain vs_6_6 g_UiVS)
     mkrender_shader(Ui.hlsl PSMain ps_6_6 g_UiPS)
+    mkrender_shader(UiBlur.hlsl VSMain vs_6_6 g_UiBlurVS)
+    mkrender_shader(UiBlur.hlsl PSHalf ps_6_6 g_UiHalfPS)
+    mkrender_shader(UiBlur.hlsl PSBlur ps_6_6 g_UiBlurPS)
     # Forward+ light culling (shaders/LightCull.hlsl, include/mkrender/LightCluster.h); tests/ComputeTest.cpp checks it against the CPU reference
     mkrender_shader(LightCull.hlsl CSMain cs_6_6 g_LightCullCS)
     # Compute test shaders (tests/ComputeTest.cpp)

@@ -15,7 +15,7 @@ struct UiQuad // 112 bytes (render::UiQuad)
     uint color0;     // fill (gradient start)
     uint color1;     // gradient end
     uint strokeColor;
-    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask, 5 backdrop blur: not drawn), 3 inverts and 16-17 add/multiply/screen (their
+    uint flags;      // 0-2 kind (0 shape, 1 image, 2 text, 3 shadow, 4 mask, 5 backdrop blur, 6 layer: both draw pc.layer), 3 inverts and 16-17 add/multiply/screen (their
                      // pipelines' blend, not the shader's), 4-5 fill (0 solid, 1 linear, 2 radial), 6-15 mask, 18-31 shear (signed, 1/2500)
     float strokeWidth;
     float rotation;  // radians (around the box center)
@@ -28,10 +28,11 @@ struct PushConstants
     float2 screenSize;
     uint ring;       // g_buffers[] index of the upload ring
     uint quadOffset; // UiQuad array offset
-    uint glyphAtlas; // g_textures[] index: glyph SDF (R8)
-    uint imageAtlas; // g_textures[] index: images (RGBA8)
+    uint4 glyphAtlas; // g_textures[] index of each page: glyph SDF (R8)
+    uint4 imageAtlas; // images (RGBA8)
     uint firstQuad;  // where this draw starts in the array
-    uint pad;
+    uint layer;      // g_textures[] index: what kinds 5 and 6 show, premultiplied; the highest bit: it is opaque
+    float2 layerScale; // screen pixels -> its coordinates; 0: those kinds draw nothing
 };
 [[vk::push_constant]] ConstantBuffer<PushConstants> pc : register(b0);
 
@@ -54,6 +55,14 @@ UiQuad loadQuad(uint index)
     q.softness = asfloat(b.Load(o + 104));
     q.sdfScale = asfloat(b.Load(o + 108));
     return q;
+}
+
+// A point of an atlas: the whole part of u is the page (render::UiAtlas)
+float4 atlasSample(uint4 pages, UiQuad q, float2 box01)
+{
+    float2 uv = lerp(q.uv.xy, q.uv.zw, saturate(box01)); // never past the box: the margin around it would reach into the next picture
+    uint page = min(uint(max((q.uv.x + q.uv.z) * 0.5, 0.0)), 3u);
+    return mkSampleLevel2D(pages[page], g_linearClamp, float2(uv.x - float(page), uv.y), 0);
 }
 
 struct VSOutput
@@ -125,8 +134,7 @@ float maskCoverage(uint flags, float2 screen)
         }
         else if (kind == 2)
         {
-            float2 uv = lerp(m.uv.xy, m.uv.zw, saturate((p + half) / max(m.rect.zw, 1e-3)));
-            a *= mkSampleLevel2D(pc.imageAtlas, g_linearClamp, uv, 0).a;
+            a *= atlasSample(pc.imageAtlas, m, (p + half) / max(m.rect.zw, 1e-3)).a;
         }
     }
     return a;
@@ -139,13 +147,19 @@ float4 PSMain(VSOutput input) : SV_Target
     if (screen.x < q.clip.x || screen.y < q.clip.y || screen.x >= q.clip.z || screen.y >= q.clip.w) discard;
 
     uint kind = q.flags & 0x7;
-    if (kind == 4 || kind == 5) discard; // a mask, a backdrop blur
+    if (kind == 4 || (kind >= 5 && pc.layerScale.x == 0.0)) discard; // a mask, a blur that isn't drawn
     float masked = maskCoverage(q.flags, screen);
     float2 half = q.rect.zw * 0.5;
     float2 box01 = (input.local + half) / max(q.rect.zw, 1e-3);
     float d = roundBox(input.local, half, q.radii);
     float coverage = saturate(0.5 - d);
 
+    if (kind >= 5) // what is behind the box, or a layer: already blurred
+    {
+        float4 c = mkSampleLevel2D(pc.layer & 0x7FFFFFFFu, g_linearClamp, screen * pc.layerScale, 0);
+        if (pc.layer >> 31) c.a = 1.0;
+        return c * (unpack(q.color1).a * coverage * masked);
+    }
     if (kind == 3) // shadow
     {
         float blur = max(q.softness, 0.5);
@@ -155,8 +169,7 @@ float4 PSMain(VSOutput input) : SV_Target
     }
     if (kind == 2) // text (SDF, 0.5 = edge)
     {
-        float2 uv = lerp(q.uv.xy, q.uv.zw, saturate(box01)); // the margin around the box would reach into the next glyph
-        float s = mkSampleLevel2D(pc.glyphAtlas, g_linearClamp, uv, 0).r;
+        float s = atlasSample(pc.glyphAtlas, q, box01).r;
         float inside = (s - 0.5) * q.sdfScale; // screen px inside the edge
         float a = saturate(inside + 0.5);
         float4 c = unpack(q.color0);
@@ -177,14 +190,13 @@ float4 PSMain(VSOutput input) : SV_Target
     float4 fill;
     if (kind == 1) // image (multiplied by color)
     {
-        float2 uv = lerp(q.uv.xy, q.uv.zw, saturate(box01));
         float4 tint = unpack(q.color0);
         if (((q.flags >> 4) & 0x3) == 1) // linear: the tint runs from color0 to strokeColor (mkui gradientField)
         {
             float2 a = q.gradient.xy, ab = q.gradient.zw - q.gradient.xy;
             tint = lerp(tint, unpack(q.strokeColor), saturate(dot(box01 - a, ab) / max(dot(ab, ab), 1e-6)));
         }
-        fill = mkSampleLevel2D(pc.imageAtlas, g_linearClamp, uv, 0) * tint;
+        fill = atlasSample(pc.imageAtlas, q, box01) * tint;
         float4 bright = unpack(q.color1); // brightness: toward white or black by its alpha
         fill.rgb = lerp(fill.rgb, bright.rgb, bright.a);
     }

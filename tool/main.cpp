@@ -19,6 +19,7 @@
 #include <SDL3/SDL_main.h>
 #include <imgui_impl_sdl3.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -152,6 +153,69 @@ int checkScene(const std::string& path) {
     return 1;
 }
 
+// --check-prefabs <project>: what is wrong with the links of its scenes and prefabs, and which are behind (exit code 1 if any).
+// --update-prefabs <project>: writes those that are behind. Without a window: for a build or after a pull
+int prefabFiles(const std::string& project, bool write) {
+    using namespace mkrender::tool;
+    const auto path8 = [](const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); };
+    const std::filesystem::path assets = path8(project) / "assets";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(assets, ec)) return std::printf("PREFABS FAIL no assets folder in %s\n", project.c_str()), 1;
+    const auto read = [&](const std::string& file, std::string& text) {
+        std::ifstream in(assets / path8(file), std::ios::binary);
+        if (!in) return false;
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        return true;
+    };
+    std::vector<std::string> prefabs, scenes;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(assets, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::u8string name = entry.path().lexically_relative(assets).generic_u8string();
+        const std::string file(name.begin(), name.end());
+        if (entry.path().extension() == ".prefab") prefabs.push_back(file);
+        if (entry.path().extension() == ".scene") scenes.push_back(file);
+    }
+    std::sort(prefabs.begin(), prefabs.end());
+    std::sort(scenes.begin(), scenes.end());
+    PrefabLibrary library(read);
+    int problems = 0, behind = 0;
+    const auto save = [&](const std::string& file, const std::string& text) {
+        ++behind;
+        std::printf("  %s %s\n", write ? "updated" : "behind its prefabs:", file.c_str());
+        if (!write) return;
+        std::ofstream out(assets / path8(file), std::ios::binary);
+        out << text;
+        out.close();
+        if (!out) ++problems, std::printf("  cannot write %s\n", file.c_str());
+    };
+    for (const std::string& file : prefabs) {
+        const Scene* prefab = library.get(file);
+        if (!prefab) ++problems, std::printf("  %s: %s\n", file.c_str(), library.error(file).c_str());
+        else if (library.stale(file)) save(file, writePrefab(prefab->entities));
+    }
+    for (const std::string& file : scenes) {
+        std::string text, error;
+        Scene scene;
+        if (!read(file, text) || !readScene(text, scene, error, nullptr)) {
+            ++problems;
+            std::printf("  %s: %s\n", file.c_str(), error.c_str());
+            continue;
+        }
+        const Scene before = scene;
+        std::vector<std::string> missing;
+        if (updateScene(scene, library, &missing) > 0) {
+            if (!write) // what exactly: an update takes values back that were changed without an override line
+                for (const std::string& what : checkLinks(before, library)) std::printf("  %s: %s\n", file.c_str(), what.c_str());
+            save(file, writeScene(scene));
+        }
+        problems += static_cast<int>(missing.size());
+        for (const std::string& what : missing) std::printf("  %s: %s\n", file.c_str(), what.c_str());
+    }
+    const bool bad = problems > 0 || (!write && behind > 0);
+    std::printf("PREFABS %s (%zu prefabs, %zu scenes, %d %s, %d problems)\n", bad ? "FAIL" : "ok", prefabs.size(), scenes.size(), behind, write ? "updated" : "behind", problems);
+    return bad ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -195,6 +259,8 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--graph") == 0 && i + 1 < argc) graphName = argv[++i];
         else if (std::strcmp(argv[i], "--render-golden") == 0 && i + 2 < argc) goldenShots = argv[++i], goldenOut = argv[++i];
         else if (std::strcmp(argv[i], "--check-scene") == 0 && i + 1 < argc) return checkScene(argv[++i]);
+        else if (std::strcmp(argv[i], "--check-prefabs") == 0 && i + 1 < argc) return prefabFiles(argv[++i], false);
+        else if (std::strcmp(argv[i], "--update-prefabs") == 0 && i + 1 < argc) return prefabFiles(argv[++i], true);
         else if (std::strcmp(argv[i], "--check-terrain") == 0 && i + 1 < argc) return checkTerrain(argv[++i]);
         else if (std::strcmp(argv[i], "--pixel") == 0 && i + 1 < argc) std::sscanf(argv[++i], "%d,%d", &pixelX, &pixelY);
         else if (std::strcmp(argv[i], "--view-mode") == 0 && i + 1 < argc) viewMode = std::atoi(argv[++i]); // 0 lit .. 16 texel density (render::DebugView)

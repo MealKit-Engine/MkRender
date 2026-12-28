@@ -9,6 +9,8 @@
 #include "SceneFile.h"
 #include "SceneFilter.h"
 #include "Strings.h"
+#include "Prefab.h"
+#include "ViewTools.h"
 
 #include "mkrender/DrawList.h"
 #include "mkrender/Renderer.h"
@@ -179,6 +181,94 @@ private:
     void keepUnsaved();
     void recoverUnsaved(const std::vector<mkkit::RecoveryFile>& files);
     std::string sceneUsing(const std::vector<PaintedFile>& painted); // the first scene of the project that names one of them, "" if none
+    // ---- Editing tools of the view (AppViewTools.cpp)
+    // Copy and paste through the system clipboard, as text: also between scenes, projects and windows
+    void copySelected(bool cut);
+    bool paste(const Vec3* at = nullptr); // at: the first object comes there, else everything where it was copied from
+    std::vector<u32> addCopies(std::vector<Entity> copies); // ids and parents among themselves -> new objects; the top ones, empty: no ids yet
+    void replaceSelected(const std::string& asset);
+    // While a key is held: V drags a vertex of the selection onto another object's, N rests it on the surface under the mouse.
+    // Measuring stays on until Esc
+    enum class ViewTool { None, Vertex, Surface, Measure };
+    ViewTool viewTool() const;
+    bool viewToolInput(bool free); // true: the mouse belongs to the tool this frame
+    bool m_measuring = false;
+    int m_measured = 0; // points set: 0, 1 (the second follows the mouse) or 2
+    Vec3 m_measure[2];
+    bool m_alignNormal = true; // N turns the object's up to the surface
+    struct ToolDrag {
+        ViewTool tool = ViewTool::None;
+        Vec3 from;                                     // the vertex that was taken
+        std::vector<std::pair<u32, Transform>> start;  // the selected objects as they were, the primary (or what holds it) first
+    } m_toolDrag;
+    struct SurfaceHit {
+        Vec3 position, normal{0, 1, 0};
+    };
+    bool surfaceUnder(f32 mx, f32 my, bool skipSelected, SurfaceHit& out); // objects, else the y = 0 floor
+    bool nearestVertex(f32 mx, f32 my, int which, Vec3& out);              // within 14 pixels. which: 1 the selection's, -1 the others', 0 any
+    bool underSelection(const Entity& e) const;                            // selected or below something selected
+    void drawMeasure();
+    // What rotating and scaling turn about
+    enum class PivotMode { Object, Center, Custom };
+    PivotMode m_pivotMode = PivotMode::Object;
+    bool m_movePivot = false; // the gizmo moves the pivot, not the objects
+    Vec3 m_pivotPoint, m_dragPivot;
+    std::vector<u32> m_pivotFor; // the selection a custom pivot was set for
+    Vec3 gizmoPivot();
+    void setPivotMode(PivotMode mode);
+    // Layers: an object without one of its own is in its parent's. Which are hidden or locked: build/editor/<scene>.layers
+    std::set<std::string> m_hiddenLayers, m_lockedLayers;
+    std::string layerOf(const Entity& e) const;
+    bool isHidden(const Entity& e) const { return m_hidden.count(e.id) != 0 || (!m_hiddenLayers.empty() && m_hiddenLayers.count(layerOf(e)) != 0); }
+    bool isLocked(const Entity& e) const { return m_locked.count(e.id) != 0 || (!m_lockedLayers.empty() && m_lockedLayers.count(layerOf(e)) != 0); }
+    std::string layerStatePath() const;
+    void loadLayerState();
+    void saveLayerState() const;
+    void drawLayers();
+    bool layerPicker(const char* id, std::string& layer); // the scene's layers or a new name
+    std::vector<std::string> layerNames() const;
+    char m_newLayer[64] = {};
+    std::string m_layerRenaming;
+    char m_layerRename[64] = {};
+    // Top, front and side views in a panel: the scene straight on, objects picked and moved in them
+    void drawSideViews();
+    void prepareSideViews();
+    struct SidePicture {
+        mkrhi::RenderTarget target{};
+        bool visible = false, drawn = false;
+        SideView view;
+    } m_sides[3];
+    Vec3 m_sideCenter;
+    f32 m_sideHalf = 12.0f;
+    bool m_sideShown[3] = {true, true, true};
+    int m_sideNext = 0, m_sideDraw = -1; // the one drawn next, and the one renderOffscreen() draws this frame
+    int m_sideDrag = -1;                 // the view an object is dragged in
+    bool m_sideMoved = false;
+    Vec3 m_sideGrab;
+    std::vector<std::pair<u32, Transform>> m_sideStart;
+    DrawList m_sideList;
+    FrameParams m_sideFrame;
+    u32 pickSide(const SideAxes& axes, const SideView& view, f32 mx, f32 my);
+
+    // ---- Prefab instances (AppPrefabs.cpp, Prefab.h)
+    PrefabLibrary m_prefabs;
+    std::map<std::string, std::filesystem::file_time_type> m_prefabTimes; // of the files m_prefabs has read
+    f64 m_prefabCheck = 0.0;
+    void pollPrefabs();         // the files changed: the instances follow, as one undo step
+    void updateInstances();
+    void markOverrides();       // before a step ends: values that now differ from the prefab get their override line
+    bool writePrefabFile(const std::string& file, const std::string& text); // and the prefabs that hold it
+    const Scene* prefabOf(const Entity& e); // nullptr with a notice: it can't be read
+    bool prefabBlocked(); // only the host of a co-edit session has the files
+    std::string overrideLabel(const Entity& e, const std::string& name);
+    void applyToPrefab(u32 id, const std::string& name); // "" : the whole instance
+    void revertToPrefab(u32 id, const std::string& name); // the same
+    void selectInstance();
+    void unpackSelected();
+    void drawPrefabInspector(const Entity& e);
+    void prefabMenuItems(const Entity& e);
+    bool m_linkSaved = true; // "Save selection as prefab" links the selection to it
+
     // Assets
     void drawAssets();
     void placeAsset(const std::string& path, Vec3 at);
@@ -268,7 +358,7 @@ private:
     bool isArea(const Entity& e) const;
     // Distance to e's surface, -1 if missed: a model's triangles, terrain heights, the box of everything else. posed: a skinned model
     // as its animation shows it now, else its box
-    f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false);
+    f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false, Vec3* normal = nullptr); // normal: of the surface, towards the eye
     const std::vector<BoneMatrix>& posePalette(const Entity& e, const ModelEntry& model); // the skin as drawn now
     bool raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance); // nearest solid surface (not markers, areas, scatter, sprites)
 

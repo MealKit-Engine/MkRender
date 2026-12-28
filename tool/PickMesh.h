@@ -18,10 +18,11 @@ public:
 
     // Nearest hit of origin + direction * t with t >= 0, in model space; -1 without one. t is the same for the ray before it was
     // brought into model space, whatever the object's scale. mirrored: the object's scale is negative on one or three axes, which turns
-    // the faces around
-    f32 ray(Vec3 origin, Vec3 direction, bool mirrored = false) const;
+    // the faces around. normal: of the face that was hit, in model space, towards the ray's start
+    f32 ray(Vec3 origin, Vec3 direction, bool mirrored = false, Vec3* normal = nullptr) const;
     // The same with the skin posed by a palette (Anim.h skinPalette)
     f32 raySkinned(Vec3 origin, Vec3 direction, const std::vector<BoneMatrix>& palette, bool mirrored = false) const;
+    const std::vector<Vec3>& points() const { return m_points; } // the vertices, for snapping to them (a skinned model's: in the bind pose)
 
 private:
     struct Triangle {
@@ -38,7 +39,7 @@ private:
     };
     void split(u32 node, u32 first, u32 count, std::vector<Vec3>& centers);
     static bool hitsBox(const Box& box, Vec3 origin, Vec3 direction, f32 nearest);
-    static void hitTriangle(const Triangle& t, const std::vector<Vec3>& points, Vec3 origin, Vec3 direction, bool mirrored, f32& nearest);
+    static bool hitTriangle(const Triangle& t, const std::vector<Vec3>& points, Vec3 origin, Vec3 direction, bool mirrored, f32& nearest);
 
     std::vector<Vec3> m_points;
     std::vector<Triangle> m_triangles;

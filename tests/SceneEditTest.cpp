@@ -156,6 +156,11 @@ void testEveryKindOfChange() {
     b.frameEnd();
     b.edit.setParent(3, 1);
     b.edit.setFolder(3, {});
+    change(3, [](Entity& e) { e.layer = "Set dressing", e.prefab = {3, 1, "prefabs/my lamp.prefab"}, e.overrides = {"position"}; });
+    b.edit.setOverride(3, "field:range", true);
+    b.edit.setOverride(3, "position", false);
+    b.frameEnd();
+    CHECK(b.scene.find(3)->overrides == std::vector<std::string>{"field:range"} && b.scene.find(3)->prefab.file == "prefabs/my lamp.prefab");
     b.edit.setTransform(3, {{1, 1, 1}, {}, {1, 1, 1}});
     b.frameEnd();
     b.edit.move(7, 1); // the tilemap to the front
@@ -306,7 +311,14 @@ void randomEdit(SceneEdit& edit, Scene& scene, std::mt19937& rng, int i) {
             if (id && (!parent || !isDescendant(scene, parent, id))) edit.setParent(id, parent);
             break;
         }
-        case 5: if (id) edit.setFolder(id, pick(2) ? "F" + std::to_string(rng() % 3) : std::string()); break;
+        case 5: { // the lines only the editor uses
+            const std::string some = pick(2) ? "F" + std::to_string(rng() % 3) : std::string();
+            if (!id) break;
+            if (pick(2)) edit.setFolder(id, some);
+            else if (pick(2)) edit.setLayer(id, some);
+            else edit.setOverride(id, pick(2) ? "position" : "field:mass", !some.empty());
+            break;
+        }
         case 6: { // create, sometimes under another object and in front of another
             Entity e;
             e.name = "new" + std::to_string(i);
@@ -690,9 +702,43 @@ void testPaintedFiles() {
     fs::remove_all(dir, ec);
 }
 
+// The scene becomes another one by its differences only: a new object in the middle of the list, one gone whose child stays, a value, the environment
+void testBecome() {
+    Scene scene;
+    SceneEdit edit(scene);
+    edit.setCheck(true);
+    for (const char* name : {"A", "B", "C", "D"}) {
+        Entity e;
+        e.name = name;
+        edit.create(e);
+    }
+    edit.setParent(4, 2);
+    edit.commit();
+    const std::string before = writeScene(scene);
+    Scene next = scene;
+    next.entities.erase(next.entities.begin() + 1); // B
+    next.find(4)->parent = 1;
+    next.find(1)->position.x = 5.0f;
+    Entity added;
+    added.id = 9;
+    added.name = "New";
+    added.parent = 3;
+    next.entities.insert(next.entities.begin() + 1, added);
+    next.environment.setPost("exposure", "1");
+    const size_t ops = edit.opsRecorded();
+    edit.become(next);
+    edit.commit();
+    CHECK(writeScene(scene) == writeScene(next));
+    CHECK(edit.opsRecorded() - ops <= 6); // not the whole scene again
+    CHECK(edit.verify() == 0);
+    int brush = -1;
+    CHECK(edit.step(true, &brush) && writeScene(scene) == before);
+}
+
 } // namespace
 
 int main() {
+    testBecome();
     testStepNames();
     std::printf("painted files\n");
     testPaintedFiles();

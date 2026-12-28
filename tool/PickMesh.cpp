@@ -105,24 +105,27 @@ bool PickMesh::hitsBox(const Box& box, Vec3 origin, Vec3 direction, f32 nearest)
 }
 
 // Moeller-Trumbore. Front faces are clockwise seen from the front with y up, z forward: cross(b - a, c - a) points at the viewer
-void PickMesh::hitTriangle(const Triangle& t, const std::vector<Vec3>& points, Vec3 origin, Vec3 direction, bool mirrored, f32& nearest) {
+bool PickMesh::hitTriangle(const Triangle& t, const std::vector<Vec3>& points, Vec3 origin, Vec3 direction, bool mirrored, f32& nearest) {
     const Vec3 a = points[t.a], ab = points[t.b] - a, ac = points[t.c] - a;
     const Vec3 p = cross(direction, ac);
     const f32 det = dot(ab, p); // -dot(direction, normal): above 0 from the front
-    if (det == 0.0f || (!t.bothSides && (det > 0.0f) == mirrored)) return;
+    if (det == 0.0f || (!t.bothSides && (det > 0.0f) == mirrored)) return false;
     const f32 inv = 1.0f / det;
     const Vec3 s = origin - a;
     const f32 u = dot(s, p) * inv;
-    if (!(u >= 0.0f && u <= 1.0f)) return;
+    if (!(u >= 0.0f && u <= 1.0f)) return false;
     const Vec3 q = cross(s, ab);
     const f32 v = dot(direction, q) * inv;
-    if (!(v >= 0.0f && u + v <= 1.0f)) return;
+    if (!(v >= 0.0f && u + v <= 1.0f)) return false;
     const f32 hit = dot(ac, q) * inv;
-    if (hit >= 0.0f && hit < nearest) nearest = hit;
+    if (!(hit >= 0.0f && hit < nearest)) return false;
+    nearest = hit;
+    return true;
 }
 
-f32 PickMesh::ray(Vec3 origin, Vec3 direction, bool mirrored) const {
+f32 PickMesh::ray(Vec3 origin, Vec3 direction, bool mirrored, Vec3* normal) const {
     f32 nearest = 1e30f;
+    const Triangle* face = nullptr;
     u32 stack[64]; // the depth is log2 of the triangle count
     u32 waiting = 0;
     if (!m_nodes.empty()) stack[waiting++] = 0;
@@ -131,11 +134,16 @@ f32 PickMesh::ray(Vec3 origin, Vec3 direction, bool mirrored) const {
         const Node& node = m_nodes[index];
         if (!hitsBox(node.box, origin, direction, nearest)) continue;
         if (node.count) {
-            for (u32 i = node.first; i < node.first + node.count; ++i) hitTriangle(m_triangles[i], m_points, origin, direction, mirrored, nearest);
+            for (u32 i = node.first; i < node.first + node.count; ++i)
+                if (hitTriangle(m_triangles[i], m_points, origin, direction, mirrored, nearest)) face = &m_triangles[i];
         } else {
             stack[waiting++] = node.first;
             stack[waiting++] = index + 1;
         }
+    }
+    if (face && normal) {
+        *normal = normalize(cross(m_points[face->b] - m_points[face->a], m_points[face->c] - m_points[face->a]));
+        if (dot(*normal, direction) > 0.0f) *normal = *normal * -1.0f;
     }
     return nearest < 1e29f ? nearest : -1.0f;
 }

@@ -382,7 +382,11 @@ void App::coeditFrame() {
         std::string text;
         for (size_t i = 0; i < rest.size(); ++i) text += rest.compare(i, 2, "\\t") == 0 ? (++i, '\t') : rest[i]; // "\t" in a script is a tab
         if (!mkcontract::coedit::parseOp(text, op, error)) log("Script: bad op: " + error);
-        else if (!m_edit.applyStep(op)) log("Script: the op changes nothing: " + text);
+        else {
+            endEditStep();
+            if (!m_edit.applyOpen(op)) log("Script: the op changes nothing: " + text);
+            endEditStep(); // with what follows from it (overrides)
+        }
         done();
     } else if (word == "wait-autosave") { // until an autosave with painted files was written
         if (!m_autosavedPainted.empty()) done();
@@ -400,6 +404,50 @@ void App::coeditFrame() {
         std::string error;
         if (!saveScene(rest, m_scene, error)) log("Script: cannot save " + rest + ": " + error);
         else std::printf("SCRIPT saved %s\n", rest.c_str());
+        done();
+    } else if (word == "command") { // command <name>: a menu command by its English name
+        for (const mkkit::Command& c : m_shell.commands.all())
+            if (rest == c.name && (!c.enabled || c.enabled())) c.run();
+        done();
+    } else if (word == "mouse") { // mouse <x> <y> <z>: over that point of the scene
+        std::istringstream args(rest);
+        Vec3 at;
+        f32 x = 0, y = 0;
+        args >> at.x >> at.y >> at.z;
+        if (project(at, x, y)) ImGui::GetIO().AddMousePosEvent(x, y);
+        else std::printf("SCRIPT mouse: %s is not on screen\n", rest.c_str());
+        done();
+    } else if (word == "button") { // button down|up: the left one
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, rest == "down");
+        done();
+    } else if (word == "key") { // key <Dear ImGui's name> down|up
+        for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key)
+            if (rest.substr(0, rest.find(' ')) == ImGui::GetKeyName(static_cast<ImGuiKey>(key)))
+                ImGui::GetIO().AddKeyEvent(static_cast<ImGuiKey>(key), rest.size() > 5 && rest.substr(rest.size() - 5) == " down");
+        done();
+    } else if (word == "place") { // place <asset> <x> <y> <z>
+        std::istringstream args(rest);
+        std::string file;
+        Vec3 at;
+        args >> file >> at.x >> at.y >> at.z;
+        placeAsset(file, at);
+        done();
+    } else if (word == "replace") { // replace <asset>: the selection with it
+        replaceSelected(rest);
+        done();
+    } else if (word == "save-prefab") { // save-prefab <name>: of the selection
+        savePrefab(rest);
+        done();
+    } else if (word == "apply-prefab" || word == "revert-prefab") { // apply-prefab <id> [override]: one value, or all of the instance
+        std::istringstream args(rest);
+        u32 id = 0;
+        std::string name;
+        args >> id >> name;
+        if (word == "apply-prefab") applyToPrefab(id, name);
+        else revertToPrefab(id, name);
+        done();
+    } else if (word == "poll-prefabs") { // looks at the prefab files now, not at the next second
+        m_prefabCheck = 0.0;
         done();
     } else if (word == "view") { // view <distance>: the orbit distance, so a big handle (a light's range) is on screen
         m_distance = static_cast<f32>(std::atof(rest.c_str()));

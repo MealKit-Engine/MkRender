@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Editing with the mouse and keys in a real window: vertex and surface snapping, the pivot, copy and paste, replacing, and prefab instances
+(placing, overrides, a prefab file that changes, apply, revert, variants, undo). The rules behind them have their own tests (viewtools, prefab,
+sceneedit); this checks that the window uses them.
+
+usage: edit_e2e.py <MkRender binary>      (by hand, it needs a screen: xvfb-run; under a minute, the cases run at the same time)
+"""
+import os, shutil, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+binary = os.path.abspath(sys.argv[1])
+work = tempfile.mkdtemp(prefix="edit_e2e_")
+failed = []
+
+def entity(id, name, at, scale="1 1 1", kind="solid", extra="", rotation="0 0 0 1"):
+    return f"\nentity\nid {id}\nname {name}\nkind {kind}\nposition {at}\nrotation {rotation}\nscale {scale}\ncolor FFFFFFFF\nflags 0\n{extra}end\n"
+
+class Case:
+    def __init__(self, name, entities, prefabs={}):
+        self.name, self.dir = name, f"{work}/{name}"
+        self.assets = f"{self.dir}/assets"
+        os.makedirs(f"{self.assets}/scenes")
+        os.makedirs(f"{self.assets}/prefabs")
+        open(f"{self.dir}/mealkit.project", "w").write("name EditTest\nscene scenes/main.scene\n")
+        open(f"{self.assets}/scenes/main.scene", "w").write("# MealKit scene\n@format scene 5\n\nsun 0.4 0.8 0.3\n" + entities)
+        for file, text in prefabs.items():
+            open(f"{self.assets}/prefabs/{file}", "w").write("# MealKit prefab\n@format prefab 1\n" + text)
+
+    def run(self, script):
+        path, out = f"{self.dir}/script.txt", f"{self.dir}/out.scene"
+        open(path, "w").write(f"wait 4\n{script.strip()}\nwait 2\nsave {out}\nquit\n")
+        self.log = subprocess.run([binary, "--project", self.dir, "--script", path, "--frames", "100000", "--no-present", "--check-edits", "--lang", "en"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90).stdout.decode(errors="replace")
+        self.objects = {}
+        current = None
+        for line in open(out).read().split("\n") if os.path.exists(out) else []:
+            key, _, value = line.partition(" ")
+            if line == "entity": current = {"override": []}
+            elif line == "end": self.objects[int(current["id"])] = current; current = None
+            elif current is not None and key == "override": current[key].append(value)
+            elif current is not None and key == "field": current[value.split(" ")[0]] = value.partition(" ")[2]
+            elif current is not None: current[key] = value
+        self.check(self.objects and "mismatch" not in self.log.lower(), "the script ran to its end")
+
+    def check(self, ok, what):
+        print(("  ok    " if ok else "  FAIL  ") + f"{self.name}: {what}")
+        if not ok: failed.append(f"{self.name}: {what}\n{getattr(self, 'log', '')}\n{getattr(self, 'objects', '')}")
+
+    def numbers(self, id, key):
+        return [float(v) for v in self.objects.get(id, {}).get(key, "nan").split()]
+
+    def near(self, id, key, wanted, what, eps=0.02):
+        got = self.numbers(id, key)
+        same = len(got) == len(wanted) and all(abs(a - b) <= eps for a, b in zip(got, wanted))
+        if key == "rotation" and not same: same = all(abs(a + b) <= eps for a, b in zip(got, wanted))
+        self.check(same, f"{what} ({got})")
+
+def drag(key, start, end):
+    return f"key {key} down\nmouse {start}\nwait 2\nbutton down\nwait 2\nmouse {end}\nwait 3\nbutton up\nwait 2\nkey {key} up\nwait 2\n"
+
+def vertex():
+    c = Case("vertex", entity(1, "Moved", "0 0.5 0") + entity(2, "Other", "4 1 0", "2 2 2") + entity(3, "Follows", "0 0.5 5"))
+    c.run("select 3,1\nview 14\n" + drag("V", "0.5 1 -0.5", "3 2 -1"))
+    c.near(1, "position", [2.5, 1.5, -0.5], "its corner is on the other object's corner")
+    c.near(3, "position", [2.5, 1.5, 4.5], "the rest of the selection follows")
+
+def surface():
+    # The slope: a slab turned 30 degrees about z
+    c = Case("surface", entity(1, "Moved", "-4 0.5 0") + entity(2, "Slope", "3 1 0", "4 0.2 4", rotation="0 0 0.258819 0.9659258"))
+    c.run("select 1\nview 14\n" + drag("N", "-4 1 0", "2.95 1.0866 0"))
+    turned = c.numbers(1, "rotation")
+    c.near(1, "rotation", [0, 0, 0.258819, 0.9659258], "it leans like the slope")
+    c.near(1, "position", [3 - 0.5 * 0.6, 1 + 0.8660254 * 0.6, 0], "it stands on the slope", 0.12)
+    flat = Case("surface_flat", entity(1, "Moved", "-4 0.5 0") + entity(2, "Table", "3 1 0", "4 2 4"))
+    flat.run("select 1\nview 14\ncommand Align to surface normal\n" + drag("N", "-4 1 0", "3 2 0"))
+    flat.near(1, "position", [3, 2.5, 0], "it stands on the table", 0.05)
+
+def clipboard():
+    c = Case("clipboard", entity(1, "Table", "1 0 0", extra="layer Furniture\n") + entity(2, "Cup", "0 1 0", extra="parent 1\nfolder F\n") + entity(3, "Else", "9 0 0"))
+    c.run("select 1\ncommand Copy\ncommand Paste\nwait 2\ncommand Cut\nwait 2\ncommand Paste\nwait 2")
+    c.check(sorted(c.objects) == [1, 2, 3, 4, 5] or len(c.objects) == 5, f"one copy more ({sorted(c.objects)})")
+    copies = [o for id, o in c.objects.items() if id > 3]
+    c.check(len(copies) == 2 and copies[0].get("layer") == "Furniture" and copies[1].get("parent") == copies[0]["id"], "layer and parent are kept")
+
+def replacing():
+    c = Case("replacing", entity(1, "Old", "2 0 1", rotation="0 0.7071068 0 0.7071068", extra="layer Props\n") + entity(2, "Child", "1 0 0", extra="parent 1\n") + entity(3, "Stays", "0 0 0"),
+             {"lamp.prefab": entity(1, "Lamp", "0 0 0") + entity(2, "Bulb", "0 2 0", extra="parent 1\n")})
+    c.run("select 1\nreplace prefabs/lamp.prefab")
+    lamp = next((i for i, o in c.objects.items() if o["name"] == "Lamp"), 0)
+    c.check(sorted(o["name"] for o in c.objects.values()) == ["Bulb", "Lamp", "Stays"], "the prefab took the object's place")
+    c.near(lamp, "position", [2, 0, 1], "where it stood")
+    c.near(lamp, "rotation", [0, 0.7071068, 0, 0.7071068], "turned like it")
+    c.check(c.objects.get(lamp, {}).get("layer") == "Props" and c.objects.get(lamp, {}).get("prefab", "").endswith(" 1 prefabs/lamp.prefab"), "in its layer, linked to the prefab")
+
+LAMP = {"lamp.prefab": entity(1, "Lamp", "0 0 0") + entity(2, "Bulb", "0 2 0", kind="point_light", extra="parent 1\nfield range 6\nfield intensity 3\n")}
+def instances():
+    c = Case("instances", entity(1, "Floor", "0 -1 0"), LAMP)
+    changed = f"{c.dir}/changed.prefab"
+    c.run("place prefabs/lamp.prefab 1 0 0\nplace prefabs/lamp.prefab 5 0 0\nwait 2\n"
+          "op set\\t3\\tfield range\\t9\nwait 2\napply-prefab 3 field:range\nwait 2\n"
+          "op set\\t5\\tfield intensity\\t8\nwait 2\nop set\\t5\\tfield range\\t2\nwait 1\nrevert-prefab 5 field:range")
+    c.check(c.objects[3].get("range") == "9" and c.objects[5].get("range") == "9", "an applied value reaches the other instance, a reverted one is the prefab's")
+    c.check(c.objects[3]["override"] == [] and c.objects[5]["override"] == ["field:intensity"], "only what differs is an override")
+    c.check("field range 9" in open(f"{c.assets}/prefabs/lamp.prefab").read(), "the prefab file has the value")
+
+def update():
+    linked = lambda n, extra: entity(n, "Lamp", f"{n} 0 0", extra=f"prefab {n} 1 prefabs/lamp.prefab\n") + entity(n + 1, "Bulb", "0 2 0", kind="point_light", extra=f"prefab {n} 2 prefabs/lamp.prefab\nparent {n}\n" + extra)
+    newer = {"lamp.prefab": LAMP["lamp.prefab"].replace("range 6", "range 12") + entity(3, "Shade", "0 2.2 0", extra="parent 1\n")}
+    c = Case("update", linked(1, "field range 6\nfield intensity 3\n") + linked(3, "override field:range\nfield range 7\nfield intensity 3\n"), newer)
+    c.run("sleep 1300\nwait 3")
+    c.check(c.objects[2].get("range") == "12" and c.objects[4].get("range") == "7", "opening a scene brings instances up to date, overrides stay")
+    c.check(sum(o["name"] == "Shade" for o in c.objects.values()) == 2, "each got the prefab's new object")
+    c = Case("deleted", linked(1, "field range 12\nfield intensity 3\n"), LAMP)
+    c.run("sleep 1300\nselect 2\ncommand Delete\nwait 3\nsleep 1300\nwait 3")
+    c.check(list(c.objects) == [1] and c.objects[1]["override"] == ["removed:2"], "a deleted part stays deleted")
+
+def variant():
+    c = Case("variant", entity(1, "Floor", "0 -1 0"), LAMP)
+    c.run("place prefabs/lamp.prefab 1 0 0\nwait 2\nop set\\t3\\tfield range\\t9\nwait 2\nselect 2\nsave-prefab big_lamp\nwait 2\nplace prefabs/big_lamp.prefab 5 0 0\nwait 2\nselect 2\nsave-prefab lamp\nwait 2")
+    text = open(f"{c.assets}/prefabs/big_lamp.prefab").read()
+    c.check("override field:range" in text and "prefabs/lamp.prefab" in text, "an instance saved as a prefab is a variant")
+    c.check(c.objects[2].get("prefab") == "2 1 prefabs/big_lamp.prefab" and c.objects[3]["override"] == [], "the selection is linked to the new prefab")
+    c.check("big_lamp" not in open(f"{c.assets}/prefabs/lamp.prefab").read(), "a prefab can't hold itself")
+
+def undo():
+    c = Case("undo", entity(1, "Floor", "0 -1 0"), LAMP)
+    c.run("place prefabs/lamp.prefab 1 0 0\nwait 2\nop set\\t3\\tfield range\\t9\nwait 2\nundo\nwait 2")
+    c.check(c.objects[3].get("range") == "6" and c.objects[3]["override"] == [], "undo takes the value and its override back together")
+    c = Case("unpack", entity(1, "Floor", "0 -1 0"), LAMP)
+    c.run("place prefabs/lamp.prefab 1 0 0\nwait 2\ncommand Unpack prefab\nwait 2")
+    c.check(all("prefab" not in o for o in c.objects.values()) and len(c.objects) == 3, "unpacked objects have no link")
+
+def run(case):
+    try: case()
+    except Exception as e: failed.append(f"{case.__name__}: {e!r}"); print(f"  FAIL  {case.__name__}: {e!r}")
+
+with ThreadPoolExecutor(3) as pool:
+    list(pool.map(run, [vertex, surface, clipboard, replacing, instances, update, variant, undo]))
+shutil.rmtree(work)
+print("\n".join(failed[-3:]))
+print("FAIL" if failed else "PASS")
+sys.exit(1 if failed else 0)

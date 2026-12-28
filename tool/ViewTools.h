@@ -1,0 +1,43 @@
+#pragma once
+
+#include "SceneFile.h"
+
+#include <array>
+#include <string>
+#include <vector>
+
+// The geometry and text behind the view's editing tools (AppViewTools.cpp): copy and paste between scenes, resting an object on a surface,
+// the side views. No window, no GPU.
+namespace mkrender::tool {
+
+// ---- Copy and paste. The clipboard holds entity blocks as text, so it works between two scenes, projects and MkRender windows:
+// the objects with what is under them, the top ones in world coordinates, folders and layers kept
+std::string clipText(const Scene& scene, const std::vector<u32>& roots);
+bool readClip(const std::string& text, std::vector<Entity>& out); // false: something else is on the clipboard
+
+// ---- Surfaces
+// The rotation with its up axis turned to the normal the short way (the heading stays as close as it can)
+Quat alignUp(Quat rotation, Vec3 normal);
+// How far below its origin, along the normal, the box lo..hi of an object reaches: origin = surface + normal * this lets it touch
+f32 restDistance(Vec3 lo, Vec3 hi, const Transform& at, Vec3 normal);
+// Where a ray meets the plane through `point`; false: beside it or behind the start
+bool rayPlane(Vec3 eye, Vec3 dir, Vec3 point, Vec3 normal, Vec3& out);
+
+// ---- Top, front and side views: straight on, without perspective, sharing one center and zoom
+struct SideAxes {
+    const char* name; // English, shown through tr()
+    Vec3 right, up, forward;
+};
+const std::array<SideAxes, 3>& sideAxes(); // top, front, side
+struct SideView {
+    Vec3 center;
+    f32 halfHeight = 10.0f; // meters from the middle to the upper edge
+    f32 x = 0, y = 0, width = 1, height = 1; // where the picture is on screen
+
+    f32 metersPerPixel() const { return halfHeight * 2.0f / height; }
+    void project(const SideAxes& axes, Vec3 world, f32& sx, f32& sy) const;
+    Vec3 unproject(const SideAxes& axes, f32 sx, f32 sy) const; // on the plane through the center
+    void zoom(const SideAxes& axes, f32 factor, f32 sx, f32 sy); // what is under the mouse stays there
+};
+
+} // namespace mkrender::tool

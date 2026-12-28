@@ -227,6 +227,15 @@ void App::renderOffscreen() {
         if (m_lookTarget) r.drawToTarget(m_lookTarget, m_lookFrame, m_lookList, m_lookDrawLighting);
         m_lookPending = false;
     }
+    if (m_sideDraw >= 0) {
+        SidePicture& side = m_sides[m_sideDraw];
+        if (!side.target) side.target = r.createRenderTarget(kSideSize, kSideSize);
+        if (side.target) {
+            r.drawToTarget(side.target, m_sideFrame, m_sideList, m_lighting);
+            side.drawn = true;
+        }
+        m_sideDraw = -1;
+    }
     if (!m_probeQueue.empty() && m_bakeListReady) {
         const Entity* e = m_scene.find(m_probeQueue.front());
         if (!e) {
@@ -302,6 +311,7 @@ void App::fill(DrawList& list) {
     if (m_showThumbs) prepareThumbnail();
     prepareSheet();
     prepareLookDev(m_lastDt);
+    prepareSideViews();
     // Probe faces and the grading capture draw the scene without selection highlight
     m_bakeListReady = false;
     const bool grade = m_gradeRequested && m_time > 0.25; // after the first frames, when the dock layout gives the view its size
@@ -474,7 +484,7 @@ void App::addScene(DrawList& list) {
     const Vec3 eye = cameraEye();
     const bool lodColors = m_debugView == DebugView::Lod;
     for (const Entity& e : m_scene.entities) {
-        if (m_hidden.count(e.id)) continue;
+        if (isHidden(e)) continue;
         const Transform w = worldTransform(m_scene, e);
         if (e.is(kKindSprite)) {
             f32 px = 0.5f, py = 0.5f;
@@ -685,8 +695,10 @@ void App::frame(f64 dt) {
         return;
     }
     drawHierarchy();
+    drawLayers();
     drawHistory();
     drawAssets();
+    drawSideViews();
     if (!focusWindow.empty() && m_time > 0.1) {
         m_shell.dock.show(focusWindow.c_str());
         focusWindow.clear();
@@ -704,6 +716,7 @@ void App::frame(f64 dt) {
         drawGizmo();
         drawFieldHandles();
         drawPathHandles();
+        drawMeasure();
     }
     viewportInput();
     if (!viewCovered) {
@@ -722,7 +735,10 @@ void App::frame(f64 dt) {
     const ImVec2 corner = viewCovered ? ImVec2(vp->WorkPos.x + vp->WorkSize.x, vp->WorkPos.y + vp->WorkSize.y) : ImVec2(m_uiX + m_uiW, m_uiY + m_uiH);
     m_notices.drawToast({corner.x - 10.0f, corner.y - 10.0f}, iconFont, baking);
     m_edit.verify();
-    if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !m_brushStroke) endEditStep();
+    if (!ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !ImGui::IsMouseDown(ImGuiMouseButton_Left) && !m_brushStroke) {
+        endEditStep();
+        pollPrefabs();
+    }
 }
 
 } // namespace mkrender::tool

@@ -18,7 +18,7 @@ void App::drawHierarchy() {
         if (!filter.empty())
             for (const Entity& e : m_scene.entities) {
                 const KindInfo* kind = findKind(e.kind);
-                if (filter.matches({e.name, e.kind, kind ? kind->label : std::string(), m_hidden.count(e.id) != 0, m_locked.count(e.id) != 0, m_badges.count(e.id) != 0}))
+                if (filter.matches({e.name, e.kind, kind ? kind->label : std::string(), isHidden(e), isLocked(e), m_badges.count(e.id) != 0}))
                     found.push_back(e.id);
             }
         const int shown = static_cast<int>(filter.empty() ? m_scene.entities.size() : found.size());
@@ -221,6 +221,7 @@ void App::drawManyInspector() {
     row(named("kind", tr("Kind"), Type::ReadOnly), [](const Entity& e) { return e.kind; }, [](Entity&, const std::string&) {});
     if (std::none_of(all.begin(), all.end(), [](const Entity& e) { return e.parent != 0; }))
         row(named("folder", tr("Folder"), Type::Text), [](const Entity& e) { return e.folder; }, [](Entity& e, const std::string& v) { e.folder = v; });
+    row(named("layer", tr("Layer"), Type::Text), [](const Entity& e) { return e.layer; }, [](Entity& e, const std::string& v) { e.layer = v; });
 
     form::section(tr("Transform (parent-relative)"));
     mkkit::Property position = named("position", tr("Position"), Type::Vec3), rotation = named("rotation", tr("Rotation"), Type::Vec3), scale = named("scale", tr("Scale"), Type::Vec3);
@@ -348,6 +349,10 @@ void App::drawInspector() {
                 row(tr("Folder"));
                 inputString("##folder", e.folder);
             }
+
+            row(tr("Layer"));
+            layerPicker("##layer", e.layer);
+            drawPrefabInspector(*found);
 
             form::section(tr("Transform (parent-relative)"));
             row(tr("Position"));
@@ -801,7 +806,7 @@ void App::drawOverlay() {
         }
     }
     for (const Entity& e : m_scene.entities) {
-        if (m_hidden.count(e.id)) continue;
+        if (isHidden(e)) continue;
         const Transform w = worldTransform(m_scene, e);
         const bool selected = isSelected(e.id);
         if (e.is(kKindCamera) && (m_showMarkers || selected)) { // frustum: looks along +z of the object
@@ -921,6 +926,8 @@ void App::drawViewportMenu() {
     const bool any = m_selected != 0;
     ImGui::Separator();
     if (menuItem(kIconFrame, tr("Frame selection"), keysOf("Frame selection").c_str(), false, any)) frameSelected();
+    if (menuItem(kIconCopy, tr("Copy"), keysOf("Copy").c_str(), false, any)) copySelected(false);
+    if (menuItem(kIconPaste, tr("Paste here"))) paste(&m_menuPoint);
     if (menuItem(kIconCopy, tr("Duplicate"), keysOf("Duplicate").c_str(), false, any)) duplicateSelected();
     if (menuItem(kIconDelete, tr("Delete"), keysOf("Delete").c_str(), false, any)) deleteSelected();
     if (menuItem(kIconHide, tr("Hide"), keysOf("Hide").c_str(), false, any)) setHidden(m_selection, true);

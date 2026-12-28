@@ -20,6 +20,8 @@ constexpr EntityKey kEntityKeys[] = {{"id"},       {"name"},     {"kind"},  {"pa
                                      {"position"}, {"rotation"}, {"scale"}, {"model", true},  {"color"},        {"flags"},       {"field", true, true}};
 constexpr int kEntityKeyCount = static_cast<int>(sizeof(kEntityKeys) / sizeof(kEntityKeys[0]));
 constexpr int kFieldRank = kEntityKeyCount - 1;
+constexpr int kOverrideRank = 7;
+static_assert(std::string_view(kEntityKeys[kOverrideRank].name) == "override");
 
 int entityRank(const std::string& key) {
     for (int i = 0; i < kEntityKeyCount; ++i) {
@@ -417,10 +419,10 @@ bool Doc::setLine(std::vector<Line>& lines, bool header, const std::string& key,
             return true;
         }
     size_t at = 0;
-    if (!header && rank == kFieldRank && before) { // in front of the N-th field line
+    if (!header && before && (rank == kFieldRank || rank == kOverrideRank)) { // in front of the N-th line of its kind, or behind the last one
         uint32_t seen = 0;
-        for (; at < lines.size(); ++at)
-            if (rankOf(lines[at].key) == kFieldRank && ++seen == before) break;
+        for (; at < lines.size() && rankOf(lines[at].key) <= rank; ++at)
+            if (rankOf(lines[at].key) == rank && ++seen == before) break;
     } else {
         while (at < lines.size() && rankOf(lines[at].key) <= rank) ++at;
     }

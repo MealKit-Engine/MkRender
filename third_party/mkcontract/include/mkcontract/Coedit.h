@@ -13,7 +13,8 @@ namespace mkcontract::coedit {
 
 enum class OpType {
     Set,    // a line of an entity (id) or of the scene header (id 0): key "position", "field heightmap", "sun", "post exposure"; value = text after the key.
-            // A "field" line that isn't there yet goes last, or with `before` = N (N >= 1) in front of the N-th field line: an undo of an Unset puts it back
+            // A "field" or "override" line that isn't there yet goes last of its kind, or with `before` = N (N >= 1) in front of the N-th one: an undo of an
+            // Unset puts it back
     Unset,  // removes an optional line (parent, folder, layer, prefab, an override, model, a field, hdri...)
     Create, // a whole entity: id, value = its block text ("entity ... end"), before = the entity it comes in front of (0 = last)
     Delete, // removes an entity that has no children (they were moved or deleted before: an undo has to bring them back too)

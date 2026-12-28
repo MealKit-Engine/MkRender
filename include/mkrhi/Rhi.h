@@ -246,6 +246,9 @@ public:
     // While drawing into a Scene target begun with keepDepth: copies its color into copy (an Hdr target of the same size, left shader-readable),
     // then goes on drawing into scene with color and depth kept (water refraction). Does nothing on WebGPU
     void copySceneColor(RenderTarget scene, RenderTarget copy);
+    // Copies a part of the back buffer into an offscreen target of the same size (TargetKind::Ldr, left shader-readable). Ends what is bound: call
+    // begin* again. false: it can't (a WebGPU surface that can't be copied from)
+    bool copyOverlay(RenderTarget copy, u32 x, u32 y, u32 width, u32 height);
     void endTarget(RenderTarget target);
     void setViewport(f32 x, f32 y, f32 width, f32 height); // back buffer pixels, top-left origin (scissor too)
     // Graphics or compute pipeline (the kind it was created as). A compute pipeline ends the bound target like copies do

@@ -499,7 +499,7 @@ struct UiQuad {
     f32 rect[4] = {};                    // x, y, w, h (box before rotation)
     f32 clip[4] = {-1e9f, -1e9f, 1e9f, 1e9f}; // x0, y0, x1, y1 (nothing drawn outside)
     f32 radii[4] = {};                   // top left, top right, bottom right, bottom left
-    f32 uv[4] = {};                      // atlas u0, v0, u1, v1 (images/text)
+    f32 uv[4] = {};                      // atlas u0, v0, u1, v1 (images/text); the whole part of u is the page
     f32 gradient[4] = {};                // linear: start xy, end xy / radial: center xy, radius xy (box 0..1 coordinates)
     u32 color0 = 0;                      // sRGB RGBA8 (rgba()), straight alpha
     u32 color1 = 0;
@@ -513,13 +513,17 @@ struct UiQuad {
 static_assert(sizeof(UiQuad) == 112, "UiQuad must match the HLSL layout");
 
 inline constexpr u32 kUiShape = 0, kUiImage = 1, kUiGlyph = 2, kUiShadow = 3;
+// mkui "backdropBlur": what is drawn so far, blurred by softness, in the box. mkui "blur": the quads up to the matching kUiLayer | kUiLayerEnd go into
+// a layer of their own, which the end blurs by its softness and draws. color1's alpha says how much (mkui/Ui.h, kQuadBackdrop and kQuadLayer)
+inline constexpr u32 kUiBackdrop = 5, kUiLayer = 6, kUiLayerEnd = 1u << 4, kUiKinds = 0x7, kUiMaxLayers = 3;
 inline constexpr u32 kUiInvert = 1u << 3; // turns what is behind to its negative instead of covering it (mkui "blend invert")
 inline constexpr u32 kUiLinear = 1u << 4, kUiRadial = 2u << 4;
 inline constexpr u32 kUiAdd = 1u << 16, kUiMultiply = 2u << 16, kUiScreen = 3u << 16; // mkui "blend add", "blend multiply", "blend screen"
 inline constexpr u32 kUiBlendMask = kUiInvert | kUiScreen;
 
 enum class UiAtlas : u8 { Glyphs, Images }; // glyph SDF (1 byte), UI images (RGBA 4 bytes)
-inline constexpr u32 kUiAtlasSize = 2048;
+inline constexpr u32 kUiAtlasSize = 2048; // of a page
+inline constexpr u32 kUiMaxAtlasPages = 4;
 
 // Forward renderer (on top of the RHI, doesn't call graphics APIs directly). Processes 2 frames concurrently, and per-frame data
 // is written to the RHI upload ring. On integrated graphics (UMA) the upload memory is the memory the GPU reads, so there's no copy at all.
@@ -774,10 +778,14 @@ public:
     void drawToTarget(mkrhi::RenderTarget target, const FrameParams& params, const DrawList& list, LightingModel lighting);
     // Binds the back buffer to draw UI after 3D (the main view 3D goes through post to the back buffer here)
     void beginOverlay();
-    // Changes one region of a UI atlas (anytime; uploaded to the GPU before the next drawUi). pixels are w×h with no gaps between rows
+    // How many pages of kUiAtlasSize² either UI atlas may have (1 on WebGPU). A page takes memory from its first updateUiAtlas on
+    u32 uiAtlasPages() const;
+    // Changes one region of a UI atlas (anytime; uploaded to the GPU before the next drawUi). pixels are w×h with no gaps between rows.
+    // Page p starts at x = p * kUiAtlasSize; a region lies in one page
     void updateUiAtlas(UiAtlas atlas, u32 x, u32 y, u32 w, u32 h, const u8* pixels);
     // Draws 2D UI: after 3D, at native back buffer resolution (independent of dynamic resolution), no depth. One draw call,
-    // and one more at each change of the blend (kUiBlendMask)
+    // and one more at each change of the blend (kUiBlendMask). Blurs (kUiBackdrop, kUiLayer) cost some passes over their box each, and
+    // targets of the window's size from the first one on
     void drawUi(const UiQuad* quads, u32 count);
     void endFrame();
     void waitIdle();

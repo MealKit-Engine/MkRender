@@ -1097,6 +1097,7 @@ RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) 
     td.size = {width, height, 1};
     td.format = kind == TargetKind::Ldr ? m->swapFormat : kHdrFormat;
     td.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc;
+    if (kind == TargetKind::Ldr) td.usage |= wgpu::TextureUsage::CopyDst; // copyOverlay
     color.texture = m->device.CreateTexture(&td);
     color.view = color.texture.CreateView();
     Impl::TargetEntry target;
@@ -1532,6 +1533,21 @@ void CommandList::beginDepthRead(RenderTarget) {}
 void CommandList::endDepthRead(RenderTarget) {}
 void CommandList::resumeDepthRead(RenderTarget) {}
 void CommandList::copySceneColor(RenderTarget, RenderTarget) {} // no depth reads here, so water doesn't refract
+
+bool CommandList::copyOverlay(RenderTarget copy, u32 x, u32 y, u32 width, u32 height) {
+    Device::Impl* m = m_device->impl();
+#ifndef __EMSCRIPTEN__ // there the frame is a texture of our own, which can always be copied from
+    if (!m->swapCopySrc) return false;
+#endif
+    m->endPass();
+    wgpu::TexelCopyTextureInfo from, to;
+    from.texture = m->backTexture;
+    to.texture = m->textures[m->targets[copy.id - 1].texture - 1].texture;
+    from.origin = to.origin = {x, y, 0};
+    const wgpu::Extent3D size{width, height, 1};
+    m->encoder.CopyTextureToTexture(&from, &to, &size);
+    return true;
+}
 
 void CommandList::endTarget(RenderTarget) { m_device->impl()->endPass(); } // WebGPU tracks texture usage itself
 

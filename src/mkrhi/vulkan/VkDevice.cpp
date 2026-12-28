@@ -1920,6 +1920,24 @@ void CommandList::copySceneColor(RenderTarget scene, RenderTarget copy) {
     m->bound = Device::Impl::Bound::Target;
 }
 
+bool CommandList::copyOverlay(RenderTarget copy, u32 x, u32 y, u32 width, u32 height) {
+    Device::Impl* m = m_device->impl();
+    m->endRendering();
+    if (!m->imageIsTarget) return false; // nothing drawn yet
+    VkCommandBuffer list = m->current();
+    const VkImage from = m->swapImages[m->imageIndex].image, to = m->textures[m->targets[copy.id - 1].texture - 1].image;
+    imageBarrier(list, from, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    imageBarrier(list, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy region{};
+    region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.srcOffset = region.dstOffset = {static_cast<i32>(x), static_cast<i32>(y), 0};
+    region.extent = {width, height, 1};
+    vkCmdCopyImage(list, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    imageBarrier(list, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    imageBarrier(list, from, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    return true;
+}
+
 void CommandList::endTarget(RenderTarget target) {
     Device::Impl* m = m_device->impl();
     m->endRendering();

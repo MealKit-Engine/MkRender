@@ -542,6 +542,44 @@ std::vector<UiQuad> uiBlendQuads() {
     return quads;
 }
 
+// Blurred glass over what is behind it (small, large, rounded and at the screen's edge), a blurred layer with another one in it, a layer cut by its
+// clip and a mask, and a picture from the last atlas page
+std::vector<UiQuad> uiBlurQuads(u32 page) {
+    std::vector<UiQuad> quads;
+    const auto box = [&](f32 x, f32 y, f32 w, f32 h, u32 color, u32 flags = kUiShape, f32 radius = 0.0f) -> UiQuad& {
+        UiQuad q;
+        q.rect[0] = x, q.rect[1] = y, q.rect[2] = w, q.rect[3] = h;
+        for (f32& r : q.radii) r = radius;
+        q.color0 = color, q.flags = flags;
+        quads.push_back(q);
+        return quads.back();
+    };
+    const auto blur = [&](f32 x, f32 y, f32 w, f32 h, f32 radius, u32 flags, f32 corner = 0.0f) -> UiQuad& {
+        UiQuad& q = box(x, y, w, h, 0, flags, corner);
+        q.color1 = 0xFFFFFFFFu, q.softness = radius;
+        return q;
+    };
+    box(230, 150, 60, 60, 0, 4u, 30); // the mask: kind 4
+    for (u32 i = 0; i < 8; ++i) box(static_cast<f32>(i) * 40.0f, 0, 20, 120, i % 2 ? rgba(230, 90, 60, 255) : rgba(60, 200, 220, 255));
+    blur(10, 10, 70, 60, 4, kUiBackdrop, 12);
+    blur(100, 20, 90, 80, 24, kUiBackdrop, 20);
+    blur(210, -10, 130, 60, 60, kUiBackdrop);
+    blur(8, 128, 104, 94, 6, kUiLayer);
+    box(20, 140, 80, 70, rgba(250, 220, 80, 255), kUiShape, 10);
+    blur(28, 148, 64, 54, 10, kUiLayer);
+    box(44, 164, 32, 22, rgba(200, 30, 90, 255));
+    blur(28, 148, 64, 54, 10, kUiLayer | kUiLayerEnd);
+    blur(8, 128, 104, 94, 6, kUiLayer | kUiLayerEnd);
+    blur(200, 120, 120, 110, 12, kUiLayer);
+    box(220, 140, 80, 70, rgba(120, 240, 130, 255));
+    UiQuad& end = blur(200, 120, 120, 110, 12, kUiLayer | kUiLayerEnd | (1u << 6));
+    end.clip[0] = 200, end.clip[1] = 120, end.clip[2] = 270, end.clip[3] = 230;
+    UiQuad& picture = box(140, 150, 40, 40, 0xFFFFFFFFu, kUiImage);
+    picture.uv[0] = static_cast<f32>(page) + 100.0f / kUiAtlasSize, picture.uv[1] = 100.0f / kUiAtlasSize;
+    picture.uv[2] = static_cast<f32>(page) + 108.0f / kUiAtlasSize, picture.uv[3] = 108.0f / kUiAtlasSize;
+    return quads;
+}
+
 struct Shot {
     const char* name;
     LightingModel lighting;
@@ -580,6 +618,7 @@ struct Shot {
                                   // reflection, 4 = the same area with a current, caustics and a wet band
     bool spread = false;          // sprites: glow and motion blur
     bool uiBlends = false;        // uiBlendQuads instead of the panel
+    bool uiBlur = false;          // uiBlurQuads
     u32 looks = 0;                // 3D: 1 = particles with a look (ParticleLook), 2 = the plain ones drawn as looks (the same picture as lit_pbr),
                                   // 3 = two emitters of GPU particles that hit the floor and the boxes, 4 = 1 in fog
 };
@@ -600,6 +639,7 @@ constexpr Shot kShots[] = {
     {"sprite_effects", LightingModel::Unlit, true, DebugView{}, true},
     {.name = "sprite_spread", .lighting = LightingModel::Unlit, .sprites = true, .effects = true, .spread = true},
     {.name = "ui_blends", .lighting = LightingModel::Unlit, .sprites = true, .uiBlends = true},
+    {.name = "ui_blur", .lighting = LightingModel::Unlit, .sprites = true, .uiBlur = true},
     {"particles_hard", LightingModel::Pbr, false, DebugView{}, false, true, false},
     {"particles_soft", LightingModel::Pbr, false, DebugView{}, false, true, true},
     lookShot("particle_looks", 1),
@@ -1054,7 +1094,11 @@ int main(int argc, char** argv) {
         std::printf("FAIL mkrender_golden: createParticleShader\n");
         return 1;
     }
-    const std::vector<UiQuad> panel = uiQuads(), blends = uiBlendQuads();
+    const std::vector<UiQuad> panel = uiQuads(), blends = uiBlendQuads(), blurred = uiBlurQuads(renderer.uiAtlasPages() - 1);
+    std::vector<u8> checker(8 * 8 * 4, 255);
+    for (u32 i = 0; i < 64; ++i)
+        if ((i % 8 / 4 + i / 32) % 2) checker[i * 4] = 40, checker[i * 4 + 1] = 60;
+    renderer.updateUiAtlas(UiAtlas::Images, (renderer.uiAtlasPages() - 1) * kUiAtlasSize + 100, 100, 8, 8, checker.data());
     const std::filesystem::path goldenDir = MKRENDER_GOLDEN_DIR, outDir = std::filesystem::current_path() / "golden";
 
     struct Captured {
@@ -1170,7 +1214,7 @@ int main(int argc, char** argv) {
         if (shot.looks == 3)
             for (u32& b : ids.gpuParticles) b = renderer.createGpuParticles(4096);
         captured = {};
-        const std::vector<UiQuad>& ui = shot.uiBlends ? blends : panel;
+        const std::vector<UiQuad>& ui = shot.uiBlur ? blurred : shot.uiBlends ? blends : panel;
         const int frames = shot.gi ? 20 : shot.looks == 3 ? kGpuParticleFrames : kFrames; // the probes refresh 16 per frame: 16 frames for all 256, then a few for the bounces
         for (int frame = 0; frame < frames; ++frame) {
             pumpMessages(window);

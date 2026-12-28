@@ -56,7 +56,7 @@ if (renderer.beginFrame(frame)) {
     list.add(box, {position, mkrender::rgba(255, 128, 0), rotation, scale});
     list.submit(renderer);  // shadows, culling, front-to-back, sprites, particles
     renderer.beginOverlay();
-    renderer.drawUi(quads, count); // optional 2D pass
+    renderer.drawUi(quads, count); // optional 2D pass (kinds: include/mkrender/Renderer.h, kUiShape ...)
     renderer.endFrame();
 }
 ```
@@ -75,6 +75,14 @@ A host that already has a `Vec3`/`Quat`/`Mat4`, a vertex and material struct or 
 | `debugViews` | builds the wireframe/overdraw pipelines for `DebugView` |
 
 `requestCapture(fn, user)` hands the back buffer to `fn` at the next `endFrame` (the host writes the file); `captureTarget` reads an offscreen target.
+
+### 2D
+
+`drawUi` draws `UiQuad`s (112 bytes) over the frame, in order and in one draw call: rounded boxes, pictures and glyphs of the two UI atlases, shadows, gradients, masks, blends. Three things cost more, and only in the frames that have them:
+
+- **Pages**: each atlas has up to `uiAtlasPages()` pages (4; 1 in the browser). `updateUiAtlas` takes page p at `p * kUiAtlasSize` added to x, and a quad names its page in the whole part of its u. A page takes memory from its first upload on.
+- **Backdrop** (`kUiBackdrop`): what is drawn so far, blurred by `softness` pixels, inside the quad. It copies that part of the frame.
+- **Layers** (`kUiLayer` ... `kUiLayerEnd`, up to 3 in each other): the quads between are drawn into a target of the frame's size, blurred by `softness` and drawn as one with the end's clip, mask, blend and opacity.
 
 ### Particles
 

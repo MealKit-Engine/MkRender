@@ -115,7 +115,7 @@ struct PushConstants
     uint paletteOffset;  // skinned mesh: ring offset of the joint palette (three rows per joint = 48 bytes)
     uint highlight;      // material table index + 1 to tint (Look Dev [Materials] page), 0 = none
     uint surface; // surface shader id of this draw (0 = none): pixels of materials with another id are dropped
-    float4 boxCenter;    // mesh quantization box: position = boxCenter + snorm * boxExtent (Renderer.cpp GpuVertex)
+    float4 boxCenter;    // mesh quantization box: position = boxCenter + snorm * boxExtent (Renderer.cpp GpuVertex); w: vertexOffset below
     float4 boxExtent;
 };
 [[vk::push_constant]] ConstantBuffer<PushConstants> pc : register(b0);
@@ -223,6 +223,7 @@ struct VSInput
 #if SKINNED
     uint4 joints : JOINTS;   // four joint indices (palette slots)
     float4 weights : WEIGHTS; // sum 1
+    uint vertexId : SV_VertexID; // draws start at vertex 0, so it is the index into the mesh's vertices on every backend
 #endif
     uint instanceId : SV_InstanceID;
 };
@@ -256,6 +257,30 @@ float3 decodeOctahedral(float2 e)
         n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
     return normalize(n);
 }
+
+#if SKINNED
+// Offsets of the first vertices of the mesh in its bind pose, added before the skin (blend shapes, cloth: DrawList::addSkinned).
+// Ring block at asuint(pc.boxCenter.w) while pc.boxExtent.w is not 0: [count, position scale, normal scale, last frame's vertices follow (0/1)],
+// then 12 bytes per vertex: position and normal as six snorm16. Last frame's vertices (velocity) come right after this frame's
+bool vertexOffset(uint vertexId, bool previous, out float3 position, out float3 normal)
+{
+    position = 0.0;
+    normal = 0.0;
+    if (pc.boxExtent.w == 0.0)
+        return false;
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    uint o = asuint(pc.boxCenter.w);
+    uint4 head = b.Load4(o);
+    if (vertexId >= head.x)
+        return false;
+    uint index = vertexId + (previous && head.w != 0 ? head.x : 0);
+    uint3 v = b.Load3(o + 16 + index * 12);
+    int3 low = int3(v << 16) >> 16, high = int3(v) >> 16;
+    position = float3(low.x, high.x, low.y) * (asfloat(head.y) / 32767.0);
+    normal = float3(high.y, low.z, high.z) * (asfloat(head.z) / 32767.0);
+    return true;
+}
+#endif
 
 float3 unpackAlbedo(uint c)
 {
@@ -319,6 +344,12 @@ VSOutput transformVertex(VSInput input, bool outline)
     Material mat = loadMaterial(frame, input.material.x);
     float3 local = pc.boxCenter.xyz + input.position.xyz * pc.boxExtent.xyz, localNormal = decodeOctahedral(input.normal);
 #if SKINNED
+    float3 offsetPosition, offsetNormal;
+    if (vertexOffset(input.vertexId, false, offsetPosition, offsetNormal))
+    {
+        local += offsetPosition;
+        localNormal = normalize(localNormal + offsetNormal + float3(0.0, 1e-6, 0.0));
+    }
     // Skin: weighted sum of the four joints' palette matrices (CPU asset::skinPalette, MealKit coordinates). Normals use the same matrix (assumes no non-uniform scale)
     {
         ByteAddressBuffer b = mkBuffer(pc.ring);
@@ -422,7 +453,12 @@ VelocityOut VSVelocity(VSInput input)
     float3 local = pc.boxCenter.xyz + input.position.xyz * pc.boxExtent.xyz;
     float3 prevLocal = local;
 #if SKINNED
-    prevLocal = skinPoint(input, local, pc.highlight);
+    float3 offsetPosition, offsetNormal;
+    vertexOffset(input.vertexId, true, offsetPosition, offsetNormal);
+    prevLocal += offsetPosition;
+    vertexOffset(input.vertexId, false, offsetPosition, offsetNormal);
+    local += offsetPosition;
+    prevLocal = skinPoint(input, prevLocal, pc.highlight);
     local = skinPoint(input, local, pc.paletteOffset);
 #endif
     const bool hasPrev = (inst.flags & 4u) != 0; // kInstancePrev
@@ -434,6 +470,7 @@ VelocityOut VSVelocity(VSInput input)
     // Both frames with this frame's time: the velocity is the object's movement, not the shader's own
     float3 localNormal = decodeOctahedral(input.normal);
 #if SKINNED
+    localNormal += offsetNormal;
     localNormal = skinDirection(input, localNormal, pc.paletteOffset);
 #endif
     float3 normal = rotateByQuat(inst.rotation, localNormal / inst.scale);

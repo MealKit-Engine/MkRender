@@ -456,6 +456,17 @@ using ParallelFor = void (*)(u32 count, u32 minChunk, const std::function<void(u
 using ShaderApply = std::function<bool(const mkrhi::ShaderCode& vs, const mkrhi::ShaderCode& ps)>;
 // Called by init once per pipeline: its source in shaders/ (file, entry points, defines like "LIGHTING_MODEL=1 -D SKINNED=1", empty if none)
 using ShaderReloadAdd = std::function<void(const char* file, const char* vsEntry, const char* psEntry, const char* defines, ShaderApply apply)>;
+// VertexOffsets (Mesh.h) of a mesh's first vertices in the form the vertex shader reads (Forward.hlsl vertexOffset): 16 bytes, then 12 per vertex
+struct PackedOffsets {
+    std::vector<u32> words;
+    f32 reach = 0.0f; // the largest move (m), for culling
+    mutable u64 frame = 0;    // Renderer: the frame it was uploaded in, and where to
+    mutable u32 uploaded = 0;
+    bool empty() const { return words.empty(); }
+};
+// previous: the same vertices last frame (velocity of TAA and motion blur), or null. Reuses out's memory
+void packVertexOffsets(const VertexOffset* offsets, u32 count, const VertexOffset* previous, PackedOffsets& out);
+
 // Receives a back buffer capture (requestCapture) at endFrame
 using CaptureFn = void (*)(const Image& image, void* user);
 
@@ -520,6 +531,8 @@ inline constexpr u32 kUiInvert = 1u << 3; // turns what is behind to its negativ
 inline constexpr u32 kUiLinear = 1u << 4, kUiRadial = 2u << 4;
 inline constexpr u32 kUiAdd = 1u << 16, kUiMultiply = 2u << 16, kUiScreen = 3u << 16; // mkui "blend add", "blend multiply", "blend screen"
 inline constexpr u32 kUiBlendMask = kUiInvert | kUiScreen;
+
+inline constexpr u32 kMaxPhotoSide = 8192; // pixels (Renderer::requestPhoto)
 
 enum class UiAtlas : u8 { Glyphs, Images }; // glyph SDF (1 byte), UI images (RGBA 4 bytes)
 inline constexpr u32 kUiAtlasSize = 2048; // of a page
@@ -738,7 +751,9 @@ public:
     // Draws instances of the same mesh in one draw call.
     void drawInstances(MeshId mesh, const InstanceData* instances, u32 count);
     // One skinned mesh (one draw call per character): bones is the palette (joint count, max 64)
-    void drawSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones = nullptr); // prevBones: see DrawList::addSkinned
+    // prevBones: see DrawList::addSkinned. offsets: vertices moved in the bind pose (packVertexOffsets), uploaded once per frame however many passes draw them
+    void drawSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones = nullptr,
+                     const PackedOffsets* offsets = nullptr);
     bool meshSkinned(MeshId mesh) const;
     // Particles (DrawList::submit calls it after opaque 3D): one draw call, GPU pass Vfx
     void drawParticles(const Particle* particles, u32 count);
@@ -800,6 +815,11 @@ public:
     bool vsync() const;
     // Reads the back buffer at the next endFrame and passes it to fn (the host saves it). Deferred a frame if captureTarget is pending
     void requestCapture(CaptureFn fn, void* user);
+    // Photo: the next frame draws its main view at scale (1-4) times the window's size, with every effect it has on screen, and passes the picture to fn at
+    // endFrame, without the UI and debug drawing over it. The window shows the same frame as always. The targets are made for that one frame and it waits for
+    // the GPU: a hitch, and memory for the size (the scale is lowered to stay under kMaxPhotoSide a side). One capture per frame: requestCapture waits for the next
+    void requestPhoto(u32 scale, CaptureFn fn, void* user);
+    bool photoPending() const;
     // At this frame's endFrame, reads the offscreen target (drawn with drawToTarget) into out (sRGB 8-bit, waits for the GPU).
     // Reflection probe baking. out must live until endFrame. requestCapture in the same frame is deferred to the next frame
     void captureTarget(mkrhi::RenderTarget target, Image* out);

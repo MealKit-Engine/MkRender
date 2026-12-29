@@ -135,6 +135,7 @@ enum class Target : u8 {
     Hdr,     // HDR color only (TargetKind::Hdr, bloom chain): R11G11B10F, no depth
     Overlay, // 8-bit color, no depth: the back buffer and TargetKind::Ldr. No gamma conversion, so shaders write sRGB values (post/UI)
     Shadow,  // depth-only target (createDepthTarget, shadow maps): no color, depth D32 (reversed-Z: GREATER). Pixel shaders only discard (alpha mask)
+    Present, // the back buffer itself in the format of the current display mode (CommandList::beginPresent). Built for that mode: recreate it after setDisplayMode
 };
 
 // Kinds of offscreen targets. The color is also a Texture shaders read (renderTargetTexture)
@@ -142,6 +143,20 @@ enum class TargetKind : u8 {
     Scene, // scene (Target::Scene): HDR color + depth
     Hdr,   // HDR color only (Target::Hdr)
     Ldr,   // 8-bit color only (Target::Overlay, same format as the back buffer): sRGB values read as is (debug UI/capture)
+    Canvas, // the format beginOverlay draws to (Target::Overlay): Ldr, and 16-bit float while a HDR display mode is on. Recreate it after setDisplayMode
+};
+
+// What the window sends to the display (Device::setDisplayMode). Sdr: beginOverlay binds the back buffer. The two HDR modes: beginOverlay binds a
+// canvas of the window's size, RGBA16F with extended sRGB values (1 = the white of the picture and the UI, more = highlights), so everything that
+// draws to Target::Overlay blends as in SDR; the user then turns it into the display's values with a Target::Present pipeline (beginPresent)
+enum class DisplayMode : u8 {
+    Sdr,
+    Hdr10, // 10 bits a channel, BT.2020 primaries, PQ curve (SMPTE ST 2084: 1 = 10000 nits)
+    ScRgb, // 16-bit float, linear, Rec.709 primaries, 1 = 80 nits
+};
+struct DisplayInfo {
+    bool hdr10 = false, scRgb = false; // modes setDisplayMode takes now, on the display the window is on. Windows: only while HDR is on in its settings
+    f32 maxNits = 0.0f;                // the display's peak brightness, 0 = unknown
 };
 
 struct PipelineDesc {
@@ -186,7 +201,7 @@ struct DeviceDesc {
     std::string pipelineCache; // folder of the compiled pipelines file (rhi/PipelineCache.h, one per backend), read on init and written on shutdown. Empty = off
 };
 
-// Captured back buffer (RGBA8, in row order). If source is given, reads that offscreen target (TargetKind::Ldr) instead of the back buffer
+// Captured back buffer (RGBA8, in row order; empty in a HDR display mode that isn't simulated). If source is given, reads that offscreen target (TargetKind::Ldr) instead of the back buffer
 // (reflection probe baking, values are the written sRGB as is). The target must have finished through endTarget this frame
 struct Capture {
     RenderTarget source;
@@ -197,7 +212,7 @@ struct Capture {
 // One texel read at the end of the frame (pixel inspector). source = none reads the back buffer, else the color of an offscreen target
 // (it must have finished through endTarget this frame). texel is the 4 bytes as stored: R11G11B10F for TargetKind::Scene/Hdr,
 // RGBA8 (R first, the backend swizzles a BGRA swap chain) for TargetKind::Ldr and the back buffer. valid is false if the read failed
-// (outside the image, or the back buffer holds nothing this frame). Skipped on a frame that also has a Capture
+// (outside the image, the back buffer holds nothing this frame, or a HDR display mode is on). Skipped on a frame that also has a Capture
 struct PixelRead {
     RenderTarget source;
     u32 x = 0, y = 0;
@@ -231,6 +246,9 @@ public:
     // Binds the back buffer (Target::Overlay, no gamma conversion). With clearColor all of it is cleared first; without, what is there stays
     // (undefined when first in the frame: an old frame's pixels, so whoever draws first covers or clears all of it)
     void beginOverlay(const f32 clearColor[4] = nullptr);
+    // HDR display modes: ends the drawing to the canvas (leaving it shader-readable, Device::canvasTexture) and binds the back buffer for a Target::Present
+    // pipeline that covers all of it. The last thing drawn in a frame. Does nothing in Sdr
+    void beginPresent();
     // Binds an offscreen target. If clearColor is nullptr, color isn't cleared and contents are kept (post passes, bloom additive blend).
     // Depth is always cleared to clearDepth. When done, endTarget returns it to the shader-readable state.
     // To draw to the back buffer after that, call beginOverlay again. Depth-only targets don't use clearColor
@@ -246,7 +264,7 @@ public:
     // While drawing into a Scene target begun with keepDepth: copies its color into copy (an Hdr target of the same size, left shader-readable),
     // then goes on drawing into scene with color and depth kept (water refraction). Does nothing on WebGPU
     void copySceneColor(RenderTarget scene, RenderTarget copy);
-    // Copies a part of the back buffer into an offscreen target of the same size (TargetKind::Ldr, left shader-readable). Ends what is bound: call
+    // Copies a part of the back buffer into an offscreen target of the same size (TargetKind::Canvas, left shader-readable). Ends what is bound: call
     // begin* again. false: it can't (a WebGPU surface that can't be copied from)
     bool copyOverlay(RenderTarget copy, u32 x, u32 y, u32 width, u32 height);
     void endTarget(RenderTarget target);
@@ -302,6 +320,14 @@ public:
     u32 width() const;
     u32 height() const;
     const GpuInfo& gpu() const;
+
+    // HDR output. displayInfo asks the system (cheap enough for once a second, not for every frame). setDisplayMode rebuilds the swap chain and, once,
+    // a second pipeline for each Target::Overlay one: outside a frame, waits for the GPU. false = not possible here, the mode stays.
+    // simulate: everything of the mode but the swap chain, which stays 8-bit, so its codes can be read back without such a display (tests)
+    DisplayInfo displayInfo() const;
+    bool setDisplayMode(DisplayMode mode, bool simulate = false);
+    DisplayMode displayMode() const; // back to Sdr by itself if the display stopped taking the mode (Vulkan)
+    Texture canvasTexture() const;   // what beginOverlay draws to in a HDR mode, none in Sdr. Another one after a resize
 
     // Static buffer: created in GPU memory with data copied in (at load time, waits for the GPU)
     Buffer createBuffer(BufferUsage usage, const void* data, u64 bytes);

@@ -233,6 +233,8 @@ VkInstance createInstance(bool withSurface, bool validation, bool* debugUtils) {
     // macOS (MoltenVK through the Vulkan loader): the loader lists MoltenVK only when asked for portability drivers
     const bool portability = hasInstanceExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     if (portability) extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    if (withSurface && hasInstanceExtension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) // HDR output (the HDR color spaces)
+        extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
     std::vector<const char*> layers;
     *debugUtils = false;
     if (validation) {
@@ -321,7 +323,52 @@ void checkVk(VkResult result, const char* expr, const char* file, int line) {
 
 // ---------------------------------------------------------------- Impl
 
+bool Device::Impl::surfaceFormat(DisplayMode mode, VkSurfaceFormatKHR* out) const {
+    if (mode == DisplayMode::Sdr) {
+        *out = {swapchainFormat, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+        return true;
+    }
+    if (!colorSpaces || !surface) return false;
+    u32 count = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, &count, nullptr);
+    std::vector<VkSurfaceFormatKHR> formats(count);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(physical, surface, &count, formats.data());
+    static constexpr VkSurfaceFormatKHR hdr10[] = {{VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT},
+                                                   {VK_FORMAT_A2R10G10B10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT}};
+    static constexpr VkSurfaceFormatKHR scRgb[] = {{VK_FORMAT_R16G16B16A16_SFLOAT, VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT}};
+    const VkSurfaceFormatKHR* want = mode == DisplayMode::Hdr10 ? hdr10 : scRgb;
+    for (u32 i = 0; i < (mode == DisplayMode::Hdr10 ? 2u : 1u); ++i)
+        for (const VkSurfaceFormatKHR& f : formats)
+            if (f.format == want[i].format && f.colorSpace == want[i].colorSpace) {
+                *out = f;
+                return true;
+            }
+    return false;
+}
+
+// The canvas of the HDR display modes follows the window's size (outside a frame)
+void Device::Impl::ensureCanvas(Device& owner) {
+    const bool want = displayMode != DisplayMode::Sdr;
+    if (canvas && (!want || targets[canvas.id - 1].width != width || targets[canvas.id - 1].height != height)) {
+        owner.destroyRenderTarget(canvas);
+        canvas = {};
+    }
+    if (want && !canvas && width && height) canvas = owner.createRenderTarget(width, height, TargetKind::Canvas);
+}
+
 bool Device::Impl::createSwapchain() {
+    if (displayMode != DisplayMode::Sdr && !simulated) { // HDR was switched off, or the window is on another display
+        VkSurfaceFormatKHR format{};
+        if (!surfaceFormat(displayMode, &format)) {
+            MKRHI_INFO("The display no longer takes HDR output");
+            displayMode = DisplayMode::Sdr;
+            presentFormat = swapchainFormat;
+            presentSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+            if (imguiReformat) imguiReformat(this);
+            swapchainDirty = true;
+            return false; // whoever draws has to know before the next frame
+        }
+    }
     VkSurfaceCapabilitiesKHR caps{};
     MKRHI_VK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps));
     VkExtent2D extent = caps.currentExtent;
@@ -339,8 +386,8 @@ bool Device::Impl::createSwapchain() {
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface;
     ci.minImageCount = imageCount;
-    ci.imageFormat = swapchainFormat;
-    ci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    ci.imageFormat = presentFormat;
+    ci.imageColorSpace = presentSpace;
     ci.imageExtent = extent;
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -376,9 +423,17 @@ bool Device::Impl::createSwapchain() {
     for (u32 i = 0; i < count; ++i) {
         SwapImage& s = swapImages[i];
         s.image = images[i];
-        s.overlayView = createView(device, s.image, swapchainFormat, VK_IMAGE_ASPECT_COLOR_BIT);
+        s.overlayView = createView(device, s.image, presentFormat, VK_IMAGE_ASPECT_COLOR_BIT);
         VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         VK(vkCreateSemaphore(device, &si, nullptr, &s.renderFinished));
+    }
+    if (presentSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT && hdrMetadata) { // what the picture was made for; the display's own numbers aren't known here
+        VkHdrMetadataEXT md{VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
+        md.displayPrimaryRed = {0.708f, 0.292f}, md.displayPrimaryGreen = {0.170f, 0.797f}, md.displayPrimaryBlue = {0.131f, 0.046f};
+        md.whitePoint = {0.3127f, 0.3290f};
+        md.maxLuminance = 1000.0f, md.minLuminance = 0.001f;
+        md.maxContentLightLevel = 1000.0f, md.maxFrameAverageLightLevel = 400.0f;
+        vkSetHdrMetadataEXT(device, 1, &swapchain, &md);
     }
     swapchainDirty = false;
     return true;
@@ -404,6 +459,18 @@ void Device::Impl::endRendering() {
 void Device::Impl::beginOverlay(const f32* clearColor) {
     endRendering();
     VkCommandBuffer list = current();
+    if (canvas) {
+        const TextureEntry& image = textures[targets[canvas.id - 1].texture - 1];
+        if (!canvasIsTarget)
+            imageBarrier(list, image.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        canvasIsTarget = true;
+        beginPass(renderPass(kCanvasFormat, VK_FORMAT_UNDEFINED, clearColor ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+                             VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE),
+                  image.view, VK_NULL_HANDLE, width, height, clearColor, 0.0f);
+        boundFormat = kCanvasFormat;
+        bound = Bound::Overlay;
+        return;
+    }
     const SwapImage& s = swapImages[imageIndex];
     if (!imageIsTarget) {
         imageBarrier(list, s.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -412,6 +479,7 @@ void Device::Impl::beginOverlay(const f32* clearColor) {
     beginPass(renderPass(swapchainFormat, VK_FORMAT_UNDEFINED, clearColor ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
                          VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE),
               s.overlayView, VK_NULL_HANDLE, width, height, clearColor, 0.0f);
+    boundFormat = swapchainFormat;
     bound = Bound::Overlay;
 }
 
@@ -622,6 +690,7 @@ bool Device::init(const DeviceDesc& desc) {
         return fail("Vulkan 1.1 is required, but the Vulkan loader is " + versionText(volkGetInstanceVersion()) +
                     ". Update the GPU driver.");
     bool debugUtils = false;
+    m->colorSpaces = hasInstanceExtension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
     m->instance = createInstance(true, desc.debug, &debugUtils);
     if (!m->instance) return fail("Vulkan instance creation failed");
     if (debugUtils) {
@@ -683,6 +752,8 @@ bool Device::init(const DeviceDesc& desc) {
     if (m->apiVersion < VK_API_VERSION_1_3) extensions.push_back(VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME); // core in 1.3
     // A portability driver (MoltenVK) must have its subset extension enabled; it lists what Metal can't do
     if (hasExtension(m->physical, "VK_KHR_portability_subset")) extensions.push_back("VK_KHR_portability_subset");
+    m->hdrMetadata = m->colorSpaces && hasExtension(m->physical, VK_EXT_HDR_METADATA_EXTENSION_NAME); // optional (HDR output)
+    if (m->hdrMetadata) extensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
     m->memoryBudget = hasExtension(m->physical, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME); // optional (GPU memory numbers)
     if (m->memoryBudget) extensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features};
@@ -720,6 +791,7 @@ bool Device::init(const DeviceDesc& desc) {
         }
     }
     if (!m->swapchainFormat) return fail("No 8-bit RGBA swapchain format on this GPU");
+    m->presentFormat = m->swapchainFormat;
     u32 modeCount = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(m->physical, m->surface, &modeCount, nullptr);
     std::vector<VkPresentModeKHR> modes(modeCount);
@@ -906,6 +978,8 @@ void Device::shutdown() {
             vkDestroyPipelineCache(m->device, m->pipelineCache, nullptr);
         }
         for (VkPipeline p : m->pipelines) vkDestroyPipeline(m->device, p, nullptr);
+        for (const std::unique_ptr<Impl::OverlayPipeline>& p : m->overlayPipelines)
+            if (p && p->wide) vkDestroyPipeline(m->device, p->wide, nullptr);
         for (const Impl::FramebufferEntry& f : m->framebuffers) vkDestroyFramebuffer(m->device, f.framebuffer, nullptr);
         m->framebuffers.clear();
         for (const Impl::RenderPassEntry& r : m->renderPasses) vkDestroyRenderPass(m->device, r.pass, nullptr);
@@ -973,6 +1047,42 @@ void Device::resize(u32 width, u32 height) {
     m->width = width;
     m->height = height;
     m->createSwapchain();
+    m->ensureCanvas(*this);
+}
+
+DisplayInfo Device::displayInfo() const {
+    DisplayInfo info;
+    VkSurfaceFormatKHR format{};
+    if (!m || !m->device) return info;
+    info.hdr10 = m->surfaceFormat(DisplayMode::Hdr10, &format);
+    info.scRgb = m->surfaceFormat(DisplayMode::ScRgb, &format);
+    return info;
+}
+
+DisplayMode Device::displayMode() const { return m ? m->displayMode : DisplayMode::Sdr; }
+
+Texture Device::canvasTexture() const { return m && m->canvas ? renderTargetTexture(m->canvas) : Texture{}; }
+
+bool Device::setDisplayMode(DisplayMode mode, bool simulate) {
+    if (!m || !m->device || m->inFrame) return false;
+    simulate = simulate && mode != DisplayMode::Sdr;
+    if (mode == m->displayMode && simulate == m->simulated) return true;
+    VkSurfaceFormatKHR format{};
+    if (!m->surfaceFormat(simulate ? DisplayMode::Sdr : mode, &format)) return false;
+    vkDeviceWaitIdle(m->device);
+    m->displayMode = mode;
+    m->simulated = simulate;
+    if (format.format != m->presentFormat || format.colorSpace != m->presentSpace) {
+        m->presentFormat = format.format;
+        m->presentSpace = format.colorSpace;
+        m->swapchainDirty = true; // made at the next beginFrame
+    }
+    if (mode != DisplayMode::Sdr)
+        for (const std::unique_ptr<Impl::OverlayPipeline>& p : m->overlayPipelines)
+            if (p && !p->wide) p->wide = m->buildPipeline(p->copy.desc, kCanvasFormat);
+    if (m->imguiReformat) m->imguiReformat(m);
+    m->ensureCanvas(*this);
+    return true;
 }
 
 u32 Device::width() const { return m ? m->width : 0; }
@@ -1187,7 +1297,7 @@ RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) 
     // Color: Ldr uses the same UNORM format as the swap chain (Target::Overlay pipelines are used as is), the rest HDR
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
-    ici.format = kind == TargetKind::Ldr ? m->swapchainFormat : kHdrFormat;
+    ici.format = kind == TargetKind::Ldr ? m->swapchainFormat : kind == TargetKind::Canvas ? m->overlayFormat() : kHdrFormat;
     // Adreno (Qualcomm) corrupts compressed (UBWC) R11G11B10 targets that are loaded and blended again (the bloom chain): white and
     // black blocks around bright pixels. A mutable format keeps the driver from compressing them; other GPUs keep compression
     if (ici.format == kHdrFormat && m->properties.vendorID == 0x5143) ici.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
@@ -1432,7 +1542,8 @@ void Device::destroyTexture(Texture texture) {
 
 u32 Device::textureIndex(Texture texture) const { return m->textures[texture.id - 1].slot; }
 
-Pipeline Device::createPipeline(const PipelineDesc& desc) {
+VkPipeline Device::Impl::buildPipeline(const PipelineDesc& desc, VkFormat colorFormat) {
+    Impl* m = this;
     auto module = [&](const ShaderCode& code) {
         VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         ci.codeSize = code.size;
@@ -1520,7 +1631,6 @@ Pipeline Device::createPipeline(const PipelineDesc& desc) {
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dynamic.dynamicStateCount = 2;
     dynamic.pDynamicStates = dynamics;
-    const VkFormat colorFormat = desc.target == Target::Overlay ? m->swapchainFormat : kHdrFormat;
     // Any render pass with the same attachment formats is compatible (load/store operations don't matter)
     const VkRenderPass pass = m->renderPass(shadow ? VK_FORMAT_UNDEFINED : colorFormat, scene || shadow ? kDepthFormat : VK_FORMAT_UNDEFINED,
                                             VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE);
@@ -1546,8 +1656,21 @@ Pipeline Device::createPipeline(const PipelineDesc& desc) {
     VK(created);
     vkDestroyShaderModule(m->device, vs, nullptr);
     vkDestroyShaderModule(m->device, ps, nullptr);
-    m->pipelines.push_back(pipeline);
+    return pipeline;
+}
+
+Pipeline Device::createPipeline(const PipelineDesc& desc) {
+    m->pipelines.push_back(m->buildPipeline(desc, desc.target == Target::Overlay ? m->swapchainFormat
+                                                  : desc.target == Target::Present ? m->presentFormat
+                                                                                   : kHdrFormat));
     m->pipelineIsCompute.push_back(0);
+    std::unique_ptr<Impl::OverlayPipeline> overlay;
+    if (desc.target == Target::Overlay) {
+        overlay = std::make_unique<Impl::OverlayPipeline>();
+        overlay->copy.set(desc);
+        if (m->displayMode != DisplayMode::Sdr) overlay->wide = m->buildPipeline(desc, kCanvasFormat);
+    }
+    m->overlayPipelines.push_back(std::move(overlay));
     return {static_cast<u32>(m->pipelines.size())};
 }
 
@@ -1565,6 +1688,7 @@ Pipeline Device::createComputePipeline(const ComputePipelineDesc& desc) {
     vkDestroyShaderModule(m->device, mod, nullptr);
     m->pipelines.push_back(pipeline);
     m->pipelineIsCompute.push_back(1);
+    m->overlayPipelines.push_back(nullptr);
     return {static_cast<u32>(m->pipelines.size())};
 }
 
@@ -1576,6 +1700,9 @@ bool Device::recreatePipeline(Pipeline pipeline, const ComputePipelineDesc& desc
     m->pipelines[pipeline.id - 1] = m->pipelines.back();
     m->pipelines.pop_back();
     m->pipelineIsCompute.pop_back();
+    if (const auto& old = m->overlayPipelines[pipeline.id - 1]; old && old->wide) vkDestroyPipeline(m->device, old->wide, nullptr);
+    m->overlayPipelines[pipeline.id - 1] = std::move(m->overlayPipelines.back());
+    m->overlayPipelines.pop_back();
     return true;
 }
 
@@ -1590,6 +1717,9 @@ bool Device::recreatePipeline(Pipeline pipeline, const PipelineDesc& desc) {
     m->pipelines[pipeline.id - 1] = m->pipelines.back();
     m->pipelines.pop_back();
     m->pipelineIsCompute.pop_back();
+    if (const auto& old = m->overlayPipelines[pipeline.id - 1]; old && old->wide) vkDestroyPipeline(m->device, old->wide, nullptr);
+    m->overlayPipelines[pipeline.id - 1] = std::move(m->overlayPipelines.back());
+    m->overlayPipelines.pop_back();
     return true;
 }
 
@@ -1612,7 +1742,9 @@ bool Device::beginFrame() {
     if (!m || m->width == 0 || m->height == 0) return false;
     if (m->swapchainDirty || !m->swapchain) {
         vkDeviceWaitIdle(m->device);
-        if (!m->createSwapchain()) return false;
+        const bool made = m->createSwapchain();
+        m->ensureCanvas(*this);
+        if (!made) return false;
     }
     Impl::Frame& frame = m->frames[m->frameIndex];
     if (!waitFence(m->device, frame.fence, "beginFrame")) return false;
@@ -1643,6 +1775,7 @@ bool Device::beginFrame() {
     m->uploadOffset = m->frameIndex * kUploadBytesPerFrame;
     m->uploadLimit = m->uploadOffset + kUploadBytesPerFrame;
     m->imageIsTarget = false;
+    m->canvasIsTarget = false;
     m->bound = Impl::Bound::None;
     m->inFrame = true;
     return true;
@@ -1670,6 +1803,12 @@ u32 Device::copyAlignment() const {
 void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCount) {
     if (!m || !m->inFrame) return;
     m->endRendering();
+    if (m->canvasIsTarget) m->cmd.beginPresent(), m->endRendering(); // nobody encoded it: the canvas still has to be readable next frame
+    if (capture && !capture->source && m->presentFormat != m->swapchainFormat) { // not 8 bits a channel
+        capture->width = capture->height = 0;
+        capture->rgba.clear();
+        capture = nullptr;
+    }
     VkCommandBuffer cmd = m->current();
     const Impl::SwapImage& s = m->swapImages[m->imageIndex];
     const VkImageLayout current = m->imageIsTarget ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1715,7 +1854,7 @@ void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCo
             PixelRead& read = reads[i];
             read.valid = false;
             const bool fromBack = !read.source;
-            if (fromBack && !m->imageIsTarget) continue; // nothing was drawn to the back buffer this frame
+            if (fromBack && (!m->imageIsTarget || m->canvas)) continue; // nothing was drawn to the back buffer this frame, or it holds a HDR display's values
             const Impl::TargetEntry* t = fromBack ? nullptr : &m->targets[read.source.id - 1];
             const u32 w = t ? t->width : m->width, h = t ? t->height : m->height;
             if (read.x >= w || read.y >= h) continue;
@@ -1861,6 +2000,7 @@ void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 
     m->beginPass(m->renderPass(t.format, t.depthImage ? kDepthFormat : VK_FORMAT_UNDEFINED, colorLoad, VK_ATTACHMENT_LOAD_OP_CLEAR,
                                keepDepth ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE),
                  image.view, t.depthImage ? t.depthView : VK_NULL_HANDLE, t.width, t.height, clearColor, clearDepth);
+    m->boundFormat = t.format;
     m->bound = Device::Impl::Bound::Target;
 }
 
@@ -1923,9 +2063,9 @@ void CommandList::copySceneColor(RenderTarget scene, RenderTarget copy) {
 bool CommandList::copyOverlay(RenderTarget copy, u32 x, u32 y, u32 width, u32 height) {
     Device::Impl* m = m_device->impl();
     m->endRendering();
-    if (!m->imageIsTarget) return false; // nothing drawn yet
+    if (!(m->canvas ? m->canvasIsTarget : m->imageIsTarget)) return false; // nothing drawn yet
     VkCommandBuffer list = m->current();
-    const VkImage from = m->swapImages[m->imageIndex].image, to = m->textures[m->targets[copy.id - 1].texture - 1].image;
+    const VkImage from = m->canvas ? m->textures[m->targets[m->canvas.id - 1].texture - 1].image : m->swapImages[m->imageIndex].image, to = m->textures[m->targets[copy.id - 1].texture - 1].image;
     imageBarrier(list, from, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     imageBarrier(list, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageCopy region{};
@@ -1936,6 +2076,27 @@ bool CommandList::copyOverlay(RenderTarget copy, u32 x, u32 y, u32 width, u32 he
     imageBarrier(list, to, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     imageBarrier(list, from, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     return true;
+}
+
+void CommandList::beginPresent() {
+    Device::Impl* m = m_device->impl();
+    if (!m->canvas) return;
+    m->endRendering();
+    VkCommandBuffer list = m->current();
+    if (m->canvasIsTarget)
+        imageBarrier(list, m->textures[m->targets[m->canvas.id - 1].texture - 1].image, VK_IMAGE_ASPECT_COLOR_BIT,
+                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m->canvasIsTarget = false;
+    const Device::Impl::SwapImage& s = m->swapImages[m->imageIndex];
+    if (!m->imageIsTarget)
+        imageBarrier(list, s.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    m->imageIsTarget = true;
+    constexpr f32 black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    m->beginPass(m->renderPass(m->presentFormat, VK_FORMAT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                               VK_ATTACHMENT_STORE_OP_DONT_CARE),
+                 s.overlayView, VK_NULL_HANDLE, m->width, m->height, black, 0.0f);
+    m->boundFormat = m->presentFormat;
+    m->bound = Device::Impl::Bound::Overlay;
 }
 
 void CommandList::endTarget(RenderTarget target) {
@@ -1978,7 +2139,8 @@ void CommandList::setPipeline(Pipeline pipeline) {
     const bool compute = m->pipelineIsCompute[pipeline.id - 1] != 0;
     const VkPipelineBindPoint point = compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
     m->computeBound = compute;
-    vkCmdBindPipeline(cmd, point, m->pipelines[pipeline.id - 1]);
+    const auto& overlay = m->overlayPipelines[pipeline.id - 1];
+    vkCmdBindPipeline(cmd, point, overlay && overlay->wide && m->boundFormat == kCanvasFormat ? overlay->wide : m->pipelines[pipeline.id - 1]);
     // The debug UI may have bound its own set, so rebind every time
     vkCmdBindDescriptorSets(cmd, point, m->pipelineLayout, 0, 1, &m->descriptorSet, 0, nullptr);
 }

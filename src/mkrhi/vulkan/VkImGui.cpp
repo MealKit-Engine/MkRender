@@ -6,6 +6,16 @@
 
 namespace mkrhi {
 
+namespace {
+// The overlay pass (CommandList::beginOverlay): any render pass with the same color format is compatible
+ImGui_ImplVulkan_PipelineInfo overlayPipeline(Device::Impl* m) {
+    ImGui_ImplVulkan_PipelineInfo info{};
+    info.RenderPass = m->renderPass(m->overlayFormat(), VK_FORMAT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                                    VK_ATTACHMENT_STORE_OP_DONT_CARE);
+    return info;
+}
+} // namespace
+
 bool imguiInit(Device& device) {
     Device::Impl* m = device.impl();
     ImGui_ImplVulkan_InitInfo info{};
@@ -18,14 +28,17 @@ bool imguiInit(Device& device) {
     info.DescriptorPoolSize = 64; // fonts + user textures
     info.MinImageCount = 2;
     info.ImageCount = static_cast<u32>(m->swapImages.size());
-    // The overlay pass (CommandList::beginOverlay): any render pass with the same color format is compatible
-    info.PipelineInfoMain.RenderPass = m->renderPass(m->swapchainFormat, VK_FORMAT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_LOAD,
-                                                     VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE);
+    info.PipelineInfoMain = overlayPipeline(m);
+    m->imguiReformat = [](Device::Impl* impl) {
+        const ImGui_ImplVulkan_PipelineInfo pipeline = overlayPipeline(impl);
+        ImGui_ImplVulkan_CreateMainPipeline(&pipeline);
+    };
     return ImGui_ImplVulkan_Init(&info);
 }
 
 void imguiShutdown(Device& device) {
     device.waitIdle();
+    device.impl()->imguiReformat = nullptr;
     device.impl()->imguiTextures.clear(); // descriptor sets go away with the ImGui pool
     ImGui_ImplVulkan_Shutdown(); // also frees GPU resources of user textures
 }

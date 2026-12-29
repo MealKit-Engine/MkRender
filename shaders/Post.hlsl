@@ -20,7 +20,7 @@ struct PostPush // 48 bytes (render::Renderer PostPush)
 };
 [[vk::push_constant]] ConstantBuffer<PostPush> g_push : register(b0);
 
-// PostConstants in the upload ring (same layout as render::Renderer, 96 bytes)
+// PostConstants in the upload ring (same layout as render::Renderer, 112 bytes)
 struct PostConstants
 {
     float4 exposure;  // exposure scale (2^EV × brightness setting), bloom strength, vignette strength, vignette softness
@@ -29,6 +29,7 @@ struct PostConstants
     float4 bloom;     // bloom color (rgb, linear multiply), threshold
     float4 region;    // scene region uv (min xy, max xy): vignette/chromatic aberration center
     float4 sceneSize; // scene target size (pixels), scale / size (output pixels → scene uv, scale < 1 with dynamic resolution)
+    float4 display;   // HDR output: the brightest highlight as a multiple of paper white (0 = ordinary output, values stay in 0..1), 0, 0, 0
 };
 
 static const uint kPostToneMap = 1u;   // when off, linear values are only clamped (reflection probe baking, view modes)
@@ -49,6 +50,7 @@ PostConstants loadPost()
     c.bloom = loadFloat4(b, o + 48);
     c.region = loadFloat4(b, o + 64);
     c.sceneSize = loadFloat4(b, o + 80);
+    c.display = loadFloat4(b, o + 96);
     return c;
 }
 
@@ -265,6 +267,17 @@ float2 distortUv(PostConstants post, float2 uv, float2 centered, float2 regionSi
     return uv - total * float2(regionSize.x / aspect, regionSize.y);
 }
 
+// HDR output: the tone mapped picture (sRGB values, 0..1) with its highlights spread over what the display can show above paper white. Everything up to
+// half of paper white is the SDR picture as is, so grading, LUTs and dark scenes look the same. The result is extended sRGB (over 1 = highlights)
+float3 expandHighlights(float3 srgb, float headroom)
+{
+    float3 c = select(srgb <= 0.04045, srgb / 12.92, pow((srgb + 0.055) / 1.055, 2.4));
+    float y = lerp(luminance(c), max(c.r, max(c.g, c.b)), 0.5); // colored light (fire, neon) counts as bright too
+    float t = saturate((y - 0.5) / 0.5);
+    c *= 1.0 + (headroom - 1.0) * t * t / max(y, 1e-3);
+    return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055);
+}
+
 float4 PSUber(PostVSOut input) : SV_Target
 {
     PostConstants post = loadPost();
@@ -297,6 +310,7 @@ float4 PSUber(PostVSOut input) : SV_Target
     }
     float noise = hash12(input.position.xy + post.effects.z * 61.0) - 0.5;
     if (post.effects.x > 0.0) display += noise * post.effects.x * (1.0 - display) * 0.5; // grain: more visible in dark areas
+    if (post.display.x > 1.0) return float4(expandHighlights(saturate(display), post.display.x), 1.0); // Display.hlsl dithers for the display's bits
     if (flags & kPostDither) display += noise / 255.0;
     return float4(saturate(display), 1.0);
 }

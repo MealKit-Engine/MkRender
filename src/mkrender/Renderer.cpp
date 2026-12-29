@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -77,6 +78,8 @@
 #include "g_ShaftVS.h"
 #include "g_UberPS.h"
 #include "g_UiPS.h"
+#include "g_DisplayPS.h"
+#include "g_DisplayVS.h"
 #include "g_UiBlurVS.h"
 #include "g_UiHalfPS.h"
 #include "g_UiBlurPS.h"
@@ -447,7 +450,7 @@ static f32 halton(u32 index, u32 base) {
     return result;
 }
 
-// shaders/Post.hlsl PostConstants (upload ring, 96 bytes)
+// shaders/Post.hlsl PostConstants (upload ring, 112 bytes)
 struct PostConstants {
     f32 exposure[4]; // exposure scale, bloom strength, vignette strength, vignette softness
     f32 effects[4];  // grain, chromatic aberration, time, sharpening
@@ -455,8 +458,21 @@ struct PostConstants {
     f32 bloom[4];    // bloom color, threshold
     f32 region[4];   // scene region uv
     f32 sceneSize[4];
+    f32 display[4]; // HDR output: the brightest highlight (1 = paper white; 0 = ordinary output)
 };
-static_assert(sizeof(PostConstants) == 96);
+static_assert(sizeof(PostConstants) == 112);
+// shaders/Display.hlsl
+struct DisplayPush {
+    u32 source, mode;
+    f32 texel[2], paperWhite, peak, seed, pad;
+};
+static_assert(sizeof(DisplayPush) == 32);
+u16 toHalf(f32 v) { // 0 < v < 65504, normal values only
+    int exponent = 0;
+    const f32 fraction = std::frexp(v, &exponent); // 0.5..1
+    return static_cast<u16>(std::clamp(exponent + 14, 1, 30) << 10 | static_cast<int>((fraction * 2.0f - 1.0f) * 1024.0f));
+}
+f32 srgbEncode(f32 v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; }
 constexpr u32 kPostToneMap = 1u, kPostFxaa = 2u, kPostDither = 4u, kPostSharpen = 8u, kPostPunchy = 16u; // Post.hlsl kPost*
 constexpr u32 kLutWidth = kLutSize * kLutSize; // 32³ as a horizontal strip 1024 × 32 (32 cells per blue slice)
 
@@ -556,9 +572,26 @@ struct Renderer::Impl {
     mkrhi::RenderTarget uiLayers[kUiMaxLayers], uiBehind, uiShrunk[kUiHalves][2];
     u32 uiShrunkSize(u32 halves, bool down) const { return std::max(1u, ((down ? device.height() : device.width()) + (1u << halves) - 1u) >> halves); }
     mkrhi::RenderTarget uiTarget(mkrhi::RenderTarget& target, u32 halves = 0) {
-        if (!target) target = device.createRenderTarget(uiShrunkSize(halves, false), uiShrunkSize(halves, true), mkrhi::TargetKind::Ldr);
+        if (!target) target = device.createRenderTarget(uiShrunkSize(halves, false), uiShrunkSize(halves, true), mkrhi::TargetKind::Canvas);
         return target;
     }
+    // HDR output (setHdrOutput): beginFrame picks the display mode (syncDisplay), the overlay then draws to the device's canvas and endFrame turns that
+    // into the display's values (shaders/Display.hlsl)
+    HdrOutput hdr;
+    bool hdrChanged = false;
+    mkrhi::DisplayInfo display;
+    std::chrono::steady_clock::time_point displayAsked{}; // when display was filled
+    mkrhi::DisplayMode displayMode = mkrhi::DisplayMode::Sdr;
+    mkrhi::Pipeline encode, encodeSdr; // to the back buffer, to an 8-bit target
+    mkrhi::PipelineDesc encodeDesc;
+    mkrhi::RenderTarget captureCopy; // 8-bit picture of a HDR frame (requestCapture), that frame only
+    bool captureNow = false;         // this frame is drawn without highlights and brightness, for captureFn
+    bool captureCodes = false;       // requestDisplayCapture
+    const mkrhi::DisplayInfo& displayInfo();
+    void syncDisplay();
+    void encodeDisplay();
+    f32 hdrPeak() const { return hdr.peak > 0.0f ? hdr.peak : display.maxNits > 0.0f ? display.maxNits : 1000.0f; }
+    bool hdrFrame() const { return displayMode != mkrhi::DisplayMode::Sdr && (!captureNow || captureCodes); }
     // Blurs a part of a target of the window's size and tells push where the result is
     void blurUi(mkrhi::RenderTarget source, const f32 box[4], f32 radius, UiPush& push);
     // shaders/ParticleLook.hlsl: [0] blends, [1] multiplies, [2] and [3] the same for GPU particles. [0] of the list is the built-in shader, then createParticleShader's
@@ -1012,6 +1045,7 @@ struct Renderer::Impl {
             {"Post.hlsl", &bloomDown, &bloomDownDesc, "VSMain", "PSBloomDown", ""},
             {"Post.hlsl", &bloomUp, &bloomUpDesc, "VSMain", "PSBloomUp", ""},
             {"Post.hlsl", &uber, &uberDesc, "VSMain", "PSUber", ""},
+            {"Display.hlsl", &encode, &encodeDesc, "VSMain", "PSMain", ""},
         };
         reloads.insert(reloads.end(), std::begin(others), std::end(others));
 #if MKRENDER_DEBUG_VIEWS
@@ -1432,6 +1466,10 @@ bool Renderer::init(const RendererDesc& desc) {
     m->bloomDown = m->device.createPipeline(m->bloomDownDesc);
     m->bloomUp = m->device.createPipeline(m->bloomUpDesc);
     m->uber = m->device.createPipeline(m->uberDesc);
+    m->encodeDesc = post;
+    m->encodeDesc.vs = {g_DisplayVS, sizeof(g_DisplayVS)};
+    m->encodeDesc.ps = {g_DisplayPS, sizeof(g_DisplayPS)};
+    m->encodeDesc.target = mkrhi::Target::Present; // built at the first HDR frame
     m->addShaderReloads();
 
     createMaterial({}); // index 0: default white (meshes without material, boxes)
@@ -1726,6 +1764,10 @@ MeshId Renderer::createMesh(const MeshData& data) {
 
 bool Renderer::beginFrame(const FrameParams& p) {
     if (m && width() && height()) {
+        m->syncDisplay();
+        if (m->captureCopy) m->device.destroyRenderTarget(m->captureCopy), m->captureCopy = {};
+        m->captureNow = m->captureFn && m->displayMode != mkrhi::DisplayMode::Sdr && !m->captureOut && !m->photoFn;
+        if (m->captureNow && !m->captureCodes) m->captureCopy = m->device.createRenderTarget(width(), height(), mkrhi::TargetKind::Ldr);
         if (m->photoTarget) m->device.destroyRenderTarget(m->photoTarget), m->photoTarget = {};
         m->photoFrame = m->photoFn && !m->captureOut && p.debugView == DebugView::None;
         const u32 boost = m->photoFrame ? std::clamp(std::min(m->photoScale, kMaxPhotoSide / std::max({width(), height(), 1u})), 1u, 4u) : 1u;
@@ -2928,6 +2970,7 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
                              flags, distortionOffset};
     const f32 bloomColor[4] = {post.bloomTint.x, post.bloomTint.y, post.bloomTint.z, std::max(post.bloomThreshold, 0.0f)};
     const f32 sceneSize[4] = {w, h, scale / w, scale / h};
+    if (!output && tone && hdrFrame()) pc.display[0] = std::max(hdrPeak() / hdr.paperWhite, 1.0f);
     chain.exposureScale = exposure[0];
     chain.sampleScale = scale;
     std::memcpy(pc.exposure, exposure, sizeof(exposure));
@@ -4354,7 +4397,11 @@ void Renderer::drawUi(const UiQuad* quads, u32 count) {
     UiPush push;
     push.screenSize[0] = screenW;
     push.screenSize[1] = screenH;
-    push.ring = m->device.uploadBufferIndex();
+    const u32 ring = m->device.uploadBufferIndex();
+    // HDR output: the UI's own white. As a factor on sRGB values it is exact for white and close for the rest
+    const f32 uiWhite = m->hdrFrame() && m->hdr.uiWhite > 0.0f ? srgbEncode(m->hdr.uiWhite / m->hdr.paperWhite) : 1.0f;
+    const u32 bright = std::fabs(uiWhite - 1.0f) > 1e-3f ? static_cast<u32>(toHalf(std::clamp(uiWhite, 0.1f, 8.0f))) << 16 : 0u;
+    push.ring = ring;
     push.quadOffset = static_cast<u32>(offset);
     for (u32 page = 0; page < kUiMaxAtlasPages; ++page) {
         push.glyphAtlas[page] = m->device.textureIndex(m->uiAtlas[0][m->uiAtlas[0][page] ? page : 0]);
@@ -4364,6 +4411,7 @@ void Renderer::drawUi(const UiQuad* quads, u32 count) {
         const u32 blend = quads[start].flags & kUiBlendMask;
         cmd.setPipeline(blend & kUiInvert ? m->uiInvert : blend == kUiAdd ? m->uiAdd : blend == kUiMultiply ? m->uiMultiply : blend == kUiScreen ? m->uiScreen : m->ui);
         cmd.useTextures({blurred ? push.layer & 0x7FFFFFFFu : push.glyphAtlas[0], push.imageAtlas[0]});
+        push.ring = ring | (blend == 0 || blend == kUiAdd ? bright : 0u); // the other blends say how much of what is behind stays
         push.firstQuad = start;
         cmd.pushConstants(&push, sizeof(push));
         cmd.draw(6, end - start);
@@ -4435,6 +4483,7 @@ void Renderer::endFrame() {
     m->resolveScene();
     if (!m->overlayBegun) updateProbeGi(); // a frame without an overlay (no UI drawn)
     m->endPass();
+    m->encodeDisplay();
     if (m->captureOut) {
         mkrhi::Capture capture;
         capture.source = m->captureSource;
@@ -4465,7 +4514,7 @@ void Renderer::endFrame() {
         m->photoFn = nullptr;
         m->photoFrame = false;
         fn(image, m->photoUser);
-    } else if (!m->captureFn) {
+    } else if (!m->captureFn || (m->displayMode != mkrhi::DisplayMode::Sdr && !m->captureNow)) { // asked for in the middle of a HDR frame: the next one
         if (!m->pixelRequest.pending) {
             m->device.endFrame(m->vsync);
         } else { // the HDR scene color and the final pixel (waits for the GPU, so only while the user picks)
@@ -4500,6 +4549,7 @@ void Renderer::endFrame() {
         }
     } else {
         mkrhi::Capture capture;
+        capture.source = m->captureCopy;
         m->device.endFrame(m->vsync, &capture);
         Image image;
         image.width = capture.width;
@@ -4513,6 +4563,97 @@ void Renderer::endFrame() {
     m->restoreQuality();
 }
 
+// ---------------------------------------------------------------- HDR output
+
+const mkrhi::DisplayInfo& Renderer::Impl::displayInfo() {
+    const auto now = std::chrono::steady_clock::now();
+    if (displayAsked == std::chrono::steady_clock::time_point{} || now - displayAsked > std::chrono::seconds(1)) {
+        display = device.displayInfo();
+        displayAsked = now;
+    }
+    return display;
+}
+
+// Before a frame: the display mode follows the setting, the system's HDR switch and the display the window is on
+void Renderer::Impl::syncDisplay() {
+    using mkrhi::DisplayMode;
+    if (hdr.on || device.displayMode() != DisplayMode::Sdr) {
+        DisplayMode want = DisplayMode::Sdr;
+        if (hdr.on && hdr.simulate) want = DisplayMode::Hdr10;
+        else if (hdr.on) want = displayInfo().hdr10 ? DisplayMode::Hdr10 : display.scRgb ? DisplayMode::ScRgb : DisplayMode::Sdr;
+        if ((want != device.displayMode() || hdrChanged) && !device.setDisplayMode(want, hdr.simulate)) device.setDisplayMode(DisplayMode::Sdr);
+        hdrChanged = false;
+    }
+    if (device.displayMode() == displayMode) return;
+    displayMode = device.displayMode();
+    for (mkrhi::RenderTarget& t : uiLayers) device.destroyRenderTarget(t), t = {}; // the canvas's format: made again when needed
+    device.destroyRenderTarget(uiBehind), uiBehind = {};
+    for (auto& level : uiShrunk)
+        for (mkrhi::RenderTarget& t : level) device.destroyRenderTarget(t), t = {};
+    if (displayMode == DisplayMode::Sdr) {
+        MKRHI_INFO("HDR output off");
+        return;
+    }
+    MKRHI_INFO("HDR output on: %s, display peak %.0f nits%s", displayMode == DisplayMode::Hdr10 ? "HDR10" : "scRGB", static_cast<f64>(hdrPeak()),
+               hdr.simulate ? " (simulated)" : "");
+    if (encode) device.recreatePipeline(encode, encodeDesc);
+    else encode = device.createPipeline(encodeDesc);
+    if (!encodeSdr) {
+        mkrhi::PipelineDesc desc = encodeDesc;
+        desc.target = mkrhi::Target::Overlay;
+        encodeSdr = device.createPipeline(desc);
+    }
+}
+
+// The last pass of a HDR frame: canvas -> display, and the 8-bit picture somebody asked for
+void Renderer::Impl::encodeDisplay() {
+    if (displayMode == mkrhi::DisplayMode::Sdr) return;
+    mkrhi::CommandList& cmd = device.cmd();
+    DisplayPush push{};
+    push.source = device.textureIndex(device.canvasTexture());
+    push.texel[0] = 1.0f / static_cast<f32>(device.width()), push.texel[1] = 1.0f / static_cast<f32>(device.height());
+    push.mode = displayMode == mkrhi::DisplayMode::Hdr10 ? 1u : 2u;
+    push.paperWhite = hdr.paperWhite;
+    push.peak = std::max(hdrPeak(), hdr.paperWhite);
+    push.seed = std::fmod(static_cast<f32>(frameSerial % 4096) * 0.37f, 64.0f);
+    const auto pass = [&](mkrhi::Pipeline pipeline) {
+        cmd.setViewport(0.0f, 0.0f, static_cast<f32>(device.width()), static_cast<f32>(device.height()));
+        cmd.setPipeline(pipeline);
+        cmd.useTextures({push.source});
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.draw(3, 1);
+        stats.drawCalls += 1;
+    };
+    cmd.beginPresent();
+    pass(encode);
+    if (!captureCopy) return;
+    push.mode = 0;
+    cmd.beginTarget(captureCopy, nullptr, 0.0f);
+    pass(encodeSdr);
+    cmd.endTarget(captureCopy);
+}
+
+void Renderer::setHdrOutput(const HdrOutput& output) {
+    if (!m) return;
+    HdrOutput o = output;
+    o.paperWhite = std::clamp(o.paperWhite, 80.0f, 1000.0f);
+    o.uiWhite = o.uiWhite > 0.0f ? std::clamp(o.uiWhite, 40.0f, 1000.0f) : 0.0f;
+    o.peak = o.peak > 0.0f ? std::clamp(o.peak, o.paperWhite, 10000.0f) : 0.0f;
+    m->hdrChanged |= o.on != m->hdr.on || o.simulate != m->hdr.simulate;
+    m->hdr = o;
+}
+const HdrOutput& Renderer::hdrOutput() const {
+    static const HdrOutput none;
+    return m ? m->hdr : none;
+}
+bool Renderer::hdrAvailable() const {
+    if (!m) return false;
+    const mkrhi::DisplayInfo& info = m->displayInfo();
+    return info.hdr10 || info.scRgb;
+}
+bool Renderer::hdrActive() const { return m && m->displayMode != mkrhi::DisplayMode::Sdr; }
+f32 Renderer::displayPeak() const { return m ? m->displayInfo().maxNits : 0.0f; }
+
 void Renderer::setVsync(bool enabled) {
     if (m) m->vsync = enabled;
 }
@@ -4521,6 +4662,11 @@ void Renderer::requestCapture(CaptureFn fn, void* user) {
     if (!m) return;
     m->captureFn = fn;
     m->captureUser = user;
+    m->captureCodes = false;
+}
+void Renderer::requestDisplayCapture(CaptureFn fn, void* user) {
+    requestCapture(fn, user);
+    if (m) m->captureCodes = true;
 }
 void Renderer::requestPhoto(u32 scale, CaptureFn fn, void* user) {
     if (!m || !fn) return;

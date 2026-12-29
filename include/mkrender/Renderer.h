@@ -377,6 +377,16 @@ struct PostOptions {
 };
 inline constexpr u32 kLutSize = 32;
 
+// HDR output (Renderer::setHdrOutput): on a display that has it switched on, bright light goes above the white of the picture and the UI. The picture itself
+// stays the graded SDR one (tone mapping, LUT, vignette); only its highlights are spread over the display's extra range (shaders/Post.hlsl)
+struct HdrOutput {
+    bool on = false;          // used while the display takes it (hdrAvailable), otherwise the ordinary output stays: safe to leave on
+    f32 paperWhite = 200.0f;  // how bright white is, nits (80-1000). SDR content on an HDR desktop is around 200
+    f32 uiWhite = 0.0f;       // the white of the UI (drawUi), nits. 0 = paperWhite
+    f32 peak = 0.0f;          // the brightest highlights, nits. 0 = what the display says it can (1000 if it says nothing)
+    bool simulate = false;    // tests: HDR10 values in the ordinary 8-bit window, on any display (requestDisplayCapture reads them)
+};
+
 // Dynamic resolution (docs/ROADMAP.md stage 2 "Dynamic resolution"): the main view 3D is drawn into a reduced area of the HDR target and the uber pass upscales it to native resolution
 // (bilinear + contrast adaptive sharpening). UI is always native resolution. The controller lowers the scale when GPU frame time exceeds budgetMs
 // and raises it slowly up to maxScale when there's headroom. Offscreen (drawToTarget) and view modes are always 1
@@ -819,10 +829,20 @@ public:
     u32 width() const;
     u32 height() const;
 
+    // HDR output: from the next frame on. The window follows the system's HDR switch and the display it is on (checked once a second)
+    void setHdrOutput(const HdrOutput& output);
+    const HdrOutput& hdrOutput() const;
+    bool hdrAvailable() const; // the display under the window takes HDR now (never in a browser)
+    bool hdrActive() const;    // the window is drawn in HDR
+    f32 displayPeak() const;   // what the display says it can show, nits (0 = unknown)
+
     void setVsync(bool enabled);
     bool vsync() const;
     // Reads the back buffer at the next endFrame and passes it to fn (the host saves it). Deferred a frame if captureTarget is pending
     void requestCapture(CaptureFn fn, void* user);
+    // The same, but in HDR output the values the display gets (PQ codes, 8-bit; empty unless HdrOutput::simulate). requestCapture always gives the ordinary picture:
+    // for it, one frame is drawn without the highlights
+    void requestDisplayCapture(CaptureFn fn, void* user);
     // Photo: the next frame draws its main view at scale (1-4) times the window's size, with every effect it has on screen, and passes the picture to fn at
     // endFrame, without the UI and debug drawing over it. The window shows the same frame as always. The targets are made for that one frame and it waits for
     // the GPU: a hitch, and memory for the size (the scale is lowered to stay under kMaxPhotoSide a side). One capture per frame: requestCapture waits for the next

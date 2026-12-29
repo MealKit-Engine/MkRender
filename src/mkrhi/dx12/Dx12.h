@@ -1,6 +1,7 @@
 #pragma once
 
 // DX12 backend internals (only rhi/dx12/ files include this)
+#include "../PipelineCopy.h"
 #include "mkrhi/Rhi.h"
 
 #include <d3d12.h>
@@ -8,6 +9,8 @@
 #include <wrl/client.h>
 
 #include <D3D12MemAlloc.h> // D3D12MA (third_party/d3d12ma)
+
+#include <memory>
 
 #if defined(TRACY_ENABLE)
 #include <optional>
@@ -31,6 +34,7 @@ constexpr u32 kNoSlot = 0xFFFFFFFFu;
 constexpr DXGI_FORMAT kSwapchainFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 constexpr DXGI_FORMAT kHdrFormat = DXGI_FORMAT_R11G11B10_FLOAT;   // scene/bloom targets (Target::Scene/Hdr, linear)
 constexpr DXGI_FORMAT kOverlayFormat = DXGI_FORMAT_R8G8B8A8_UNORM; // back buffer/Ldr targets: shaders write sRGB values (post/UI)
+constexpr DXGI_FORMAT kCanvasFormat = DXGI_FORMAT_R16G16B16A16_FLOAT; // HDR display modes: what Target::Overlay draws to
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D32_FLOAT;
 constexpr u32 kQueriesPerFrame = 2 + 2 * kMaxGpuTimers; // frame start/end + start/end per section
 
@@ -73,6 +77,16 @@ struct Device::Impl {
     ComPtr<ID3D12DescriptorHeap> rtvHeap; // one overlay view per back buffer (depth is in the scene target)
     UINT rtvStride = 0;
     ComPtr<ID3D12Resource> backBuffers[kBackBufferCount];
+    // HDR output (setDisplayMode): the swap chain's own format (the 8-bit one in Sdr and simulated modes), and the canvas
+    DXGI_FORMAT presentFormat = kSwapchainFormat;
+    DisplayMode displayMode = DisplayMode::Sdr;
+    bool simulated = false;
+    RenderTarget canvas;
+    bool canvasIsTarget = false; // in the render target state (this frame)
+    void ensureCanvas(Device& owner);
+    ID3D12Resource* canvasImage() const { return textures[targets[canvas.id - 1].texture - 1].resource.Get(); }
+    void (*imguiReformat)(Device&) = nullptr; // the debug UI's pipeline follows overlayFormat (Dx12ImGui.cpp)
+    DXGI_FORMAT overlayFormat() const { return displayMode == DisplayMode::Sdr ? kOverlayFormat : kCanvasFormat; }
 
     // bindless: one descriptor heap visible to shaders (kMaxBuffers buffer slots + kMaxTextures texture slots)
     ComPtr<ID3D12DescriptorHeap> srvHeap;
@@ -125,6 +139,13 @@ struct Device::Impl {
     std::vector<TargetEntry> targets;
     std::vector<ComPtr<ID3D12PipelineState>> pipelines;
     std::vector<u8> pipelineIsCompute; // parallel to pipelines
+    struct OverlayPipeline {
+        detail::PipelineCopy copy;
+        ComPtr<ID3D12PipelineState> wide; // for kCanvasFormat
+    };
+    std::vector<std::unique_ptr<OverlayPipeline>> overlayPipelines; // parallel to pipelines, null for the other targets
+    DXGI_FORMAT boundFormat = DXGI_FORMAT_UNKNOWN;                  // color format of the bound target (which of the two setPipeline takes)
+    ComPtr<ID3D12PipelineState> buildPipeline(const PipelineDesc& desc, DXGI_FORMAT colorFormat);
     bool computeBound = false;         // the current pipeline is a compute one (root constants go to the compute root)
 
     // GPU time: kQueriesPerFrame slots per frame, results collected into a persistently mapped readback buffer

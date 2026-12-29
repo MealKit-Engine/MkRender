@@ -3,6 +3,7 @@
 // Vulkan backend internals (only rhi/vulkan/ files include this). Vulkan 1.1 + descriptor indexing + demote to helper (core or extensions),
 // render passes and Vulkan 1.0 barriers (no dynamic rendering or synchronization2, so 1.1 phones run it too).
 // Built without the SDK: headers in third_party/vulkan-headers, the loader (vulkan-1.dll, libvulkan.so.1, libvulkan.dylib/MoltenVK on macOS) loaded at runtime by volk, memory via VMA.
+#include "../PipelineCopy.h"
 #include "mkrhi/Rhi.h"
 
 #include <volk.h>
@@ -18,6 +19,8 @@
 #endif
 #include <vk_mem_alloc.h>
 
+#include <memory>
+
 namespace mkrhi {
 
 constexpr u32 kMaxBuffers = 256;   // g_buffers[] (binding 0; slot 0 is the upload ring)
@@ -28,6 +31,7 @@ constexpr u32 kMaxTextures = 4096; // g_textures[] (binding 1)
 constexpr u64 kUploadBytesPerFrame = 8ull << 20;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat kHdrFormat = VK_FORMAT_B10G11R11_UFLOAT_PACK32; // scene/bloom targets (Target::Scene/Hdr, linear)
+constexpr VkFormat kCanvasFormat = VK_FORMAT_R16G16B16A16_SFLOAT; // HDR display modes: what Target::Overlay draws to
 constexpr u32 kQueriesPerFrame = 2 + 2 * kMaxGpuTimers; // frame start/end + start/end per section
 
 void checkVk(VkResult result, const char* expr, const char* file, int line);
@@ -50,6 +54,19 @@ struct Device::Impl {
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat swapchainFormat = VK_FORMAT_UNDEFINED; // UNORM (Ldr targets use this format too)
     bool swapchainBgra = false;
+    // HDR output (setDisplayMode): the swap chain's own format and color space (the 8-bit ones in Sdr and simulated modes), and the canvas
+    VkFormat presentFormat = VK_FORMAT_UNDEFINED;
+    VkColorSpaceKHR presentSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    DisplayMode displayMode = DisplayMode::Sdr;
+    bool simulated = false;
+    bool colorSpaces = false; // VK_EXT_swapchain_colorspace
+    bool hdrMetadata = false; // VK_EXT_hdr_metadata
+    RenderTarget canvas;
+    bool canvasIsTarget = false; // in the color attachment layout (this frame)
+    bool surfaceFormat(DisplayMode mode, VkSurfaceFormatKHR* out) const;
+    void ensureCanvas(Device& owner);
+    void (*imguiReformat)(Impl*) = nullptr; // the debug UI's pipeline follows overlayFormat (VkImGui.cpp)
+    VkFormat overlayFormat() const { return displayMode == DisplayMode::Sdr ? swapchainFormat : kCanvasFormat; }
     struct SwapImage {
         VkImage image = VK_NULL_HANDLE;
         VkImageView overlayView = VK_NULL_HANDLE;
@@ -121,6 +138,13 @@ struct Device::Impl {
     std::vector<std::pair<u32, u64>> imguiTextures; // Texture::id → debug UI descriptor set (imguiTextureId)
     std::vector<VkPipeline> pipelines;
     std::vector<u8> pipelineIsCompute; // parallel to pipelines (the bind point)
+    struct OverlayPipeline {
+        detail::PipelineCopy copy;
+        VkPipeline wide = VK_NULL_HANDLE; // for kCanvasFormat
+    };
+    std::vector<std::unique_ptr<OverlayPipeline>> overlayPipelines; // parallel to pipelines, null for the other targets
+    VkFormat boundFormat = VK_FORMAT_UNDEFINED;                     // color format of the bound pass (which of the two setPipeline takes)
+    VkPipeline buildPipeline(const PipelineDesc& desc, VkFormat colorFormat);
     bool computeBound = false;         // the current pipeline is a compute one (push constants go to the compute stage)
 
     // GPU time: kQueriesPerFrame slots per frame
@@ -161,7 +185,7 @@ struct Device::Impl {
     VkCommandBuffer current() const { return frames[frameIndex].cmd; }
     u32 queryBase() const { return frameIndex * kQueriesPerFrame; }
     void readGpuTimes(const Frame& frame, u32 base);
-    bool createSwapchain();
+    bool createSwapchain(); // false: no size (minimized), or the display stopped taking the HDR mode (then it is Sdr again)
     void destroySwapchain();
     void endRendering();
     VkRenderPass renderPass(VkFormat color, VkFormat depth, VkAttachmentLoadOp colorLoad, VkAttachmentLoadOp depthLoad,

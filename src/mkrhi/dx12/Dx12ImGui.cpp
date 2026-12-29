@@ -27,17 +27,24 @@ bool imguiInit(Device& device) {
     info.Device = m->device.Get();
     info.CommandQueue = m->queue.Get();
     info.NumFramesInFlight = static_cast<int>(Device::kFramesInFlight);
-    info.RTVFormat = kOverlayFormat;
+    info.RTVFormat = m->overlayFormat();
     info.DSVFormat = DXGI_FORMAT_UNKNOWN;
     info.UserData = m;
     info.SrvDescriptorHeap = m->srvHeap.Get();
     info.SrvDescriptorAllocFn = allocSrv;
     info.SrvDescriptorFreeFn = freeSrv;
+    // Another color format needs another pipeline, and the ImGui backend only takes it at init. Its textures are made again by the next render
+    m->imguiReformat = [](Device& d) {
+        ImGui_ImplDX12_Shutdown();
+        imguiInit(d);
+        ImGui_ImplDX12_NewFrame(); // a frame may already be open
+    };
     return ImGui_ImplDX12_Init(&info);
 }
 
 void imguiShutdown(Device& device) {
     device.waitIdle();
+    device.impl()->imguiReformat = nullptr;
     ImGui_ImplDX12_Shutdown(); // also frees GPU resources of user textures
 }
 

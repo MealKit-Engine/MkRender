@@ -1847,6 +1847,96 @@ int main(int argc, char** argv) {
             writePng(outDir / "photo.png", photo);
         }
     }
+    if (only.empty() || std::find(only.begin(), only.end(), "hdr") != only.end()) {
+        // HDR output, simulated (the HDR10 values land in the 8-bit window): what the display gets, and the ordinary picture a screenshot still is
+        Shot plain{.name = "hdr", .lighting = LightingModel::Pbr, .sprites = false};
+        std::vector<UiQuad> hud = panel;
+        UiQuad white{};
+        white.rect[0] = static_cast<f32>(kWidth - 60), white.rect[1] = 10.0f, white.rect[2] = white.rect[3] = 50.0f;
+        white.clip[2] = static_cast<f32>(kWidth), white.clip[3] = static_cast<f32>(kHeight);
+        white.color0 = rgba(255, 255, 255);
+        hud.push_back(white);
+        UiQuad frosted = white; // reads the canvas back
+        frosted.rect[0] = 200.0f, frosted.rect[1] = 100.0f, frosted.rect[2] = 120.0f, frosted.rect[3] = 80.0f;
+        frosted.flags = kUiBackdrop, frosted.softness = 12.0f, frosted.color1 = rgba(255, 255, 255);
+        hud.push_back(frosted);
+        const CaptureFn keep = [](const Image& image, void* user) { *static_cast<Image*>(user) = image; };
+        auto draw = [&](Image& picture, bool codes) {
+            for (int frame = 0; frame < kFrames; ++frame) {
+                pumpMessages(window);
+                list.clear();
+                fill(list, ids, plain);
+                if (frame == kFrames - 1) codes ? renderer.requestDisplayCapture(keep, &picture) : renderer.requestCapture(keep, &picture);
+                FrameParams f = frameFor(plain, lights);
+                f.post.exposure += 1.5f; // some of it reaches white
+                if (!renderer.beginFrame(f)) continue;
+                list.submit(renderer);
+                renderer.beginOverlay();
+                renderer.drawUi(hud.data(), static_cast<u32>(hud.size()));
+                renderer.endFrame();
+            }
+            renderer.waitIdle();
+        };
+        auto at = [&](const Image& image, u32 x, u32 y, u32 c) { return static_cast<int>(image.rgba[(static_cast<size_t>(y) * kWidth + x) * 4 + c]); };
+        auto pq = [](f64 nits) {
+            const f64 y = std::pow(nits / 10000.0, 0.1593017578125);
+            return 255.0 * std::pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
+        };
+        auto check = [&](bool ok, const char* what, f64 got) {
+            std::printf("%s hdr: %s (%.2f)\n", ok ? "OK  " : "FAIL", what, got);
+            failures += ok ? 0 : 1;
+        };
+        Image sdr, codes, dimUi, shot, after;
+        draw(sdr, false);
+        HdrOutput hdr;
+        hdr.on = hdr.simulate = true;
+        hdr.paperWhite = 200.0f, hdr.peak = 1000.0f;
+        renderer.setHdrOutput(hdr);
+        draw(codes, true);
+        check(renderer.hdrActive(), "active", renderer.hdrActive());
+        draw(shot, false);
+        hdr.uiWhite = 100.0f;
+        renderer.setHdrOutput(hdr);
+        draw(dimUi, true);
+        renderer.setHdrOutput({});
+        draw(after, false);
+        check(!renderer.hdrActive(), "off again", renderer.hdrActive());
+        if (sdr.rgba.empty() || codes.rgba.size() != sdr.rgba.size() || shot.rgba.size() != sdr.rgba.size() || dimUi.rgba.size() != sdr.rgba.size()) {
+            check(false, "a picture is missing", 0);
+        } else {
+            const u32 wx = kWidth - 35, wy = 35;
+            check(std::abs(at(codes, wx, wy, 1) - pq(200.0)) <= 1.0, "white of the UI is 200 nits", at(codes, wx, wy, 1));
+            check(std::abs(at(dimUi, wx, wy, 1) - pq(100.0)) <= 1.0, "and 100 with its own brightness", at(dimUi, wx, wy, 1));
+            check(at(dimUi, kWidth / 2, kHeight - 20, 1) == at(codes, kWidth / 2, kHeight - 20, 1), "which leaves the picture alone", at(codes, kWidth / 2, kHeight - 20, 1));
+            // Below half of white the display shows exactly the ordinary picture's light; above, more of it, up to the peak
+            f64 worst = 0.0;
+            int brightest = 0;
+            size_t dark = 0, over = 0;
+            const f64 m2020[3][3] = {{0.627404, 0.329283, 0.043313}, {0.069097, 0.919540, 0.011362}, {0.016391, 0.088013, 0.895595}};
+            for (u32 y = 0; y < kHeight; ++y)
+                for (u32 x = kWidth / 2; x < kWidth; ++x) {
+                    f64 linear[3];
+                    for (u32 c = 0; c < 3; ++c) {
+                        const f64 v = at(sdr, x, y, c) / 255.0;
+                        linear[c] = v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+                        brightest = std::max(brightest, at(codes, x, y, c));
+                    }
+                    over += at(codes, x, y, 1) > static_cast<int>(pq(200.0)) + 2 ? 1 : 0;
+                    const f64 most = std::max({linear[0], linear[1], linear[2]});
+                    if (most > 0.45 || std::min({linear[0], linear[1], linear[2]}) < 0.02) continue; // 8-bit steps are coarse in the dark
+                    ++dark;
+                    for (u32 c = 0; c < 3; ++c)
+                        worst = std::max(worst, std::abs(at(codes, x, y, c) - pq(200.0 * (m2020[c][0] * linear[0] + m2020[c][1] * linear[1] + m2020[c][2] * linear[2]))));
+                }
+            check(dark > 1000 && worst <= 2.0, "what is not bright is as bright as in SDR, codes apart", worst);
+            check(over > 100 && brightest <= static_cast<int>(pq(1000.0)) + 1, "highlights are over white and under the peak, brightest code", brightest);
+            int apart = 0;
+            for (size_t i = 0; i < sdr.rgba.size(); ++i) apart = std::max(apart, std::abs(static_cast<int>(sdr.rgba[i]) - static_cast<int>(shot.rgba[i])));
+            check(apart <= 2, "a screenshot is the ordinary picture, levels apart", apart);
+            check(differing(sdr, after) == 0, "and so is the window afterwards, pixels apart", static_cast<f64>(differing(sdr, after)));
+        }
+        writePng(outDir / "hdr_codes.png", codes), writePng(outDir / "hdr_sdr.png", sdr);
+    }
     renderer.shutdown();
     destroyWindow(window);
     std::printf("%s: %d shots, %d failures%s\n", failures ? "FAIL" : "OK", static_cast<int>(sizeof(kShots) / sizeof(kShots[0])), failures,

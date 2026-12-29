@@ -775,6 +775,11 @@ void Device::resize(u32 width, u32 height) {
     m->configureSurface();
 }
 
+// No HDR output in browsers yet (a canvas can be asked for "extended" tone mapping, but not told the display's brightness)
+DisplayInfo Device::displayInfo() const { return {}; }
+bool Device::setDisplayMode(DisplayMode mode, bool) { return mode == DisplayMode::Sdr; }
+DisplayMode Device::displayMode() const { return DisplayMode::Sdr; }
+Texture Device::canvasTexture() const { return {}; }
 u32 Device::width() const { return m ? m->width : 0; }
 u32 Device::height() const { return m ? m->height : 0; }
 
@@ -1103,15 +1108,15 @@ RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) 
     wgpu::TextureDescriptor td;
     td.dimension = wgpu::TextureDimension::e2D;
     td.size = {width, height, 1};
-    td.format = kind == TargetKind::Ldr ? m->swapFormat : kHdrFormat;
+    td.format = kind == TargetKind::Ldr || kind == TargetKind::Canvas ? m->swapFormat : kHdrFormat;
     td.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc;
-    if (kind == TargetKind::Ldr) td.usage |= wgpu::TextureUsage::CopyDst; // copyOverlay
+    if (kind == TargetKind::Ldr || kind == TargetKind::Canvas) td.usage |= wgpu::TextureUsage::CopyDst; // copyOverlay
     color.texture = m->device.CreateTexture(&td);
     color.view = color.texture.CreateView();
     Impl::TargetEntry target;
     target.width = width;
     target.height = height;
-    target.ldr = kind == TargetKind::Ldr;
+    target.ldr = kind == TargetKind::Ldr || kind == TargetKind::Canvas;
     if (kind == TargetKind::Scene) {
         td.format = kDepthFormat;
         td.usage = wgpu::TextureUsage::RenderAttachment;
@@ -1257,7 +1262,7 @@ wgpu::RenderPipeline buildPipeline(Device::Impl& m, const PipelineDesc& desc) {
         blend.alpha = blend.color;
     }
     wgpu::ColorTargetState color;
-    color.format = desc.target == Target::Overlay ? m.swapFormat : kHdrFormat;
+    color.format = desc.target == Target::Overlay || desc.target == Target::Present ? m.swapFormat : kHdrFormat;
     color.blend = desc.additiveBlend || desc.invertBlend || desc.multiplyBlend || desc.screenBlend || desc.premultipliedBlend ? &blend : nullptr;
     wgpu::FragmentState fragment;
     fragment.module = ps;
@@ -1506,6 +1511,8 @@ void CommandList::beginOverlay(const f32 clearColor[4]) {
     m->beginPass(rp, 0, m->width, m->height);
     m->backDrawn = true;
 }
+
+void CommandList::beginPresent() {}
 
 void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth, bool /*keepDepth*/) {
     Device::Impl* m = m_device->impl();

@@ -26,7 +26,7 @@ struct UiQuad // 112 bytes (render::UiQuad)
 struct PushConstants
 {
     float2 screenSize;
-    uint ring;       // g_buffers[] index of the upload ring
+    uint ring;       // g_buffers[] index of the upload ring; bits 16-31: HDR output's brightness of the UI, a half that multiplies its colors (0: as is)
     uint quadOffset; // UiQuad array offset
     uint4 glyphAtlas; // g_textures[] index of each page: glyph SDF (R8)
     uint4 imageAtlas; // images (RGBA8)
@@ -38,7 +38,7 @@ struct PushConstants
 
 UiQuad loadQuad(uint index)
 {
-    ByteAddressBuffer b = mkBuffer(pc.ring);
+    ByteAddressBuffer b = mkBuffer(pc.ring & 0xFFFF);
     uint o = pc.quadOffset + index * 112;
     UiQuad q;
     q.rect = loadFloat4(b, o);
@@ -140,7 +140,17 @@ float maskCoverage(uint flags, float2 screen)
     return a;
 }
 
+float4 quadColor(VSOutput input);
+
 float4 PSMain(VSOutput input) : SV_Target
+{
+    float4 c = quadColor(input);
+    uint bright = pc.ring >> 16;
+    if (bright != 0 && (loadQuad(input.quad).flags & 0x7) < 5) c.rgb *= f16tof32(bright); // kinds 5 and 6 show what already has its brightness
+    return c;
+}
+
+float4 quadColor(VSOutput input)
 {
     UiQuad q = loadQuad(input.quad);
     float2 screen = input.position.xy;

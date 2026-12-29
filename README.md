@@ -90,6 +90,8 @@ A host that already has a `Vec3`/`Quat`/`Mat4`, a vertex and material struct or 
 
 A project's particle shader (`shaders/ParticleSurface.hlsli`, one function `surfParticle`; example `tests/surfaces/Rings.particle.hlsl`) is compiled with `mkrender_particle_shader` in CMake or by the host, and made with `createParticleShader`.
 
+`setHdrOutput` turns on HDR output (DX12 and Vulkan, `hdrAvailable`): on a display with HDR switched on, highlights go above the white of the picture and the UI. The picture stays the graded SDR one up to half of white, so looks made on an ordinary display hold. `HdrOutput` has the brightness of white, of the UI and of the peak in nits. The window follows the system's HDR switch and moves between displays by itself, screenshots stay ordinary pictures, and `simulate` runs all of it on any display for tests. Inside, everything after the 3D scene draws to a 16-bit canvas of extended sRGB values (`mkrhi::Target::Overlay` follows by itself), which `shaders/Display.hlsl` turns into HDR10 or scRGB last.
+
 `createGpuParticles` and `DrawList::addGpuParticles` keep and move an emitter's particles on the graphics card (up to 262,144 each): shapes, forces, values over life, and bouncing off a floor or off what the camera sees in the depth buffer. They step once per frame however many views draw them. They need DX12 or Vulkan (`gpuParticlesSupported`).
 
 ## MkRender scene editor

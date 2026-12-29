@@ -227,7 +227,7 @@ void Device::Impl::createSwapchainResources() {
     for (u32 i = 0; i < kBackBufferCount; ++i) {
         HR(swapchain->GetBuffer(i, IID_PPV_ARGS(&backBuffers[i])));
         D3D12_RENDER_TARGET_VIEW_DESC rd{};
-        rd.Format = kOverlayFormat;
+        rd.Format = presentFormat;
         rd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
         device->CreateRenderTargetView(backBuffers[i].Get(), &rd, {rtv.ptr + i * rtvStride});
     }
@@ -519,6 +519,102 @@ void Device::resize(u32 width, u32 height) {
     m->width = width;
     m->height = height;
     m->createSwapchainResources();
+    m->ensureCanvas(*this);
+}
+
+// The canvas of the HDR display modes follows the window's size (outside a frame)
+void Device::Impl::ensureCanvas(Device& owner) {
+    const bool want = displayMode != DisplayMode::Sdr;
+    if (canvas) {
+        const D3D12_RESOURCE_DESC desc = canvasImage()->GetDesc();
+        if (!want || desc.Width != width || desc.Height != height) {
+            owner.destroyRenderTarget(canvas);
+            canvas = {};
+        }
+    }
+    if (want && !canvas) canvas = owner.createRenderTarget(width, height, TargetKind::Canvas);
+}
+
+namespace {
+DXGI_COLOR_SPACE_TYPE colorSpace(DisplayMode mode) {
+    return mode == DisplayMode::Hdr10   ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+           : mode == DisplayMode::ScRgb ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+                                        : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+}
+} // namespace
+
+DisplayInfo Device::displayInfo() const {
+    DisplayInfo info;
+    if (!m || !m->swapchain) return info;
+    if (!m->factory->IsCurrent()) { // displays or their HDR switch changed: a factory keeps what it saw when it was made
+        ComPtr<IDXGIFactory6> fresh;
+        if (SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&fresh)))) m->factory = fresh;
+    }
+    // The display that shows the most of the window (of any adapter: a laptop's display may hang on the other GPU)
+    RECT window{};
+    GetWindowRect(m->hwnd, &window);
+    long best = 0;
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT a = 0; m->factory->EnumAdapters1(a, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND; ++a) {
+        ComPtr<IDXGIOutput> output;
+        for (UINT i = 0; adapter->EnumOutputs(i, output.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND; ++i) {
+            ComPtr<IDXGIOutput6> output6;
+            DXGI_OUTPUT_DESC1 desc{};
+            if (FAILED(output.As(&output6)) || FAILED(output6->GetDesc1(&desc))) continue;
+            const RECT& r = desc.DesktopCoordinates;
+            const long w = std::min(r.right, window.right) - std::max(r.left, window.left);
+            const long h = std::min(r.bottom, window.bottom) - std::max(r.top, window.top);
+            if (w <= 0 || h <= 0 || w * h <= best) continue;
+            best = w * h;
+            info = {};
+            if (desc.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) continue; // HDR is off in the system's settings
+            info.hdr10 = info.scRgb = true;
+            info.maxNits = desc.MaxLuminance;
+        }
+    }
+    return info;
+}
+
+DisplayMode Device::displayMode() const { return m ? m->displayMode : DisplayMode::Sdr; }
+
+Texture Device::canvasTexture() const { return m && m->canvas ? renderTargetTexture(m->canvas) : Texture{}; }
+
+bool Device::setDisplayMode(DisplayMode mode, bool simulate) {
+    if (!m || !m->swapchain || m->inFrame) return false;
+    simulate = simulate && mode != DisplayMode::Sdr;
+    if (mode == m->displayMode && simulate == m->simulated) return true;
+    if (!simulate && mode != DisplayMode::Sdr) {
+        const DisplayInfo info = displayInfo();
+        if (!(mode == DisplayMode::Hdr10 ? info.hdr10 : info.scRgb)) return false;
+    }
+    m->waitIdle();
+    const DXGI_FORMAT format = simulate || mode == DisplayMode::Sdr ? kSwapchainFormat
+                               : mode == DisplayMode::Hdr10         ? DXGI_FORMAT_R10G10B10A2_UNORM
+                                                                    : DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if (format != m->presentFormat) {
+        m->releaseSwapchainResources();
+        HR(m->swapchain->ResizeBuffers(kBackBufferCount, m->width, m->height, format, m->swapchainFlags));
+        m->presentFormat = format;
+        m->createSwapchainResources();
+    }
+    if (FAILED(m->swapchain->SetColorSpace1(colorSpace(simulate ? DisplayMode::Sdr : mode)))) MKRHI_WARN("The swap chain doesn't take the color space");
+    ComPtr<IDXGISwapChain4> swapchain4;
+    if (SUCCEEDED(m->swapchain.As(&swapchain4))) {
+        DXGI_HDR_METADATA_HDR10 md{}; // what the picture was made for: BT.2020 in 1/50000, nits, 1/10000 nits
+        md.RedPrimary[0] = 35400, md.RedPrimary[1] = 14600, md.GreenPrimary[0] = 8500, md.GreenPrimary[1] = 39850;
+        md.BluePrimary[0] = 6550, md.BluePrimary[1] = 2300, md.WhitePoint[0] = 15635, md.WhitePoint[1] = 16450;
+        md.MaxMasteringLuminance = 1000, md.MinMasteringLuminance = 10, md.MaxContentLightLevel = 1000, md.MaxFrameAverageLightLevel = 400;
+        const bool hdr10 = !simulate && mode == DisplayMode::Hdr10;
+        swapchain4->SetHDRMetaData(hdr10 ? DXGI_HDR_METADATA_TYPE_HDR10 : DXGI_HDR_METADATA_TYPE_NONE, hdr10 ? sizeof(md) : 0, hdr10 ? &md : nullptr);
+    }
+    m->displayMode = mode;
+    m->simulated = simulate;
+    if (mode != DisplayMode::Sdr)
+        for (const std::unique_ptr<Impl::OverlayPipeline>& p : m->overlayPipelines)
+            if (p && !p->wide) p->wide = m->buildPipeline(p->copy.desc, kCanvasFormat);
+    if (m->imguiReformat) m->imguiReformat(*this);
+    m->ensureCanvas(*this);
+    return true;
 }
 
 u32 Device::width() const { return m ? m->width : 0; }
@@ -787,7 +883,7 @@ u32 Device::textureIndex(Texture texture) const { return m->textures[texture.id 
 
 RenderTarget Device::createRenderTarget(u32 width, u32 height, TargetKind kind) {
     Impl::TextureEntry color;
-    color.format = kind == TargetKind::Ldr ? kOverlayFormat : kHdrFormat;
+    color.format = kind == TargetKind::Ldr ? kOverlayFormat : kind == TargetKind::Canvas ? m->overlayFormat() : kHdrFormat;
     D3D12_RESOURCE_DESC td{};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     td.Width = width;
@@ -910,7 +1006,8 @@ u32 Device::depthTextureIndex(RenderTarget target) const {
 
 Texture Device::renderTargetTexture(RenderTarget target) const { return {target ? m->targets[target.id - 1].texture : 0}; }
 
-Pipeline Device::createPipeline(const PipelineDesc& desc) {
+ComPtr<ID3D12PipelineState> Device::Impl::buildPipeline(const PipelineDesc& desc, DXGI_FORMAT colorFormat) {
+    Impl* m = this;
     std::vector<D3D12_INPUT_ELEMENT_DESC> layout;
     for (const VertexAttribute& a : desc.vertexAttributes)
         layout.push_back({a.semantic, 0,
@@ -970,11 +1067,11 @@ Pipeline Device::createPipeline(const PipelineDesc& desc) {
     pd.InputLayout = {layout.data(), static_cast<UINT>(layout.size())};
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets = shadow ? 0 : 1;
-    pd.RTVFormats[0] = shadow ? DXGI_FORMAT_UNKNOWN : desc.target == Target::Overlay ? kOverlayFormat : kHdrFormat;
+    pd.RTVFormats[0] = shadow ? DXGI_FORMAT_UNKNOWN : colorFormat;
     pd.SampleDesc.Count = 1;
     ComPtr<ID3D12PipelineState> pso;
     wchar_t name[17] = {};
-    const u64 key = m->library ? pipelineKey(desc) : 0;
+    const u64 key = m->library ? pipelineKey(desc) ^ (colorFormat == kOverlayFormat || colorFormat == kHdrFormat ? 0u : static_cast<u64>(colorFormat) << 32) : 0;
     const bool stored = m->library && std::find(m->libraryKeys.begin(), m->libraryKeys.end(), key) != m->libraryKeys.end();
     if (m->library) swprintf(name, 17, L"%016llx", static_cast<unsigned long long>(key));
     if (stored && FAILED(m->library->LoadGraphicsPipeline(name, &pd, IID_PPV_ARGS(&pso)))) pso.Reset();
@@ -985,8 +1082,21 @@ Pipeline Device::createPipeline(const PipelineDesc& desc) {
             m->libraryDirty = true;
         }
     }
-    m->pipelines.push_back(std::move(pso));
+    return pso;
+}
+
+Pipeline Device::createPipeline(const PipelineDesc& desc) {
+    m->pipelines.push_back(m->buildPipeline(desc, desc.target == Target::Overlay ? kOverlayFormat
+                                                  : desc.target == Target::Present ? m->presentFormat
+                                                                                   : kHdrFormat));
     m->pipelineIsCompute.push_back(0);
+    std::unique_ptr<Impl::OverlayPipeline> overlay;
+    if (desc.target == Target::Overlay) {
+        overlay = std::make_unique<Impl::OverlayPipeline>();
+        overlay->copy.set(desc);
+        if (m->displayMode != DisplayMode::Sdr) overlay->wide = m->buildPipeline(desc, kCanvasFormat);
+    }
+    m->overlayPipelines.push_back(std::move(overlay));
     return {static_cast<u32>(m->pipelines.size())};
 }
 
@@ -998,6 +1108,7 @@ Pipeline Device::createComputePipeline(const ComputePipelineDesc& desc) {
     HR(m->device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso))); // not stored in the pipeline library (graphics only)
     m->pipelines.push_back(std::move(pso));
     m->pipelineIsCompute.push_back(1);
+    m->overlayPipelines.push_back(nullptr);
     return {static_cast<u32>(m->pipelines.size())};
 }
 
@@ -1008,6 +1119,8 @@ bool Device::recreatePipeline(Pipeline pipeline, const ComputePipelineDesc& desc
     m->pipelines[pipeline.id - 1] = std::move(m->pipelines.back());
     m->pipelines.pop_back();
     m->pipelineIsCompute.pop_back();
+    m->overlayPipelines[pipeline.id - 1] = std::move(m->overlayPipelines.back());
+    m->overlayPipelines.pop_back();
     return true;
 }
 
@@ -1020,6 +1133,8 @@ bool Device::recreatePipeline(Pipeline pipeline, const PipelineDesc& desc) {
     m->pipelines[pipeline.id - 1] = std::move(m->pipelines.back());
     m->pipelines.pop_back();
     m->pipelineIsCompute.pop_back();
+    m->overlayPipelines[pipeline.id - 1] = std::move(m->overlayPipelines.back());
+    m->overlayPipelines.pop_back();
     return true;
 }
 
@@ -1045,6 +1160,7 @@ bool Device::beginFrame() {
     m->uploadLimit = m->uploadOffset + kUploadBytesPerFrame;
     m->backBufferIndex = m->swapchain->GetCurrentBackBufferIndex();
     m->backBufferIsTarget = false;
+    m->canvasIsTarget = false;
 
     ID3D12DescriptorHeap* heaps[] = {m->srvHeap.Get()};
     m->list->SetDescriptorHeaps(1, heaps);
@@ -1074,6 +1190,12 @@ u32 Device::copyAlignment() const { return D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMEN
 
 void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCount) {
     if (!m || !m->inFrame) return;
+    if (m->canvasIsTarget) m->cmd.beginPresent(); // nobody encoded it: the canvas still has to be readable next frame
+    if (capture && !capture->source && m->presentFormat != kSwapchainFormat) { // not 8 bits a channel
+        capture->width = capture->height = 0;
+        capture->rgba.clear();
+        capture = nullptr;
+    }
     ID3D12GraphicsCommandList* list = m->list.Get();
     ID3D12Resource* backBuffer = m->backBuffers[m->backBufferIndex].Get();
     const D3D12_RESOURCE_STATES current =
@@ -1117,6 +1239,7 @@ void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCo
                 PixelRead& read = reads[i];
                 read.valid = false;
                 const bool fromBack = !read.source;
+                if (fromBack && m->canvas) continue; // it holds a HDR display's values
                 ID3D12Resource* res = fromBack ? backBuffer : m->textures[m->targets[read.source.id - 1].texture - 1].resource.Get();
                 const D3D12_RESOURCE_DESC rd = res->GetDesc();
                 if (read.x >= rd.Width || read.y >= rd.Height) continue;
@@ -1250,6 +1373,17 @@ void CommandList::endTimer(u32 timer) {
 void CommandList::beginOverlay(const f32 clearColor[4]) {
     Device::Impl* m = m_device->impl();
     ID3D12GraphicsCommandList* list = m->list.Get();
+    if (m->canvas) {
+        const D3D12_RESOURCE_BARRIER toRender = transition(m->canvasImage(), toD3d(TextureState::ShaderRead), D3D12_RESOURCE_STATE_RENDER_TARGET);
+        if (!m->canvasIsTarget) list->ResourceBarrier(1, &toRender);
+        m->canvasIsTarget = true;
+        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = m->targets[m->canvas.id - 1].rtvHeap->GetCPUDescriptorHandleForHeapStart();
+        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        if (clearColor) list->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
+        m->boundFormat = kCanvasFormat;
+        return;
+    }
+    m->boundFormat = kOverlayFormat;
     if (!m->backBufferIsTarget) {
         const D3D12_RESOURCE_BARRIER toRender = transition(m->backBuffers[m->backBufferIndex].Get(),
                                                            D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -1259,6 +1393,26 @@ void CommandList::beginOverlay(const f32 clearColor[4]) {
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv{m->rtvHeap->GetCPUDescriptorHandleForHeapStart().ptr + m->backBufferIndex * m->rtvStride};
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     if (clearColor) list->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
+}
+
+void CommandList::beginPresent() {
+    Device::Impl* m = m_device->impl();
+    if (!m->canvas) return;
+    ID3D12GraphicsCommandList* list = m->list.Get();
+    if (m->canvasIsTarget) {
+        const D3D12_RESOURCE_BARRIER toRead = transition(m->canvasImage(), D3D12_RESOURCE_STATE_RENDER_TARGET, toD3d(TextureState::ShaderRead));
+        list->ResourceBarrier(1, &toRead);
+    }
+    m->canvasIsTarget = false;
+    if (!m->backBufferIsTarget) {
+        const D3D12_RESOURCE_BARRIER toRender = transition(m->backBuffers[m->backBufferIndex].Get(), D3D12_RESOURCE_STATE_PRESENT,
+                                                           D3D12_RESOURCE_STATE_RENDER_TARGET);
+        list->ResourceBarrier(1, &toRender);
+    }
+    m->backBufferIsTarget = true;
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv{m->rtvHeap->GetCPUDescriptorHandleForHeapStart().ptr + m->backBufferIndex * m->rtvStride};
+    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    m->boundFormat = m->presentFormat;
 }
 
 void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 clearDepth, bool /*keepDepth: depth always stays in DX12*/) {
@@ -1277,6 +1431,7 @@ void CommandList::beginTarget(RenderTarget target, const f32 clearColor[4], f32 
     const D3D12_RESOURCE_BARRIER toRender = transition(m->textures[t.texture - 1].resource.Get(), toD3d(TextureState::ShaderRead),
                                                        D3D12_RESOURCE_STATE_RENDER_TARGET);
     list->ResourceBarrier(1, &toRender);
+    m->boundFormat = m->textures[t.texture - 1].format;
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv = t.rtvHeap->GetCPUDescriptorHandleForHeapStart();
     if (t.dsvHeap) {
         const D3D12_CPU_DESCRIPTOR_HANDLE dsv = t.dsvHeap->GetCPUDescriptorHandleForHeapStart();
@@ -1341,8 +1496,8 @@ void CommandList::copySceneColor(RenderTarget scene, RenderTarget copy) {
 
 bool CommandList::copyOverlay(RenderTarget copy, u32 x, u32 y, u32 width, u32 height) {
     Device::Impl* m = m_device->impl();
-    if (!m->backBufferIsTarget) return false; // nothing drawn yet
-    ID3D12Resource* from = m->backBuffers[m->backBufferIndex].Get();
+    if (!(m->canvas ? m->canvasIsTarget : m->backBufferIsTarget)) return false; // nothing drawn yet
+    ID3D12Resource* from = m->canvas ? m->canvasImage() : m->backBuffers[m->backBufferIndex].Get();
     ID3D12Resource* to = m->textures[m->targets[copy.id - 1].texture - 1].resource.Get();
     const D3D12_RESOURCE_BARRIER begin[2] = {transition(from, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE),
                                              transition(to, toD3d(TextureState::ShaderRead), D3D12_RESOURCE_STATE_COPY_DEST)};
@@ -1379,7 +1534,8 @@ void CommandList::setViewport(f32 x, f32 y, f32 width, f32 height) {
 void CommandList::setPipeline(Pipeline pipeline) {
     Device::Impl* m = m_device->impl();
     ID3D12GraphicsCommandList* list = m->list.Get();
-    list->SetPipelineState(m->pipelines[pipeline.id - 1].Get());
+    const auto& overlay = m->overlayPipelines[pipeline.id - 1];
+    list->SetPipelineState(overlay && overlay->wide && m->boundFormat == kCanvasFormat ? overlay->wide.Get() : m->pipelines[pipeline.id - 1].Get());
     // The debug UI may have bound its own root signature/heap, so rebind every time (root constants after this)
     ID3D12DescriptorHeap* heaps[] = {m->srvHeap.Get()};
     list->SetDescriptorHeaps(1, heaps);

@@ -810,12 +810,26 @@ struct Renderer::Impl {
     f32 taaFeedback = 0.9f;
     bool taaOn = false;           // this frame: enabled, supported, no dynamic resolution, no view mode (decided in writeFrameConstants)
     f32 taaJitter[2] = {};
-    u32 taaFrame = 0;
-    bool taaHistoryValid = false;
-    Mat4 taaCurVP, taaPrevVP;     // unjittered
-    mkrhi::RenderTarget taaVel, taaOut[2];
+    Mat4 taaCurVP;                // unjittered
+    struct ViewHistory {          // what a view keeps from its last frame (split screen: every view its own)
+        u32 frame = 0;
+        bool valid = false;
+        Mat4 prevVP;              // unjittered
+        mkrhi::RenderTarget out[2];
+        u32 write = 0;            // the out index written this frame (the other holds the history)
+    };
+    ViewHistory histories[kMaxViews];
+    ViewHistory& history() { return histories[view]; }
+    u32 view = 0;                 // the view being drawn (nextView)
+    u32 lastViews = 1;            // views of the last frame
+    mkrhi::RenderTarget taaVel;
     u32 taaSize[2] = {};
-    u32 taaWrite = 0;             // the taaOut index written this frame (the other holds the history)
+    void dropHistory(u32 from) { // outside a frame
+        for (u32 i = from; i < kMaxViews; ++i) {
+            for (mkrhi::RenderTarget& t : histories[i].out) device.destroyRenderTarget(t), t = {};
+            histories[i].valid = false;
+        }
+    }
     bool ssaoGtaoOn = false; // setAmbientOcclusion gtao: the horizon based estimator instead of the hemisphere one
     mkrhi::RenderTarget ssaoTarget[2]; // half resolution of the main chain (created on first use, destroyed with the chain)
     u32 ssaoSize[2] = {};
@@ -1019,9 +1033,9 @@ struct Renderer::Impl {
         }
     }
 
-    // Copies pending atlas regions into this frame's upload ring (next frame if there's no room)
     void beginPass(GpuPass pass) {
         endPass();
+        if (view > 0 && pass != GpuPass::Ui) return; // a timer is written once per frame: the passes' times are the first view's
         openPass = static_cast<i32>(pass);
         device.cmd().beginTimer(static_cast<u32>(pass));
     }
@@ -1030,6 +1044,7 @@ struct Renderer::Impl {
         openPass = -1;
     }
 
+    // Copies pending atlas regions into this frame's upload ring (next frame if there's no room)
     void flushUploads() {
         mkrhi::CommandList& cmd = device.cmd();
         size_t done = 0;
@@ -1723,10 +1738,13 @@ bool Renderer::beginFrame(const FrameParams& p) {
         for (const mkrhi::Buffer b : m->retiredClusterBuffers) m->device.destroyBuffer(b);
         m->retiredClusterBuffers.clear();
     }
+    if (m && m->view + 1 < m->lastViews) m->dropHistory(m->view + 1); // fewer views than the frame before: their pictures aren't needed
     if (m && m->giOn) m->ensureGi(); // outside a frame: the buffer and the face targets wait for the GPU
     if (!m || !m->mainChain.scene || !m->device.beginFrame()) return false;
     m->giList = nullptr;
     m->overlayBegun = false;
+    m->lastViews = m->view + 1;
+    m->view = 0;
     ++m->frameSerial;
     m->applyQuality(); // restored by endFrame
     if (!m->surfaces.empty()) // materials, meshes and shaders change at any time: the margins are recomputed here, before culling
@@ -1737,14 +1755,42 @@ bool Renderer::beginFrame(const FrameParams& p) {
                 if (m->surfaceMoves(id)) mesh.bounds.margin = std::max(mesh.bounds.margin, m->surfaces[id - 1]->maxOffset);
             }
         }
-    mkrhi::CommandList& cmd = m->device.cmd();
+    m->flushUploads(); // toon ramp/UI atlases (copies happen before binding draw targets)
+    m->updateResolution();
+    m->materialOffset = 0;
+    const u64 materialBytes = m->materials.size() * sizeof(MaterialGpu);
+    if (u8* mat = m->device.allocUpload(materialBytes, kRingAlignment, &m->materialOffset)) std::memcpy(mat, m->materials.data(), materialBytes);
+    else m->warnOverflow(materialBytes);
+    m->stats = {};
+    const mkrhi::GpuTimes& gpu = m->device.gpuTimes();
+    m->stats.gpuValid = gpu.valid;
+    m->stats.gpuFrameMs = gpu.frameMs;
+    for (u32 i = 0; i < kGpuPassCount; ++i) m->stats.gpuPassMs[i] = gpu.timerMs[i];
+    beginView(p);
+    m->stats.resolutionScale = m->sceneScale;
+    m->inFrame = true;
+    ++m->gpuFrame;
+    return true;
+}
 
+bool Renderer::nextView(const FrameParams& p) {
+    // A photo is one view's picture, and what is drawn over the window comes after the last view
+    if (!m || !m->inFrame || m->inOffscreen || m->overlayBegun || m->photoFrame || m->view + 1 >= kMaxViews) return false;
+    m->ensureScene(); // a view where nothing was drawn has its sky
+    m->resolveScene();
+    m->endPass();
+    ++m->view;
+    beginView(p);
+    return true;
+}
+
+// The part of beginFrame every view needs: where it goes in the window, its camera, constants, lights, shadows and reflection
+void Renderer::beginView(const FrameParams& p) {
     const Vec3 sky = lerp(p.fogColor, p.tintColor, std::clamp(p.tintAmount, 0.0f, 1.0f)); // the background gets the flash too
     m->debugView = supportsDebugView(p.debugView) ? p.debugView : DebugView::None;
     m->highlight = p.highlightMaterial == kNoHighlight ? 0 : p.highlightMaterial + 1;
     const bool overdraw = m->debugView == DebugView::Overdraw;
     const f32 clear[4] = {overdraw ? 0.0f : sky.x, overdraw ? 0.0f : sky.y, overdraw ? 0.0f : sky.z, 1.0f};
-    m->flushUploads(); // toon ramp/UI atlases (copies happen before binding draw targets)
     std::memcpy(m->sceneClear, clear, sizeof(clear));
 
     const f32 fullW = static_cast<f32>(width()), fullH = static_cast<f32>(height());
@@ -1757,15 +1803,9 @@ bool Renderer::beginFrame(const FrameParams& p) {
     }
     const f32 viewport[4] = {vx, vy, vw, vh};
     std::memcpy(m->sceneViewport, viewport, sizeof(viewport));
-    (void)cmd;
-    m->updateResolution();
     m->sceneScale = m->debugView == DebugView::None ? m->renderScale : 1.0f;
     if (m->photoFrame) m->sceneScale = static_cast<f32>(m->mainChain.boost);
 
-    m->materialOffset = 0;
-    const u64 materialBytes = m->materials.size() * sizeof(MaterialGpu);
-    if (u8* mat = m->device.allocUpload(materialBytes, kRingAlignment, &m->materialOffset)) std::memcpy(mat, m->materials.data(), materialBytes);
-    else m->warnOverflow(materialBytes);
     m->shadowCascades = 0;
     m->velocityDraws.clear();
     m->normalDraws.clear();
@@ -1829,18 +1869,9 @@ bool Renderer::beginFrame(const FrameParams& p) {
     m->sceneParams.probes = nullptr;
     m->sceneParams.lights = nullptr;
 
-    m->stats = {};
     m->frustum = Frustum::fromViewProj(p.viewProj);
     m->cameraPos = p.cameraPos;
     m->cameraForward = p.cameraForward;
-    const mkrhi::GpuTimes& gpu = m->device.gpuTimes();
-    m->stats.gpuValid = gpu.valid;
-    m->stats.gpuFrameMs = gpu.frameMs;
-    for (u32 i = 0; i < kGpuPassCount; ++i) m->stats.gpuPassMs[i] = gpu.timerMs[i];
-    m->stats.resolutionScale = m->sceneScale;
-    m->inFrame = true;
-    ++m->gpuFrame;
-    return true;
 }
 
 bool Renderer::Impl::ensureClusterBuffer(u64 bytes) {
@@ -2409,7 +2440,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         taaJitter[0] = taaJitter[1] = 0.0f;
         if (taaOn || motionBlur) taaCurVP = p.viewProj; // the velocity pass (TAA and motion blur) reprojects with it
         if (taaOn) {
-            const u32 index = taaFrame % 8 + 1;
+            const u32 index = history().frame % 8 + 1;
             taaJitter[0] = (halton(index, 2) - 0.5f) * 2.0f / std::max(1.0f, sceneViewport[2] * sceneScale);
             taaJitter[1] = (halton(index, 3) - 0.5f) * 2.0f / std::max(1.0f, sceneViewport[3] * sceneScale);
             for (u32 r = 0; r < 4; ++r) {
@@ -2763,10 +2794,9 @@ void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
         device.destroyRenderTarget(dofCocTarget), dofCocTarget = {};
         device.destroyRenderTarget(dofOut), dofOut = {};
         dofSize[0] = dofSize[1] = 0;
-        for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t), t = {};
+        dropHistory(0);
         device.destroyRenderTarget(taaVel), taaVel = {};
         taaSize[0] = taaSize[1] = 0;
-        taaHistoryValid = false;
         device.destroyRenderTarget(shaftTarget), shaftTarget = {};
         shaftSize[0] = shaftSize[1] = 0;
         device.destroyRenderTarget(uiBehind), uiBehind = {};
@@ -2961,7 +2991,7 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
         // A view smaller than the window (letterboxed game, editor scene tab) leaves the rest to nobody: black, or old frames show there
         constexpr f32 black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         const bool covers = rect[0] <= 0.0f && rect[1] <= 0.0f && rect[0] + rect[2] >= w && rect[1] + rect[3] >= h;
-        cmd.beginOverlay(covers ? nullptr : black);
+        cmd.beginOverlay(covers || view > 0 ? nullptr : black);
         cmd.setViewport(rect[0], rect[1], rect[2], rect[3]);
     }
     cmd.setPipeline(uber);
@@ -2999,14 +3029,13 @@ void Renderer::Impl::resolveScene() {
     }
     resolveSsr = resolveSsr && ssrNormalT && ssrHitT && ssrOut;    if (needVelocity && (!taaVel || taaSize[0] != w || taaSize[1] != h)) {
         device.destroyRenderTarget(taaVel);
-        for (mkrhi::RenderTarget& t : taaOut) device.destroyRenderTarget(t), t = {};
+        dropHistory(0);
         device.destroyRenderTarget(mbOut), mbOut = {};
         taaVel = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
         taaSize[0] = w, taaSize[1] = h;
-        taaHistoryValid = false;
     }
-    if (resolveTaa && (!taaOut[0] || !taaOut[1]))
-        for (mkrhi::RenderTarget& t : taaOut) t = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+    if (resolveTaa && (!history().out[0] || !history().out[1]))
+        for (mkrhi::RenderTarget& t : history().out) t = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
     if (resolveMb && !mbOut) mbOut = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
     if (resolveDof && (!dofCocTarget || dofSize[0] != w || dofSize[1] != h)) {
         device.destroyRenderTarget(dofCocTarget);
@@ -3015,7 +3044,7 @@ void Renderer::Impl::resolveScene() {
         dofOut = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
         dofSize[0] = w, dofSize[1] = h;
     }
-    resolveTaa = resolveTaa && taaVel && taaOut[0] && taaOut[1];
+    resolveTaa = resolveTaa && taaVel && history().out[0] && history().out[1];
     resolveMb = resolveMb && taaVel && mbOut;
     resolveDof = resolveDof && dofCocTarget && dofOut;
     TaaPush taaPush;
@@ -3023,7 +3052,7 @@ void Renderer::Impl::resolveScene() {
     if (resolveTaa || resolveMb) {
         struct TaaConstants { f32 cur[16], prev[16], viewport[4]; } constants; // viewport: PSVelocityObj
         std::memcpy(constants.cur, taaCurVP.m, sizeof(constants.cur));
-        std::memcpy(constants.prev, taaHistoryValid ? taaPrevVP.m : taaCurVP.m, sizeof(constants.prev));
+        std::memcpy(constants.prev, history().valid ? history().prevVP.m : taaCurVP.m, sizeof(constants.prev));
         for (u32 i = 0; i < 4; ++i) constants.viewport[i] = depthViewport[i];
         u64 constOffset = 0;
         if (u8* cpu = device.allocUpload(sizeof(constants), kRingAlignment, &constOffset)) {
@@ -3033,7 +3062,7 @@ void Renderer::Impl::resolveScene() {
             taaPush.depthTexture = device.depthTextureIndex(mainChain.scene);
             for (u32 i = 0; i < 4; ++i) taaPush.viewport[i] = depthViewport[i];
             taaPush.textures[2] = static_cast<u32>(frameOffset);
-            taaPush.params[0] = taaFeedback, taaPush.params[1] = taaHistoryValid ? 1.0f : 0.0f;
+            taaPush.params[0] = taaFeedback, taaPush.params[1] = history().valid ? 1.0f : 0.0f;
             taaPush.params[2] = static_cast<f32>(w), taaPush.params[3] = static_cast<f32>(h);
             taaReady = true;
         } else {
@@ -3142,27 +3171,27 @@ void Renderer::Impl::resolveScene() {
         mainChain.display = ssrOut;
     }
     if (taaReady && resolveTaa) {
-        const u32 write = taaWrite ^ 1u; // the history is what the last frame wrote (taaWrite)
+        const u32 write = history().write ^ 1u; // the history is what the last frame wrote (history().write)
         taaPush.current = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
-        taaPush.textures[0] = device.textureIndex(device.renderTargetTexture(taaOut[taaWrite]));
+        taaPush.textures[0] = device.textureIndex(device.renderTargetTexture(history().out[history().write]));
         taaPush.textures[1] = device.textureIndex(device.renderTargetTexture(taaVel));
-        cmd.beginTarget(taaOut[write], nullptr, 0.0f);
+        cmd.beginTarget(history().out[write], nullptr, 0.0f);
         cmd.setViewport(0.0f, 0.0f, taaPush.params[2], taaPush.params[3]);
         cmd.setPipeline(taaResolve);
         cmd.useTextures({taaPush.current, taaPush.textures[0], taaPush.textures[1]});
         cmd.pushConstants(&taaPush, sizeof(taaPush));
         cmd.draw(3, 1);
-        cmd.endTarget(taaOut[write]);
+        cmd.endTarget(history().out[write]);
         stats.drawCalls += 1;
-        mainChain.display = taaOut[write];
-        taaWrite = write;
-        taaFrame++;
+        mainChain.display = history().out[write];
+        history().write = write;
+        history().frame++;
     }
     if (taaReady) {
-        taaPrevVP = taaCurVP;
-        taaHistoryValid = true;
+        history().prevVP = taaCurVP;
+        history().valid = true;
     } else if (!taaOn && !resolveMb) {
-        taaHistoryValid = false; // the history is stale once TAA and motion blur were off for a frame
+        history().valid = false; // the history is stale once TAA and motion blur were off for a frame
     }
     if (resolveDof) {
         dofPush.current = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
@@ -3867,8 +3896,10 @@ bool Renderer::depthOfFieldSupported() const { return softParticlesSupported(); 
 
 void Renderer::setTaa(bool enabled, f32 feedback) {
     if (!m) return;
-    if (m->taa && !enabled) m->taaHistoryValid = false;
-    if (!m->taa && enabled) m->taaFrame = 0; // the same jitter sequence every time it is switched on
+    for (Impl::ViewHistory& h : m->histories) {
+        if (m->taa && !enabled) h.valid = false;
+        if (!m->taa && enabled) h.frame = 0; // the same jitter sequence every time it is switched on
+    }
     m->taa = enabled;
     m->taaFeedback = std::clamp(feedback, 0.0f, 0.98f);
 }

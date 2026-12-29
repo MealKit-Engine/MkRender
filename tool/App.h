@@ -447,6 +447,11 @@ private:
     i32 m_lookLighting = -1; // -1: the scene's lighting model
     f32 m_lookYaw = 0.6f, m_lookPitch = 0.25f, m_lookZoom = 1.0f, m_lookFlash = 0.0f, m_lookDissolve = 0.0f;
     bool m_lookSpin = true;
+    std::string m_lookShown;           // the model m_lookWeights are for
+    std::vector<f32> m_lookWeights;    // per shape key
+    std::vector<VertexOffset> m_lookOffsets;
+    f32 m_lookApart = 0.0f;            // how far the pieces of a model that breaks are pulled apart
+    void drawShapeKeys(const ModelEntry& model);
     std::vector<std::string> m_lookHdris;
 
     // Pixel inspector (View pill, T2): while on, the left button reads the pixel under the mouse in the scene view or the Look Dev image

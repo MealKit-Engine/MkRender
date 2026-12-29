@@ -375,6 +375,7 @@ struct Loader {
     std::vector<std::pair<const cgltf_image*, u8>> imageKeys; // (image, usage) -> out.images index
     const SkinState* skin = nullptr; // the model's first skin (every vertex gets weights then)
     i32 rigidJoint = 0;              // joint of the node being read (primitives without joints follow it)
+    MeshData* target = nullptr;      // out.mesh, or out.pieces while a piece is read
 
     u16 material(const cgltf_material* m) {
         for (size_t i = 0; i < materials.size(); ++i)
@@ -383,7 +384,7 @@ struct Loader {
         return static_cast<u16>(materials.size() - 1);
     }
 
-    void primitive(const cgltf_primitive& prim, const f32 m[16]) {
+    void primitive(const cgltf_primitive& prim, const cgltf_mesh& owner, const f32 m[16]) {
         if (prim.type != cgltf_primitive_type_triangles) return;
         const cgltf_accessor *positions = nullptr, *normals = nullptr, *colors = nullptr, *texcoords = nullptr;
         const cgltf_accessor *jointsAttr = nullptr, *weightsAttr = nullptr;
@@ -400,7 +401,7 @@ struct Loader {
         const u16 mat = material(prim.material);
         // Column-major matrix; a negative determinant mirrors, so the winding flips once more
         const f32 det = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]);
-        MeshData& mesh = out.mesh;
+        MeshData& mesh = *target;
         const u32 base = static_cast<u32>(mesh.vertices.size());
         const bool needNormals = normals == nullptr;
         for (cgltf_size i = 0; i < positions->count; ++i) {
@@ -421,7 +422,7 @@ struct Loader {
             v.uv = packHalf2(t[0], t[1]);
             v.material = mat;
             mesh.vertices.push_back(v);
-            if (skin) {
+            if (skin && target == &out.mesh) {
                 SkinWeights sw;
                 sw.joints = static_cast<u32>(rigidJoint);
                 if (jointsAttr && weightsAttr) {
@@ -459,9 +460,65 @@ struct Loader {
             }
             for (size_t v = base; v < mesh.vertices.size(); ++v) mesh.vertices[v].normal = normalize(mesh.vertices[v].normal);
         }
+        if (target == &out.mesh)
+            for (cgltf_size t = 0; t < prim.targets_count; ++t) shapeKey(prim.targets[t], owner, t, m, base, positions->count);
+    }
+
+    void shapeKey(const cgltf_morph_target& from, const cgltf_mesh& owner, cgltf_size index, const f32 m[16], u32 base, cgltf_size count) {
+        const std::string name = index < owner.target_names_count && owner.target_names[index] ? owner.target_names[index] : "target" + std::to_string(index);
+        auto key = std::find_if(out.shapeKeys.begin(), out.shapeKeys.end(), [&](const ShapeKey& k) { return k.name == name; });
+        if (key == out.shapeKeys.end()) {
+            key = out.shapeKeys.insert(key, ShapeKey{});
+            key->name = name;
+            if (index < owner.weights_count) key->rest = owner.weights[index];
+        }
+        std::vector<f32> position, normal;
+        for (cgltf_size a = 0; a < from.attributes_count; ++a) {
+            const cgltf_attribute& attribute = from.attributes[a];
+            std::vector<f32>* into = attribute.type == cgltf_attribute_type_position ? &position : attribute.type == cgltf_attribute_type_normal ? &normal : nullptr;
+            if (!into || attribute.data->count != count) continue;
+            into->resize(count * 3);
+            if (cgltf_accessor_unpack_floats(attribute.data, into->data(), into->size()) != into->size()) into->clear();
+        }
+        const auto turned = [&](const std::vector<f32>& v, cgltf_size i) { // the node's matrix without its place, z flipped like the vertices
+            if (v.empty()) return Vec3{};
+            const f32 *p = &v[i * 3];
+            return Vec3{m[0] * p[0] + m[4] * p[1] + m[8] * p[2], m[1] * p[0] + m[5] * p[1] + m[9] * p[2], -(m[2] * p[0] + m[6] * p[1] + m[10] * p[2])};
+        };
+        for (cgltf_size i = 0; i < count; ++i)
+            if (const Vec3 move = turned(position, i); dot(move, move) > 1e-12f) key->moves.push_back({base + static_cast<u32>(i), move, turned(normal, i)});
+    }
+
+    // Blender's object property mealkit_piece, any number but 0 (engine asset/ModelImport.cpp isPiece)
+    static bool isPiece(const cgltf_node* n) {
+        const char* at = n->extras.data ? std::strstr(n->extras.data, "\"mealkit_piece\"") : nullptr;
+        if (!at) return false;
+        at += std::strlen("\"mealkit_piece\"");
+        while (*at == ' ' || *at == ':' || *at == '\t' || *at == '\n' || *at == '\r') ++at;
+        return std::strncmp(at, "true", 4) == 0 || std::strtof(at, nullptr) != 0.0f;
+    }
+
+    void piece(const cgltf_node* n) {
+        const size_t first = out.pieces.vertices.size();
+        target = &out.pieces;
+        node(n);
+        target = &out.mesh;
+        if (out.pieces.vertices.size() == first) return;
+        Vec3 lo = out.pieces.vertices[first].position, hi = lo;
+        for (size_t v = first; v < out.pieces.vertices.size(); ++v) {
+            const Vec3 p = out.pieces.vertices[v].position;
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+        out.pieceCenters.resize(out.pieces.vertices.size(), (lo + hi) * 0.5f);
+        ++out.pieceCount;
     }
 
     void node(const cgltf_node* n) {
+        if (target == &out.mesh && isPiece(n)) {
+            piece(n);
+            return;
+        }
         if (n->mesh) {
             f32 world[16];
             cgltf_node_transform_world(n, world);
@@ -470,7 +527,7 @@ struct Loader {
                 world[0] = world[5] = world[10] = world[15] = 1.0f;
             }
             rigidJoint = skin ? skin->jointOf(n) : 0;
-            for (cgltf_size i = 0; i < n->mesh->primitives_count; ++i) primitive(n->mesh->primitives[i], world);
+            for (cgltf_size i = 0; i < n->mesh->primitives_count; ++i) primitive(n->mesh->primitives[i], *n->mesh, world);
         }
         for (cgltf_size i = 0; i < n->children_count; ++i) node(n->children[i]);
     }
@@ -570,6 +627,7 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
         return false;
     }
     Loader loader{out, path, {}, {}};
+    loader.target = &out.mesh;
     SkinState skinState;
     if (data->skins_count) {
         std::string why;
@@ -588,6 +646,7 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
         for (cgltf_size i = 0; i < data->nodes_count; ++i)
             if (!data->nodes[i].parent) loader.node(&data->nodes[i]);
     }
+    if (out.mesh.indices.empty()) out.mesh = out.pieces; // it stands as all its pieces together
     for (const cgltf_material* m : loader.materials) {
         MaterialData md;
         std::string name = "(default)";

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Anim.h"
+#include "Model.h"
 #include "ModelLod.h"
 #include "PaintedFiles.h"
 #include "PickMesh.h"
@@ -32,6 +33,12 @@ struct ModelEntry {
     u32 textureSize = 0, bones = 0; // longest texture side (pixels) and joints (shown in the asset list)
     Skeleton skeleton; // skinned model: drawn with a pose of one of its clips
     std::vector<AnimationClip> clips;
+    std::vector<ShapeKey> shapeKeys;
+    MeshId movable = kNoMesh; // drawn with vertex offsets: mesh, or for a model without a skeleton a copy that takes them (only with shape keys)
+    u32 movedVertices = 0;    // the first ones, as far as a shape key reaches
+    MeshId pieces = kNoMesh;  // a model that breaks: its pieces, which take vertex offsets too
+    std::vector<Vec3> pieceCenters;
+    u32 pieceCount = 0;
     PickMesh pick; // its triangles, for clicking in the view
     bool skinned() const { return skeleton.valid(); }
 };

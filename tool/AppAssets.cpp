@@ -18,6 +18,45 @@ constexpr LookPreset kLookPresets[] = {
 constexpr u32 kLookPresetCount = static_cast<u32>(sizeof(kLookPresets) / sizeof(kLookPresets[0]));
 } // namespace
 
+// Weights by hand: what the game's code or a clip would set, to see each key and how they go together
+void App::drawShapeKeys(const ModelEntry& model) {
+    if (model.pieceCount > 0) {
+        row(tr("Pieces"));
+        form::slider("##pieces", &m_lookApart, 0.0f, 1.0f, trf("%u pieces", model.pieceCount).c_str());
+        ImGui::SetItemTooltip("%s", tr("Pulls apart what the object breaks into"));
+    }
+    if (model.shapeKeys.empty() || m_lookWeights.size() != model.shapeKeys.size()) return;
+    if (!ImGui::CollapsingHeader(trf("Shape keys (%zu)###shapekeys", model.shapeKeys.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen)) return;
+    bool moved = false;
+    for (size_t i = 0; i < model.shapeKeys.size(); ++i) moved = moved || m_lookWeights[i] != model.shapeKeys[i].rest;
+    ImGui::BeginDisabled(!moved);
+    if (ImGui::Button(tr("Reset"))) for (size_t i = 0; i < model.shapeKeys.size(); ++i) m_lookWeights[i] = model.shapeKeys[i].rest;
+    ImGui::SetItemTooltip("%s", tr("Back to the weights in the file"));
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Copy as code"))) {
+        std::string code;
+        for (size_t i = 0; i < model.shapeKeys.size(); ++i)
+            if (m_lookWeights[i] != model.shapeKeys[i].rest) {
+                char weight[32];
+                std::snprintf(weight, sizeof(weight), "%.2ff", static_cast<f64>(m_lookWeights[i]));
+                code += "asset::setMorph(model.morphs, weights, \"" + model.shapeKeys[i].name + "\", " + weight + ");\n";
+            }
+        ImGui::SetClipboardText(code.c_str());
+    }
+    ImGui::SetItemTooltip("%s", tr("The lines that give a character this face in the game's view code"));
+    ImGui::EndDisabled();
+    const f32 line = ImGui::GetFrameHeightWithSpacing(); // a face can have more than fifty: they scroll, the picture stays in view
+    if (ImGui::BeginChild("##keys", {0.0f, line * std::min(static_cast<f32>(model.shapeKeys.size()), 6.5f)})) {
+        for (size_t i = 0; i < model.shapeKeys.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            row(model.shapeKeys[i].name.c_str());
+            form::slider("##weight", &m_lookWeights[i], 0.0f, 1.0f, "%.2f");
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+}
+
 void App::drawLookDev() {
     m_lookVisible = false;
     bool* open = m_shell.dock.panel("Look Dev"); // nullptr: closed
@@ -61,7 +100,10 @@ void App::drawLookDev() {
             ImGui::PopStyleColor();
         }
         else if (!m_lookFound) ImGui::TextDisabled("%s", trf("Cannot load %s", model.c_str()).c_str());
-        else ImGui::TextDisabled("%s", model.c_str());
+        else {
+            ImGui::TextDisabled("%s", model.c_str());
+            drawShapeKeys(m_assets.model(model));
+        }
 
         // A square fitting the space left; dragging turns the stand and tilts the camera, the wheel zooms
         const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -103,6 +145,13 @@ void App::prepareLookDev(f64 dt) {
         if (const Entity* e = m_scene.find(m_selected)) path = e->model;
     const ModelEntry* model = path.empty() ? nullptr : &m_assets.model(path);
     m_lookFound = model && model->ok;
+    if (m_lookShown != path || (m_lookFound && m_lookWeights.size() != model->shapeKeys.size())) { // another one, or its file changed
+        m_lookShown = path;
+        m_lookApart = 0.0f;
+        m_lookWeights.clear();
+        if (m_lookFound)
+            for (const ShapeKey& key : model->shapeKeys) m_lookWeights.push_back(key.rest);
+    }
     const bool hdri = m_lookPreset >= kLookPresetCount && m_lookPreset - kLookPresetCount < m_lookHdris.size();
     const LookPreset& light = kLookPresets[hdri ? 0 : std::min(m_lookPreset, kLookPresetCount - 1)];
 
@@ -145,7 +194,26 @@ void App::prepareLookDev(f64 dt) {
         inst.position = rotate(spin, base);
         inst.rotation = spin;
         inst.flags = instanceDissolve(instanceFlash(0, m_lookFlash), m_lookDissolve);
-        if (model->skinned()) {
+        m_lookOffsets.clear();
+        if (m_lookApart > 0.0f && model->pieces != kNoMesh) {
+            const Vec3 middle = (lo + hi) * 0.5f;
+            for (const Vec3& c : model->pieceCenters) m_lookOffsets.push_back({(c - middle) * m_lookApart, {}});
+            m_lookList.addSkinned(model->pieces, inst, nullptr, 0, nullptr, m_lookOffsets.data(), static_cast<u32>(m_lookOffsets.size()));
+        } else if (model->movable != kNoMesh) {
+            m_lookOffsets.resize(model->movedVertices);
+            for (size_t i = 0; i < model->shapeKeys.size(); ++i)
+                for (const ShapeKey::Move& move : model->shapeKeys[i].moves) {
+                    if (m_lookWeights[i] == 0.0f) break;
+                    m_lookOffsets[move.vertex].position += move.position * m_lookWeights[i];
+                    m_lookOffsets[move.vertex].normal += move.normal * m_lookWeights[i];
+                }
+            m_palette.clear();
+            if (model->skinned()) {
+                restPose(model->skeleton, m_pose);
+                skinPalette(model->skeleton, m_pose, m_palette);
+            }
+            m_lookList.addSkinned(model->movable, inst, m_palette.data(), static_cast<u32>(m_palette.size()), nullptr, m_lookOffsets.data(), model->movedVertices);
+        } else if (model->skinned()) {
             restPose(model->skeleton, m_pose);
             skinPalette(model->skeleton, m_pose, m_palette);
             m_lookList.addSkinned(model->mesh, inst, m_palette.data(), static_cast<u32>(m_palette.size()));

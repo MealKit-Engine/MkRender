@@ -241,9 +241,26 @@ const ModelEntry& Assets::model(const std::string& path) {
         materials.push_back(r.createMaterial(d));
     }
     entry.pick = PickMesh(data.mesh, data.materials);
-    for (Vertex& v : data.mesh.vertices) v.material = static_cast<u16>(v.material < materials.size() ? materials[v.material] : 0);
+    for (MeshData* mesh : {&data.mesh, &data.pieces})
+        for (Vertex& v : mesh->vertices) v.material = static_cast<u16>(v.material < materials.size() ? materials[v.material] : 0);
     for (const MeshData& lod : makeLods(data.mesh)) entry.lods.push_back(r.createMesh(lod));
     entry.mesh = entry.lods.front();
+    for (const ShapeKey& key : data.shapeKeys)
+        for (const ShapeKey::Move& move : key.moves) entry.movedVertices = std::max(entry.movedVertices, move.vertex + 1);
+    if (entry.movedVertices > 0) {
+        entry.movable = entry.mesh;
+        if (data.mesh.skin.empty()) {
+            data.mesh.skin.resize(data.mesh.vertices.size());
+            entry.movable = r.createMesh(data.mesh);
+        }
+        entry.shapeKeys = std::move(data.shapeKeys);
+    }
+    if (data.pieceCount > 0) {
+        data.pieces.skin.resize(data.pieces.vertices.size());
+        entry.pieces = r.createMesh(data.pieces);
+        entry.pieceCenters = std::move(data.pieceCenters);
+        entry.pieceCount = data.pieceCount;
+    }
     entry.folder = modelFolder(path);
     entry.boundsMin = data.boundsMin;
     entry.boundsMax = data.boundsMax;

@@ -19,6 +19,17 @@ struct TextureImage {
     std::vector<u8> rgba;
 };
 
+// A shape key (glTF morph target): how far it moves which vertices of the mesh at weight 1. Meshes that have one of the same name share it
+struct ShapeKey {
+    struct Move {
+        u32 vertex = 0;
+        Vec3 position, normal;
+    };
+    std::string name;
+    f32 rest = 0.0f; // the weight the file gives it
+    std::vector<Move> moves;
+};
+
 struct ModelData {
     MeshData mesh;                        // vertex material = index into materials (changed to renderer indices on upload)
     std::vector<MaterialData> materials;  // texture fields = index into images until upload
@@ -28,6 +39,10 @@ struct ModelData {
     std::vector<std::string> warnings;    // ignored glTF features, unreadable images
     Skeleton skeleton;                    // first skin (empty: static model); mesh.skin has one entry per vertex then
     std::vector<AnimationClip> clips;     // its animations baked at 30 Hz
+    std::vector<ShapeKey> shapeKeys;
+    MeshData pieces;                      // what it breaks into (nodes with the extra mealkit_piece, like the engine): no part of mesh, unless it has nothing else
+    std::vector<Vec3> pieceCenters;       // per vertex of pieces: the middle of its piece
+    u32 pieceCount = 0;
 };
 
 // Static meshes of the default scene (or first) of a .gltf/.glb, flattened with node transforms, z flipped to left-handed.

@@ -25,6 +25,12 @@ struct SkinWeights {
     u32 weights = 0xFFu; // first joint 1
 };
 
+// What moves one vertex of a skinned mesh in its bind pose, before the skin: blend shapes and cloth, blended on the CPU by the host
+struct VertexOffset {
+    Vec3 position;
+    Vec3 normal; // added to the vertex's normal, then normalized
+};
+
 // One slot of the skin palette (48 bytes read by the vertex shader: three rows, p' = (dot(r0, p1), dot(r1, p1), dot(r2, p1)))
 struct BoneMatrix {
     f32 rows[3][4];
@@ -103,5 +109,5 @@ struct MaterialData {
 #endif
 
 namespace mkrender {
-static_assert(sizeof(Vertex) == 36 && sizeof(SkinWeights) == 8 && sizeof(BoneMatrix) == 48, "mkrender mesh layouts");
+static_assert(sizeof(Vertex) == 36 && sizeof(SkinWeights) == 8 && sizeof(BoneMatrix) == 48 && sizeof(VertexOffset) == 24, "mkrender mesh layouts");
 } // namespace mkrender

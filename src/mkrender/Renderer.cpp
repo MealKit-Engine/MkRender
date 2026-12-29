@@ -223,6 +223,11 @@ struct ForwardPush {
     u32 surface = 0; // Forward.hlsl pc.surface (kAllSurfaces in debug views)
     f32 boxCenter[4] = {}; // mesh draws: quantization box (GpuVertex position = center + snorm * extent)
     f32 boxExtent[4] = {};
+    void setOffsets(u32 at) { // skinned meshes: ring offset of the vertex offsets (~0u = none), in the two spare words (Forward.hlsl vertexOffset)
+        if (at == ~0u) return;
+        std::memcpy(&boxCenter[3], &at, sizeof(at));
+        boxExtent[3] = 1.0f;
+    }
 };
 
 // GPU vertex (24 bytes, 32 with SkinWeights): Vertex quantized at upload. The CPU Vertex (36 bytes) stays as is
@@ -497,6 +502,11 @@ struct GpuMesh {
     }
 };
 
+const std::vector<BoneMatrix>& identityPalette() {
+    static const std::vector<BoneMatrix> identity(64, BoneMatrix{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}});
+    return identity;
+}
+
 // Skin pipeline: the same desc with the vertex shader (SKINNED=1) and two joint attributes, 32-byte vertex stride
 mkrhi::PipelineDesc skinnedDesc(mkrhi::PipelineDesc d, mkrhi::ShaderCode vs) {
     d.vs = vs;
@@ -671,7 +681,26 @@ struct Renderer::Impl {
         MeshId mesh;
         u32 offset, count; // the copy of the moving instances in the upload ring
         u32 palette = 0, prevPalette = 0; // skinned meshes: this and last frame's palettes (ring offsets), one instance
+        u32 vertexOffsets = ~0u;          // and their vertex offsets
     };
+    u32 vertexOffsets = ~0u;     // set by drawSkinned around drawMesh: ring offset of the vertex offsets
+    u64 frameSerial = 0;         // PackedOffsets::frame
+    // Ring offset of a list's vertex offsets, uploaded by the first pass of the frame that draws them (~0u = none, or the ring is full: drawn unmoved)
+    u32 uploadOffsets(const PackedOffsets* offsets) {
+        if (!offsets || offsets->empty()) return ~0u;
+        if (offsets->frame == frameSerial) return offsets->uploaded;
+        const u64 bytes = offsets->words.size() * sizeof(u32);
+        u64 at = 0;
+        offsets->frame = frameSerial;
+        offsets->uploaded = ~0u;
+        if (u8* cpu = device.allocUpload(bytes, kRingAlignment, &at)) {
+            std::memcpy(cpu, offsets->words.data(), bytes);
+            offsets->uploaded = static_cast<u32>(at);
+        } else {
+            warnOverflow(bytes);
+        }
+        return offsets->uploaded;
+    }
     u32 prevPaletteOffset = ~0u; // set by drawSkinned around drawMesh when the caller gave last frame's palette
     std::vector<VelocityDraw> velocityDraws;
     std::vector<InstanceData> velocityScratch;
@@ -724,6 +753,7 @@ struct Renderer::Impl {
         mkrhi::RenderTarget reflection; // the mirrored scene of planar reflection, half size (main view, made when first asked for)
         u32 width = 0, height = 0;
         u32 bloomSize[kBloomLevels][2] = {};
+        u32 boost = 1; // photo: this many times the usual size, so what is measured in pixels grows along (requestPhoto)
         f32 exposureScale = 1.0f; // the last runPost: what pixelInspect reports
         f32 sampleScale = 1.0f;   // and the render scale (output pixel × scale = scene texel)
     };
@@ -826,6 +856,11 @@ struct Renderer::Impl {
     } pixelRequest;
     PixelInspect pixel;
     CaptureFn captureFn = nullptr; // requestCapture (next endFrame)
+    CaptureFn photoFn = nullptr; // requestPhoto: the next beginFrame takes it on
+    void* photoUser = nullptr;
+    u32 photoScale = 1;
+    bool photoFrame = false; // this frame is drawn larger and read back at endFrame
+    mkrhi::RenderTarget photoTarget; // Ldr, the size of mainChain, that frame only
     void* captureUser = nullptr;
     void drawSky(const FrameParams& p); // after writing frame constants, before 3D (sky HDRI, or the fog → sky color gradient)
     LightingModel lighting = LightingModel::Pbr;
@@ -1675,8 +1710,15 @@ MeshId Renderer::createMesh(const MeshData& data) {
 }
 
 bool Renderer::beginFrame(const FrameParams& p) {
-    if (m && width() && height() && (m->mainChain.width != width() || m->mainChain.height != height()))
-        m->resizeChain(m->mainChain, width(), height()); // the HDR scene target is window size (deletion happens outside a frame)
+    if (m && width() && height()) {
+        if (m->photoTarget) m->device.destroyRenderTarget(m->photoTarget), m->photoTarget = {};
+        m->photoFrame = m->photoFn && !m->captureOut && p.debugView == DebugView::None;
+        const u32 boost = m->photoFrame ? std::clamp(std::min(m->photoScale, kMaxPhotoSide / std::max({width(), height(), 1u})), 1u, 4u) : 1u;
+        const u32 w = width() * boost, h = height() * boost;
+        if (m->mainChain.width != w || m->mainChain.height != h) m->resizeChain(m->mainChain, w, h); // the HDR scene target is window size (deletion happens outside a frame)
+        m->mainChain.boost = boost;
+        if (m->photoFrame) m->photoTarget = m->device.createRenderTarget(w, h, mkrhi::TargetKind::Ldr);
+    }
     if (m) { // cluster buffers replaced last frame (destroying waits for the GPU, which is rare: the buffer only grows)
         for (const mkrhi::Buffer b : m->retiredClusterBuffers) m->device.destroyBuffer(b);
         m->retiredClusterBuffers.clear();
@@ -1685,6 +1727,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     if (!m || !m->mainChain.scene || !m->device.beginFrame()) return false;
     m->giList = nullptr;
     m->overlayBegun = false;
+    ++m->frameSerial;
     m->applyQuality(); // restored by endFrame
     if (!m->surfaces.empty()) // materials, meshes and shaders change at any time: the margins are recomputed here, before culling
         for (GpuMesh& mesh : m->meshes) {
@@ -1717,6 +1760,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     (void)cmd;
     m->updateResolution();
     m->sceneScale = m->debugView == DebugView::None ? m->renderScale : 1.0f;
+    if (m->photoFrame) m->sceneScale = static_cast<f32>(m->mainChain.boost);
 
     m->materialOffset = 0;
     const u64 materialBytes = m->materials.size() * sizeof(MaterialGpu);
@@ -2168,6 +2212,7 @@ void Renderer::drawShadows(const DrawList& list) {
         for (const DrawList::SkinnedItem& item : list.skinned()) {
             base = hashBytes(base, &item.instance, sizeof(InstanceData));
             base = hashBytes(base, list.bones(item), static_cast<size_t>(std::min(item.boneCount, 64u)) * sizeof(BoneMatrix));
+            if (const PackedOffsets* moved = list.offsets(item)) base = hashBytes(base, moved->words.data(), moved->words.size() * sizeof(u32));
         }
         base = hashBytes(base, m->materials.data(), m->materials.size() * sizeof(MaterialGpu));
         for (const MaterialGpu& mat : m->materials)
@@ -2211,15 +2256,26 @@ void Renderer::drawShadows(const DrawList& list) {
             }
             std::memcpy(cpu, visible.data(), bytes);
             const GpuMesh& gm = m->meshes[mesh];
-            if (gm.skinned) continue; // skinned meshes below together with palettes
             ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(offset), 0, 0};
             gm.setBox(push);
+            if (gm.skinned) { // added without a palette (Renderer::drawInstances): bind pose. The ones with palettes are below
+                u64 paletteOffset = 0;
+                const std::vector<BoneMatrix>& identity = identityPalette();
+                u8* palette = m->device.allocUpload(identity.size() * sizeof(BoneMatrix), kRingAlignment, &paletteOffset);
+                if (!palette) {
+                    m->warnOverflow(identity.size() * sizeof(BoneMatrix));
+                    continue;
+                }
+                std::memcpy(palette, identity.data(), identity.size() * sizeof(BoneMatrix));
+                push.paletteOffset = static_cast<u32>(paletteOffset);
+                cmd.setPipeline(m->shadowSkin);
+            }
             cmd.pushConstants(&push, sizeof(push));
             cmd.setVertexBuffer(gm.vertexBuffer, gm.stride());
             cmd.setIndexBuffer(gm.indexBuffer);
             cmd.drawIndexed(gm.indexCount, static_cast<u32>(visible.size()));
             m->stats.drawCalls += 1;
-            if (m->drawMoved(gm, push, static_cast<u32>(visible.size()), [](const SurfaceShader& s) { return s.shadow[0]; }))
+            if (m->drawMoved(gm, push, static_cast<u32>(visible.size()), [&](const SurfaceShader& s) { return s.shadow[gm.skinned]; }) || gm.skinned)
                 cmd.setPipeline(m->shadowPipeline);
         }
         // Skinned meshes: upload the palette per character, one at a time
@@ -2229,9 +2285,11 @@ void Renderer::drawShadows(const DrawList& list) {
             const GpuMesh& gm = m->meshes[item.mesh];
             const InstanceData& inst = item.instance;
             const Vec3 s = inst.scale;
-            const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)}) * DrawList::kSkinnedBoundsScale;
+            const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
+            const PackedOffsets* moved = list.offsets(item);
+            const f32 radius = gm.bounds.radius * DrawList::kSkinnedBoundsScale + (moved ? moved->reach : 0.0f);
             const Vec3 center = inst.position + rotate(inst.rotation, Vec3{gm.bounds.center.x * s.x, gm.bounds.center.y * s.y, gm.bounds.center.z * s.z});
-            if (!frustum.sphereVisible(center, gm.bounds.radius * scale + gm.bounds.margin)) continue;
+            if (!frustum.sphereVisible(center, radius * scale + gm.bounds.margin)) continue;
             const u64 paletteBytes = static_cast<u64>(std::min(item.boneCount, 64u)) * sizeof(BoneMatrix);
             u64 paletteOffset = 0, instanceOffset = 0;
             u8* palette = m->device.allocUpload(paletteBytes, kRingAlignment, &paletteOffset);
@@ -2246,6 +2304,7 @@ void Renderer::drawShadows(const DrawList& list) {
             ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(instanceOffset), 0, 0};
             push.paletteOffset = static_cast<u32>(paletteOffset);
             gm.setBox(push);
+            push.setOffsets(m->uploadOffsets(moved));
             cmd.pushConstants(&push, sizeof(push));
             cmd.setVertexBuffer(gm.vertexBuffer, gm.stride());
             cmd.setIndexBuffer(gm.indexBuffer);
@@ -2346,7 +2405,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     FrameConstants fc{};
     Mat4 viewProj = p.viewProj; // the main view with TAA gets a sub-pixel shift of the projection (clip x += jx * w), the shadow passes and others none
     if (mainView) {
-        taaOn = taa && withShadows && sceneScale >= 0.999f && debugView == DebugView::None && device.depthTextureIndex(mainChain.scene) != 0;
+        taaOn = taa && !photoFrame && withShadows && sceneScale >= 0.999f && debugView == DebugView::None && device.depthTextureIndex(mainChain.scene) != 0;
         taaJitter[0] = taaJitter[1] = 0.0f;
         if (taaOn || motionBlur) taaCurVP = p.viewProj; // the velocity pass (TAA and motion blur) reprojects with it
         if (taaOn) {
@@ -2768,8 +2827,8 @@ const ResolutionSettings& Renderer::resolution() const {
 void Renderer::Impl::ensureBloom(PostChain& chain) {
     if (chain.bloom[0]) return;
     for (u32 i = 0; i < kBloomLevels; ++i) {
-        chain.bloomSize[i][0] = std::max(1u, chain.width >> (i + 1));
-        chain.bloomSize[i][1] = std::max(1u, chain.height >> (i + 1));
+        chain.bloomSize[i][0] = std::max(1u, chain.width / chain.boost >> (i + 1)); // a photo's glow is as wide as on screen
+        chain.bloomSize[i][1] = std::max(1u, chain.height / chain.boost >> (i + 1));
         chain.bloom[i] = device.createRenderTarget(chain.bloomSize[i][0], chain.bloomSize[i][1], mkrhi::TargetKind::Hdr);
     }
 }
@@ -2987,7 +3046,7 @@ void Renderer::Impl::resolveScene() {
         dofPush.frameOffset = static_cast<u32>(frameOffset);
         dofPush.depthTexture = device.depthTextureIndex(mainChain.scene);
         for (u32 i = 0; i < 4; ++i) dofPush.viewport[i] = depthViewport[i];
-        dofPush.params[0] = dofFocus, dofPush.params[1] = dofBlur, dofPush.params[2] = dofSharp;
+        dofPush.params[0] = dofFocus, dofPush.params[1] = dofBlur * static_cast<f32>(mainChain.boost), dofPush.params[2] = dofSharp;
     }
     SsrPush ssrPush;
     if (resolveSsr) {
@@ -3046,6 +3105,7 @@ void Renderer::Impl::resolveScene() {
                     push.paletteOffset = d.palette;
                     push.highlight = d.prevPalette; // the skin velocity shader reads last frame's palette here
                     mesh.setBox(push);
+                    push.setOffsets(d.vertexOffsets);
                     cmd.pushConstants(&push, sizeof(push));
                     cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
                     cmd.setIndexBuffer(mesh.indexBuffer);
@@ -3123,7 +3183,7 @@ void Renderer::Impl::resolveScene() {
         mb.current = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
         mb.velocity = device.textureIndex(device.renderTargetTexture(taaVel));
         for (u32 i = 0; i < 4; ++i) mb.viewport[i] = depthViewport[i];
-        mb.params[0] = mbShutter, mb.params[1] = mbMaxPx;
+        mb.params[0] = mbShutter, mb.params[1] = mbMaxPx * static_cast<f32>(mainChain.boost);
         cmd.beginTarget(mbOut, nullptr, 0.0f);
         cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
         cmd.setPipeline(mbPipe);
@@ -3136,6 +3196,10 @@ void Renderer::Impl::resolveScene() {
     }
     PostParams post = sceneParams.post;
     if (debugView != DebugView::None) post.toneMapping = false; // view modes keep colors as is
+    if (photoFrame && photoTarget) {
+        const f32 rect[4] = {sceneViewport[0] * sceneScale, sceneViewport[1] * sceneScale, sceneViewport[2] * sceneScale, sceneViewport[3] * sceneScale};
+        runPost(mainChain, post, rect, photoTarget, false, sceneParams.time, 1.0f);
+    }
     runPost(mainChain, post, sceneViewport, {}, true, sceneParams.time, sceneScale);
 }
 
@@ -3214,7 +3278,7 @@ void Renderer::drawInstances(MeshId meshId, const InstanceData* instances, u32 c
     if (!m || !m->inFrame || count == 0 || meshId >= m->meshes.size()) return;
     m->ensureScene();
     if (m->meshes[meshId].skinned) { // a skinned mesh added without a palette: bind pose (identity palette)
-        static const std::vector<BoneMatrix> identity(64, BoneMatrix{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}});
+        const std::vector<BoneMatrix>& identity = identityPalette();
         for (u32 i = 0; i < count; ++i) drawSkinned(meshId, instances[i], identity.data(), 64);
         return;
     }
@@ -3223,7 +3287,40 @@ void Renderer::drawInstances(MeshId meshId, const InstanceData* instances, u32 c
 
 bool Renderer::meshSkinned(MeshId mesh) const { return m && mesh < m->meshes.size() && m->meshes[mesh].skinned; }
 
-void Renderer::drawSkinned(MeshId meshId, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones) {
+void packVertexOffsets(const VertexOffset* offsets, u32 count, const VertexOffset* previous, PackedOffsets& out) {
+    f32 reach2 = 0.0f, position = 0.0f, normal = 0.0f; // largest components: what the snorm16 values are fractions of
+    for (const VertexOffset* list : {offsets, previous}) {
+        for (u32 i = 0; list && i < count; ++i) {
+            const Vec3 p = list[i].position, n = list[i].normal;
+            reach2 = std::max(reach2, dot(p, p));
+            position = std::max({position, std::abs(p.x), std::abs(p.y), std::abs(p.z)});
+            normal = std::max({normal, std::abs(n.x), std::abs(n.y), std::abs(n.z)});
+        }
+    }
+    out.reach = std::sqrt(reach2);
+    out.frame = 0;
+    out.words.resize(4 + static_cast<size_t>(count) * 3 * (previous ? 2 : 1));
+    u32* w = out.words.data();
+    w[0] = count;
+    std::memcpy(&w[1], &position, sizeof(f32));
+    std::memcpy(&w[2], &normal, sizeof(f32));
+    w[3] = previous ? 1u : 0u;
+    w += 4;
+    const f32 ip = position > 0.0f ? 1.0f / position : 0.0f, in = normal > 0.0f ? 1.0f / normal : 0.0f;
+    const auto pair = [](f32 low, f32 high) {
+        return static_cast<u32>(static_cast<u16>(toSnorm16(low))) | static_cast<u32>(static_cast<u16>(toSnorm16(high))) << 16;
+    };
+    for (const VertexOffset* list : {offsets, previous})
+        for (u32 i = 0; list && i < count; ++i, w += 3) {
+            const Vec3 p = list[i].position * ip, n = list[i].normal * in;
+            w[0] = pair(p.x, p.y);
+            w[1] = pair(p.z, n.x);
+            w[2] = pair(n.y, n.z);
+        }
+}
+
+void Renderer::drawSkinned(MeshId meshId, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones,
+                           const PackedOffsets* offsets) {
     if (!m || !m->inFrame || meshId >= m->meshes.size() || !bones || boneCount == 0) return;
     m->ensureScene();
     u64 paletteOffset = 0;
@@ -3243,8 +3340,9 @@ void Renderer::drawSkinned(MeshId meshId, const InstanceData& instance, const Bo
             m->warnOverflow(bytes);
         }
     }
+    m->vertexOffsets = m->meshes[meshId].skinned ? m->uploadOffsets(offsets) : ~0u;
     m->drawMesh(meshId, &instance, 1, static_cast<u32>(paletteOffset));
-    m->prevPaletteOffset = ~0u;
+    m->prevPaletteOffset = m->vertexOffsets = ~0u;
 }
 
 void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 count, u32 paletteOffset) {
@@ -3267,7 +3365,8 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
         if (!velocityScratch.empty()) {
             if (u8* dst = device.allocUpload(velocityScratch.size() * sizeof(InstanceData), kRingAlignment, &velOffset)) {
                 std::memcpy(dst, velocityScratch.data(), velocityScratch.size() * sizeof(InstanceData));
-                velocityDraws.push_back({meshId, static_cast<u32>(velOffset), static_cast<u32>(velocityScratch.size()), skinVelocity ? paletteOffset : 0u, skinVelocity ? prevPaletteOffset : 0u});
+                velocityDraws.push_back({meshId, static_cast<u32>(velOffset), static_cast<u32>(velocityScratch.size()), skinVelocity ? paletteOffset : 0u, skinVelocity ? prevPaletteOffset : 0u,
+                                         vertexOffsets});
             } else {
                 warnOverflow(velocityScratch.size() * sizeof(InstanceData));
             }
@@ -3345,6 +3444,7 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
     push.highlight = highlight;
     if (debugView != DebugView::None) push.surface = kAllSurfaces; // surface shaders are off: draw their meshes where they stand
     mesh.setBox(push);
+    push.setOffsets(vertexOffsets);
     const bool magicDrawn = mesh.blend && debugView == DebugView::None;
     const bool twoSided = mesh.doubleSided && !magicDrawn && debugView == DebugView::None;
     // Water: the scene depth is bound read-only for this draw (like the soft particles) so the shader can color by water depth and draw shoreline foam,
@@ -4053,7 +4153,7 @@ void Renderer::drawEdgeOutline() {
     push.depthTexture = m->device.depthTextureIndex(m->depthTarget);
     for (u32 i = 0; i < 4; ++i) push.viewport[i] = m->depthViewport[i];
     push.color[0] = m->edgeColor.x, push.color[1] = m->edgeColor.y, push.color[2] = m->edgeColor.z, push.color[3] = m->edgeOpacity;
-    push.params[0] = m->edgeWidth, push.params[1] = m->edgeThreshold;
+    push.params[0] = m->edgeWidth * static_cast<f32>(m->mainChain.boost), push.params[1] = m->edgeThreshold;
     cmd.beginDepthRead(m->depthTarget);
     cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
     cmd.setPipeline(m->edgePipe);
@@ -4312,6 +4412,28 @@ void Renderer::endFrame() {
         m->captureOut->height = capture.height;
         m->captureOut->rgba = std::move(capture.rgba);
         m->captureOut = nullptr;
+    } else if (m->photoFrame) {
+        mkrhi::Capture capture;
+        capture.source = m->photoTarget;
+        m->device.endFrame(m->vsync, &capture);
+        // The game's part of the window (all of it, unless the view is letterboxed)
+        const f32 scale = m->sceneScale;
+        const u32 x = std::min(static_cast<u32>(m->sceneViewport[0] * scale), capture.width), y = std::min(static_cast<u32>(m->sceneViewport[1] * scale), capture.height);
+        Image image;
+        image.width = std::min(static_cast<u32>(m->sceneViewport[2] * scale), capture.width - x);
+        image.height = std::min(static_cast<u32>(m->sceneViewport[3] * scale), capture.height - y);
+        if (image.width == capture.width && image.height == capture.height) {
+            image.rgba = std::move(capture.rgba);
+        } else if (!capture.rgba.empty()) {
+            image.rgba.resize(static_cast<size_t>(image.width) * image.height * 4);
+            for (u32 row = 0; row < image.height; ++row)
+                std::memcpy(&image.rgba[static_cast<size_t>(row) * image.width * 4], &capture.rgba[(static_cast<size_t>(y + row) * capture.width + x) * 4],
+                            static_cast<size_t>(image.width) * 4);
+        }
+        const CaptureFn fn = m->photoFn;
+        m->photoFn = nullptr;
+        m->photoFrame = false;
+        fn(image, m->photoUser);
     } else if (!m->captureFn) {
         if (!m->pixelRequest.pending) {
             m->device.endFrame(m->vsync);
@@ -4369,6 +4491,13 @@ void Renderer::requestCapture(CaptureFn fn, void* user) {
     m->captureFn = fn;
     m->captureUser = user;
 }
+void Renderer::requestPhoto(u32 scale, CaptureFn fn, void* user) {
+    if (!m || !fn) return;
+    m->photoScale = std::clamp(scale, 1u, 4u);
+    m->photoFn = fn;
+    m->photoUser = user;
+}
+bool Renderer::photoPending() const { return m && m->photoFn; }
 void Renderer::parallelFor(u32 count, u32 minChunk, const std::function<void(u32 begin, u32 end)>& body) const {
     if (m && m->parallelFor) m->parallelFor(count, minChunk, body);
     else if (count) body(0, count);

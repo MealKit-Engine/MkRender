@@ -349,6 +349,7 @@ void applyMaterialExtras(const char* json, MaterialData& material, std::vector<s
     for (const ExtraValue& v : parseExtras(json)) {
         if (v.key.rfind("mealkit_", 0) != 0) continue;
         const std::string name = v.key.substr(8);
+        if (name.rfind("cloth", 0) == 0) continue; // the running game moves it (engine asset/Cloth.h): here it stands in its modeled shape
         const FeatureKey* key = nullptr;
         for (const FeatureKey& k : kFeatureKeys)
             if (name == k.key) key = &k;

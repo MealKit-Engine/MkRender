@@ -65,6 +65,7 @@ public:
         for (auto& bucket : m_buckets) bucket.clear();
         m_skinned.clear();
         m_bones.clear();
+        m_offsetCount = 0;
         m_particles.clear();
         m_looks.clear();
         m_lookShaders.clear();
@@ -102,13 +103,23 @@ public:
     // Skinned meshes (characters): the palette is copied (from the host's animation). Drawn one at a time, not batched per mesh
     // prevBones (optional, boneCount long): last frame's palette of the same character, for the velocity of TAA and motion blur (the character's own motion; with
     // setPreviousTransform on the instance the body's movement too). Null = camera motion only
-    void addSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones = nullptr) {
+    // offsets (optional): moves the mesh's first offsetCount vertices in the bind pose, before the skin (blend shapes, cloth); prevOffsets the same last frame.
+    // A mesh without a skeleton that wants them is created with SkinWeights of joint 0 and added with no bones
+    void addSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones = nullptr,
+                    const VertexOffset* offsets = nullptr, u32 offsetCount = 0, const VertexOffset* prevOffsets = nullptr) {
         if (mesh == kNoMesh) return;
+        static constexpr BoneMatrix kIdentity{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+        if (!bones || boneCount == 0) bones = &kIdentity, boneCount = 1, prevBones = prevOffsets || (instance.flags & kInstancePrev) ? &kIdentity : nullptr;
         m_skinned.push_back({mesh, instance, static_cast<u32>(m_bones.size()), boneCount});
         m_bones.insert(m_bones.end(), bones, bones + boneCount);
         if (prevBones) {
             m_skinned.back().prevFirstBone = static_cast<u32>(m_bones.size());
             m_bones.insert(m_bones.end(), prevBones, prevBones + boneCount);
+        }
+        if (offsets && offsetCount) {
+            if (m_offsetCount == m_offsets.size()) m_offsets.emplace_back();
+            packVertexOffsets(offsets, offsetCount, prevOffsets, m_offsets[m_offsetCount]);
+            m_skinned.back().offsets = m_offsetCount++;
         }
     }
     struct SkinnedItem {
@@ -116,9 +127,11 @@ public:
         InstanceData instance;
         u32 firstBone, boneCount;
         u32 prevFirstBone = ~0u; // last frame's palette in m_bones (none = ~0u)
+        u32 offsets = ~0u;       // vertex offsets (none = ~0u)
     };
     const std::vector<SkinnedItem>& skinned() const { return m_skinned; }
     const BoneMatrix* bones(const SkinnedItem& item) const { return m_bones.data() + item.firstBone; }
+    const PackedOffsets* offsets(const SkinnedItem& item) const { return item.offsets != ~0u ? &m_offsets[item.offsets] : nullptr; }
     // Culling sphere for skinned meshes: the bind pose bounds enlarged by an animation margin
     static constexpr f32 kSkinnedBoundsScale = 1.5f;
 
@@ -204,8 +217,9 @@ private:
             const Vec3 s = inst.scale;
             const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
             const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
-            if (frustum.sphereVisible(c, b.radius * scale * kSkinnedBoundsScale + b.margin))
-                renderer.drawSkinned(item.mesh, inst, bones(item), item.boneCount, item.prevFirstBone != ~0u ? m_bones.data() + item.prevFirstBone : nullptr);
+            const PackedOffsets* moved = offsets(item);
+            if (frustum.sphereVisible(c, (b.radius * kSkinnedBoundsScale + (moved ? moved->reach : 0.0f)) * scale + b.margin))
+                renderer.drawSkinned(item.mesh, inst, bones(item), item.boneCount, item.prevFirstBone != ~0u ? m_bones.data() + item.prevFirstBone : nullptr, moved);
             else
                 renderer.addCulled(1);
         }
@@ -241,6 +255,8 @@ private:
     std::vector<std::vector<InstanceData>> m_buckets;
     std::vector<SkinnedItem> m_skinned;
     std::vector<BoneMatrix> m_bones;
+    std::vector<PackedOffsets> m_offsets; // the first m_offsetCount are this frame's (their memory is reused)
+    u32 m_offsetCount = 0;
     std::vector<Particle> m_particles;
     std::vector<ParticleLook> m_looks;
     std::vector<GpuParticlesDraw> m_gpuParticles;

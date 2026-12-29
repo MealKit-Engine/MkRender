@@ -179,6 +179,8 @@ struct SceneIds {
     u32 gpuParticles[2] = {}; // gpu_particles: made for that shot
     MeshId quadOne = kNoMesh, quadTwo = kNoMesh, quadMixed = kNoMesh; // back faces: single-sided, double-sided, one mesh with both
     MeshId skinBox = kNoMesh; // a box skinned to one joint (skin_mover)
+    std::vector<VertexOffset> wedge; // skin_offsets: moves skinBox's vertices into a leaning, wider top
+    MeshId wedgeBox = kNoMesh;       // the same shape made into the mesh
     MeshId box = kNoMesh, ball = kNoMesh, metalBall = kNoMesh, toonBox = kNoMesh, glowBox = kNoMesh;
     MeshId glowPulseBox = kNoMesh; // kMaterialGlow: pulse depth 1, one pulse per second
     MeshId water = kNoMesh; // a 64 x 64 grid sheet with kMaterialWater (the waves need vertices)
@@ -257,6 +259,15 @@ SceneIds makeScene(Renderer& r) {
         MeshData skinned = boxMesh(roughId);
         skinned.skin.assign(skinned.vertices.size(), SkinWeights{});
         ids.skinBox = r.createMesh(skinned);
+        for (Vertex& v : skinned.vertices) {
+            VertexOffset o{};
+            if (v.position.y > 0.0f) o.position = {v.position.x * 0.8f + 0.5f, 0.6f, 0.0f};
+            o.normal = Vec3{0.0f, 0.4f, -0.2f};
+            ids.wedge.push_back(o);
+            v.position = v.position + o.position;
+            v.normal = normalize(v.normal + o.normal);
+        }
+        ids.wedgeBox = r.createMesh(skinned);
     }
     ids.ball = r.createMesh(sphereMesh(roughId));
     ids.metalBall = r.createMesh(sphereMesh(metalId));
@@ -682,6 +693,8 @@ constexpr Shot kShots[] = {
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"skin_mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, 2},
     {"skin_mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, 2},
+    {.name = "skin_offsets", .lighting = LightingModel::Pbr, .sprites = false, .movers = 4}, // vertex offsets (faces, cloth): shape, light and shadow
+    {.name = "skin_offsets_blur", .lighting = LightingModel::Pbr, .sprites = false, .mblur = true, .movers = 3},
     {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 0},
     {"quality_medium", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 1},
     {"edge_outline", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, true},
@@ -862,6 +875,11 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1)
             before = now;
             before.rows[0][3] = -1.0f / 0.6f;
             list.addSkinned(ids.skinBox, mover, &now, 1, &before);
+        } else if (shot.movers == 3) { // the vertices themselves moved 1 m: must look like the palette's step
+            const std::vector<VertexOffset> now(ids.wedge.size()), before(ids.wedge.size(), VertexOffset{{-1.0f / 0.6f, 0.0f, 0.0f}, {}});
+            list.addSkinned(ids.skinBox, mover, nullptr, 0, nullptr, now.data(), static_cast<u32>(now.size()), before.data());
+        } else if (shot.movers == 4) {
+            list.addSkinned(ids.skinBox, mover, nullptr, 0, nullptr, ids.wedge.data(), static_cast<u32>(ids.wedge.size()));
         } else {
             setPreviousTransform(mover, {0.0f, 0.3f, -2.0f}, {});
             list.add(ids.box, mover);
@@ -1109,6 +1127,7 @@ int main(int argc, char** argv) {
     Image pulseHigh; // glow_pulse_high's capture, compared with glow_pulse_low
     Image sssOff;    // subsurface_off's capture, compared with subsurface
     Image skinPlain; // skin_mover_plain's capture
+    Image skinBlur;   // skin_mover_blur's capture
     Image moverPlain; // mover_plain's capture, compared with mover_blur
     Image spotLit;   // spot_light's capture, compared with spot_shadow
     Image pointPlain; // point_light_plain's capture, compared with point_shadow
@@ -1335,6 +1354,12 @@ int main(int argc, char** argv) {
             const bool local = count >= 400 && count < static_cast<size_t>(kWidth) * kHeight / 12;
             std::printf("%s skin_mover_blur: %zu pixels differ from skin_mover_plain (expected 400 up to a twelfth of the image: the moving box only)\n", local ? "OK  " : "FAIL", count);
             failures += local ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "skin_mover_blur") == 0) skinBlur = captured.image;
+        if (std::strcmp(shot.name, "skin_offsets_blur") == 0 && !skinBlur.rgba.empty()) {
+            const size_t count = differing(skinBlur, captured.image);
+            std::printf("%s skin_offsets_blur: %zu pixels differ from skin_mover_blur (at most 200)\n", count <= 200 ? "OK  " : "FAIL", count);
+            failures += count <= 200 ? 0 : 1;
         }
         if (std::strcmp(shot.name, "mover_plain") == 0) moverPlain = captured.image;
         if (std::strcmp(shot.name, "mover_blur") == 0 && !moverPlain.rgba.empty()) {
@@ -1687,6 +1712,55 @@ int main(int argc, char** argv) {
         run(2000, many);
         expect("Forward+ with 2002 lights uses all of them", true, 2002, 2002);
         renderer.setForwardPlus(ForwardPlusSettings{});
+    }
+    if (only.empty() || std::find(only.begin(), only.end(), "photo") != only.end()) {
+        // Vertex offsets against the same shape made into the mesh, and a photo at twice the window's size against the window
+        Shot plain{.name = "photo", .lighting = LightingModel::Pbr, .sprites = false};
+        auto draw = [&](MeshId mesh, bool offsets, u32 photo, Image& window, Image& picture) {
+            renderer.setLightingModel(LightingModel::Pbr);
+            for (int frame = 0; frame < kFrames; ++frame) {
+                list.clear();
+                fill(list, ids, plain);
+                const InstanceData box{{1.0f, 0.3f, -2.0f}, rgba(240, 200, 60), {}, {0.6f, 0.6f, 0.6f}};
+                list.addSkinned(mesh, box, nullptr, 0, nullptr, offsets ? ids.wedge.data() : nullptr, offsets ? static_cast<u32>(ids.wedge.size()) : 0u);
+                const CaptureFn keep = [](const Image& image, void* user) { *static_cast<Image*>(user) = image; };
+                if (photo && frame == 2) renderer.requestPhoto(photo, keep, &picture);
+                if (!renderer.beginFrame(frameFor(plain, lights))) continue;
+                list.submit(renderer);
+                renderer.beginOverlay();
+                renderer.drawUi(panel.data(), static_cast<u32>(panel.size()));
+                if (frame == 3) renderer.requestCapture(keep, &window);
+                renderer.endFrame();
+            }
+            renderer.waitIdle();
+        };
+        Image baked, moved, after, none, photo;
+        draw(ids.wedgeBox, false, 0, baked, none);
+        draw(ids.skinBox, true, 0, moved, none);
+        const size_t shape = differing(baked, moved);
+        std::printf("%s vertex offsets: %zu pixels differ from the same shape in the mesh (at most 100)\n", shape <= 100 ? "OK  " : "FAIL", shape);
+        failures += shape <= 100 ? 0 : 1;
+        draw(ids.skinBox, true, 2, after, photo);
+        const bool size = photo.width == kWidth * 2 && photo.height == kHeight * 2;
+        const size_t same = differing(moved, after);
+        std::printf("%s photo: %ux%u, the window after it differs in %zu pixels (wanted %ux%u, 0)\n", size && same == 0 ? "OK  " : "FAIL", photo.width, photo.height, same,
+                    kWidth * 2, kHeight * 2);
+        failures += size && same == 0 ? 0 : 1;
+        if (size) {
+            // The right half has no panel: there the photo shrunk to the window's size is the window's picture, finer
+            f64 difference = 0.0;
+            for (u32 y = 0; y < kHeight; ++y)
+                for (u32 x = kWidth / 2; x < kWidth; ++x)
+                    for (u32 c = 0; c < 3; ++c) {
+                        int sum = 0;
+                        for (u32 k = 0; k < 4; ++k) sum += photo.rgba[(static_cast<size_t>(y * 2 + k / 2) * kWidth * 2 + x * 2 + k % 2) * 4 + c];
+                        difference += std::abs(sum / 4 - static_cast<int>(moved.rgba[(static_cast<size_t>(y) * kWidth + x) * 4 + c]));
+                    }
+            difference /= kHeight * (kWidth / 2) * 3.0;
+            std::printf("%s photo: shrunk, %.2f levels a channel from the window on average (at most 2)\n", difference <= 2.0 ? "OK  " : "FAIL", difference);
+            failures += difference <= 2.0 ? 0 : 1;
+            writePng(outDir / "photo.png", photo);
+        }
     }
     renderer.shutdown();
     destroyWindow(window);

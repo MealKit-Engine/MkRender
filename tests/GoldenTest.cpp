@@ -1713,6 +1713,91 @@ int main(int argc, char** argv) {
         expect("Forward+ with 2002 lights uses all of them", true, 2002, 2002);
         renderer.setForwardPlus(ForwardPlusSettings{});
     }
+    if (only.empty() || std::find(only.begin(), only.end(), "views") != only.end()) {
+        // Split screen (nextView): two different cameras in one frame look like each of them alone in the same part of the window, with everything on that
+        // keeps something from frame to frame or is shared between the views. The part no view covers is black, the UI goes over all of it
+        Shot plain{.name = "views", .lighting = LightingModel::Pbr, .sprites = false, .spot = 3};
+        const u32 half = kWidth / 2, low = kHeight * 3 / 4;
+        auto viewFrame = [&](u32 view, int frame) {
+            FrameParams f = frameFor(plain, lights);
+            const Vec3 eye = view ? Vec3{-3.4f + 0.05f * static_cast<f32>(frame), 2.4f, -4.6f} : Vec3{3.8f, 3.2f, -5.2f + 0.05f * static_cast<f32>(frame)}, target{0, 0.4f, 0};
+            const u32 height = view ? low : kHeight;
+            f.viewport = {static_cast<f32>(view * half), 0.0f, static_cast<f32>(half), static_cast<f32>(height)};
+            f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(50.0f * kPi / 180.0f, static_cast<f32>(half) / static_cast<f32>(height), 0.1f, 200.0f);
+            f.cameraPos = eye;
+            f.cameraForward = normalize(target - eye);
+            f.time = 0.0f;
+            return f;
+        };
+        DrawList second;
+        auto draw = [&](bool first, bool other, u32 level) {
+            Image picture;
+            renderer.setLightingModel(LightingModel::Pbr);
+            ShadowSettings shadows = renderer.shadows();
+            shadows.localSlots = 6;
+            renderer.setShadows(shadows);
+            renderer.setShadowCache(level > 0);
+            renderer.setTaa(false); // from the start of the jitter, without the last picture's history
+            renderer.setTaa(level > 0 && renderer.taaSupported());
+            renderer.setAmbientOcclusion(level > 0 && renderer.ambientOcclusionSupported(), 0.6f, 1.0f, 8, false);
+            renderer.setMotionBlur(level > 0 && renderer.motionBlurSupported(), 1.0f, 20.0f);
+            for (int frame = 0; frame < 6; ++frame) {
+                pumpMessages(window);
+                list.clear(), second.clear();
+                fill(list, ids, plain);
+                fill(second, ids, plain);
+                if (!renderer.beginFrame(viewFrame(first ? 0 : 1, frame))) continue;
+                (first ? list : second).submit(renderer);
+                if (first && other && renderer.nextView(viewFrame(1, frame))) second.submit(renderer);
+                renderer.beginOverlay();
+                renderer.drawUi(panel.data(), static_cast<u32>(panel.size()));
+                if (frame == 5) renderer.requestCapture([](const Image& image, void* user) { *static_cast<Image*>(user) = image; }, &picture);
+                renderer.endFrame();
+            }
+            renderer.waitIdle();
+            return picture;
+        };
+        auto differ = [&](const Image& a, const Image& b, u32 x0, u32 x1, u32 y0, u32 y1) {
+            size_t count = 0;
+            if (a.rgba.size() != b.rgba.size() || a.rgba.empty()) return static_cast<size_t>(-1);
+            for (u32 y = y0; y < y1; ++y)
+                for (u32 x = x0; x < x1; ++x) {
+                    int worst = 0;
+                    for (u32 c = 0; c < 3; ++c) {
+                        const size_t i = (static_cast<size_t>(y) * kWidth + x) * 4 + c;
+                        worst = std::max(worst, std::abs(static_cast<int>(a.rgba[i]) - static_cast<int>(b.rgba[i])));
+                    }
+                    count += worst > 3 ? 1 : 0;
+                }
+            return count;
+        };
+        for (u32 level = 0; level < 2; ++level) {
+            const Image both = draw(true, true, level), left = draw(true, false, level), right = draw(false, false, level);
+            const size_t a = differ(both, left, 0, half, 0, kHeight), b = differ(both, right, half, kWidth, 0, kHeight), apart = differ(left, both, half, kWidth, 0, low);
+            const bool ok = a <= 20 && b <= 20 && apart > static_cast<size_t>(half) * low / 2;
+            std::printf("%s views, %s: left %zu and right %zu pixels differ from the same view alone (at most 20)\n", ok ? "OK  " : "FAIL", level ? "all effects" : "plain", a, b);
+            failures += ok ? 0 : 1;
+            writePng(outDir / (level ? "views_effects.png" : "views.png"), both);
+        }
+        renderer.setTaa(false);
+        renderer.setAmbientOcclusion(false);
+        renderer.setMotionBlur(false);
+        renderer.setShadowCache(false);
+        // No more than kMaxViews, and none after the overlay
+        list.clear();
+        fill(list, ids, plain);
+        if (renderer.beginFrame(viewFrame(0, 0))) {
+            list.submit(renderer);
+            u32 views = 1;
+            while (views < 10 && renderer.nextView(viewFrame(views % 2, 0))) ++views;
+            renderer.beginOverlay();
+            const bool ok = views == kMaxViews && !renderer.nextView(viewFrame(0, 0));
+            renderer.endFrame();
+            std::printf("%s views: %u in one frame, none after the overlay\n", ok ? "OK  " : "FAIL", views);
+            failures += ok ? 0 : 1;
+        }
+        renderer.waitIdle();
+    }
     if (only.empty() || std::find(only.begin(), only.end(), "photo") != only.end()) {
         // Vertex offsets against the same shape made into the mesh, and a photo at twice the window's size against the window
         Shot plain{.name = "photo", .lighting = LightingModel::Pbr, .sprites = false};

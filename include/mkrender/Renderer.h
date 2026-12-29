@@ -388,6 +388,8 @@ struct ResolutionSettings {
     f32 sharpness = 0.5f;  // sharpening when reduced 0..1
 }; // side length of the color grading LUT (.cube files are resampled to this size)
 
+inline constexpr u32 kMaxViews = 4; // views in one frame (Renderer::nextView)
+
 struct FrameParams {
     Viewport viewport;
     Mat4 viewProj;
@@ -748,6 +750,12 @@ public:
 
     // If false, this frame isn't drawn (minimized etc.).
     bool beginFrame(const FrameParams& params);
+    // Split screen: finishes the view drawn so far and starts another one in the same frame, in its own FrameParams::viewport (views must not overlap;
+    // what no view covers is black). Then submit that view's DrawList; the first view's list has to live until the frame ends. UI and other overlays come once,
+    // after the last view. Every view has its own shadows, reflections, TAA history and screen effects, so it costs about as much as its own frame
+    // of that size; GpuTimes of the passes are the first view's. False (go on with the overlay) after kMaxViews and while a photo is taken.
+    // Keep the order of the views from frame to frame
+    bool nextView(const FrameParams& params);
     // Draws instances of the same mesh in one draw call.
     void drawInstances(MeshId mesh, const InstanceData* instances, u32 count);
     // One skinned mesh (one draw call per character): bones is the palette (joint count, max 64)
@@ -839,6 +847,7 @@ public:
     mkrhi::GpuMemory gpuMemory() const; // a driver query, so not called every frame (FrameStats does it every report period)
 
 private:
+    void beginView(const FrameParams& params);
     struct Impl;
     Impl* m = nullptr;
 };

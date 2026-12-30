@@ -230,7 +230,7 @@ void App::drawPrefabInspector(const Entity& e) {
     if (const std::string base = m_prefabs.variantOf(e.prefab.file); !base.empty()) ImGui::SetItemTooltip("%s", trf("A variant of %s", base.c_str()).c_str());
     const Scene* prefab = m_prefabs.get(e.prefab.file);
     if (!prefab) {
-        ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", trf("Cannot read it: %s", m_prefabs.error(e.prefab.file).c_str()).c_str());
+        ImGui::TextColored(mkkit::danger(), "%s", trf("Cannot read it: %s", m_prefabs.error(e.prefab.file).c_str()).c_str());
         if (actionButton(kIconUnlink, tr("Unpack prefab"))) unpackSelected();
         return;
     }

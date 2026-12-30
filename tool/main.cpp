@@ -14,6 +14,7 @@
 
 
 #include <mkcontract/References.h>
+#include <mkkit/AssetDrag.h>
 #include <mkkit/Crash.h>
 #include <mkkit/AppFrame.h>
 #include <mkkit/Caption.h>
@@ -291,9 +292,7 @@ int main(int argc, char** argv) {
     }
     mkrhi::setLog(logLine);
 
-#if defined(__linux__)
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11"); // mkrhi's Vulkan surface is VK_KHR_xlib_surface (XWayland on Wayland desktops)
-#endif
+    mkkit::preferVideoDriver(common);
     // Not in the runs that only take pictures: scripts read how those end
     const bool forUser = common.frames == 0 && goldenShots.empty();
     const std::string crashReport = forUser ? mkkit::installCrashReports("MkRender", MKRENDER_VERSION, mkkit::prefDir("MkRender")) : std::string();
@@ -301,6 +300,7 @@ int main(int argc, char** argv) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return 1;
     }
+    mkkit::startLook(common);
     const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     // Golden shots: 1600 x 900 pixels like the editor's reference images
     const int windowW = goldenShots.empty() ? static_cast<int>(1500 * scale) : 1600;
@@ -333,6 +333,8 @@ int main(int argc, char** argv) {
     mkrhi::XlibWindow xlibWindow;
     xlibWindow.display = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
     xlibWindow.window = static_cast<unsigned long>(SDL_GetNumberProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+    xlibWindow.waylandDisplay = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr);
+    xlibWindow.waylandSurface = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr);
     desc.window = &xlibWindow;
 #endif
     desc.width = static_cast<mkrender::u32>(pw);
@@ -444,7 +446,13 @@ int main(int argc, char** argv) {
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) app.requestQuit();
             if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
                 renderer.resize(static_cast<mkrender::u32>(event.window.data1), static_cast<mkrender::u32>(event.window.data2));
-            if (event.type == SDL_EVENT_DROP_FILE && event.drop.data) app.setPending(event.drop.data);
+            if (event.type == SDL_EVENT_DROP_FILE && event.drop.data) app.dropFile(event.drop.data, event.drop.x, event.drop.y);
+            if (event.type == SDL_EVENT_WINDOW_MOUSE_ENTER) mkkit::expectAssetDrop();
+        }
+        for (const std::string& file : mkkit::takeAssetDrop()) {
+            float x = 0.0f, y = 0.0f;
+            SDL_GetMouseState(&x, &y);
+            app.dropFile(file, x, y);
         }
         if (app.canQuit()) break;
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
@@ -456,10 +464,12 @@ int main(int argc, char** argv) {
         const double dt = static_cast<double>(now - last) / static_cast<double>(SDL_GetPerformanceFrequency());
         last = now;
 
+        mkkit::updateLook(window, common, mkkit::Screen::Work);
         mkrhi::imguiNewFrame();
         ImGui_ImplSDL3_NewFrame();
         common.sendInputs(frame); // --click, --press
         ImGui::NewFrame();
+        mkkit::updateAssetDrag();
         std::string goldenPng;
         if (!shots.empty()) { // graphics regression shot: open the scene, fixed camera, no UI
             const Shot& shot = shots[goldenIndex];

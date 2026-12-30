@@ -5,6 +5,7 @@
 #include "App.h"
 #include "Strings.h"
 
+#include <mkkit/AssetPicker.h>
 #include <mkkit/ColorPicker.h>
 #include <mkkit/Dialogs.h>
 #include <mkkit/Launch.h>
@@ -52,7 +53,7 @@ inline constexpr u32 kThumbSize = 96; // asset thumbnails (pixels)
 inline constexpr u32 kSheetSize = 256; // sprite slicer picture (pixels)
 inline constexpr u32 kLookSize = 768;  // Look Dev image (pixels, square)
 inline constexpr const char* kDragEntity = "MKR_ENTITY";
-inline constexpr const char* kDragAsset = "MKR_ASSET";
+inline constexpr const char* kDragAsset = mkkit::kAssetPayload; // fields of the kit take it, and other tools (mkkit/AssetDrag.h)
 // Glyphs from engine docs/TOOL_DESIGN.md section 2 (Fluent UI System Icons, names in comments)
 inline constexpr const char* kIconAdd = "\xEF\x84\x89";     // add
 inline constexpr const char* kIconRemove = "\xEE\xAF\x90";  // subtract remove from a list
@@ -253,7 +254,12 @@ inline void saveCapture(const Image& image, void* user) {
     delete job;
 }
 
-inline const SDL_DialogFileFilter kSceneFilters[] = {{"Scene", "scene"}, {"glTF model", "gltf;glb"}};
+// Behind what stands on the 3D view: the panel color, so that text on it is readable in every theme
+inline ImVec4 glass(int step = 1, f32 alpha = 0.85f) {
+    ImVec4 c = mkkit::gray(step);
+    c.w = alpha;
+    return c;
+}
 
 inline constexpr const char* kIconLayers = "\xEF\x93\x8B";   // layer
 inline constexpr const char* kIconRuler = "\xEF\x99\xBC";    // ruler Measure

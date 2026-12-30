@@ -50,6 +50,7 @@ void App::buildCommands(const std::string& userDir) {
         if (!mkkit::launch(args, error)) say(trn("Cannot start %s: %s"), name.c_str(), error.c_str());
     };
     using namespace mkkit::keys;
+    m_shell.help = {.page = "manual/scene_editor.html", .section = {}, .panels = {}, .about = "MkRender " MKRENDER_VERSION};
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("New scene"), .chord = kNew, .run = [this] { guarded(Pending::NewScene); }, .section = trn("File")},
         {.name = trn("Open project..."), .run = [this] { openProjectDialog(); }, .section = trn("File")},
@@ -271,14 +272,11 @@ void App::saveScreenshotToPrefs() {
 
 void App::openSceneDialog() {
     const std::string where = m_assets.assetsDir().empty() ? std::string() : utf8Of(pathOf(m_assets.assetsDir()) / "scenes");
-    SDL_ShowOpenFileDialog([](void* user, const char* const* files, int) { if (files && files[0]) static_cast<App*>(user)->setPending(files[0]); },
-                           this, static_cast<SDL_Window*>(m_window), kSceneFilters, 2, where.empty() ? nullptr : where.c_str(), false);
+    m_sceneDialog.openFiles(m_window, {{tr("Scene"), "scene"}, {tr("glTF model"), "gltf;glb"}}, false, where);
 }
 
 void App::openProjectDialog() {
-    SDL_ShowOpenFolderDialog([](void* user, const char* const* files, int) {
-        if (files && files[0]) static_cast<App*>(user)->setPending(std::string("project:") + files[0]);
-    }, this, static_cast<SDL_Window*>(m_window), m_project.empty() ? nullptr : m_project.c_str(), false);
+    m_projectDialog.openFolder(m_window, m_project);
 }
 
 void App::takePick(mkkit::ProjectPick pick) {
@@ -489,13 +487,15 @@ void App::drawMenu() {
             }
             c.menuItem("Maximize Panel", m_shell.dock.maximized());
             c.menuItem("Reset layout");
+            m_shell.viewItems();
             ImGui::Separator();
             c.menuItem("Command Palette");
             c.menuItem("Keyboard Shortcuts");
             ImGui::EndMenu();
         }
+        m_shell.helpMenu();
         if (m_externalChange) {
-            ImGui::TextColored({1.0f, 0.75f, 0.3f, 1.0f}, tr("   The file changed on disk."));
+            ImGui::TextColored(mkkit::warning(), tr("   The file changed on disk."));
             if (ImGui::SmallButton(tr("Reload (drop my edits)"))) reloadFromDisk();
             if (ImGui::SmallButton(tr("Keep mine"))) {
                 m_externalChange = false;
@@ -602,7 +602,11 @@ void App::drawTreeNode(const Entity& e) {
         if (glyph) { // the kind, in the object's color (the editor's scene tree)
             f32 c[4];
             colorToFloats(e.color, c);
-            if (c[0] * 0.3f + c[1] * 0.59f + c[2] * 0.11f < 0.25f) c[0] = c[1] = c[2] = 0.8f; // dark objects: a readable icon
+            // Readable on the panel: dark objects get a light icon, and pale ones a darker one in the light theme
+            const f32 bright = c[0] * 0.3f + c[1] * 0.59f + c[2] * 0.11f;
+            if (mkkit::colors().light) {
+                if (bright > 0.45f) for (int i = 0; i < 3; ++i) c[i] *= 0.45f / bright;
+            } else if (bright < 0.25f) c[0] = c[1] = c[2] = 0.8f;
             draw->AddText({x, rowMin.y}, ImGui::ColorConvertFloat4ToU32({c[0], c[1], c[2], 1.0f}), glyph);
             x += ImGui::GetFontSize() + ImGui::GetStyle().ItemInnerSpacing.x * 0.5f;
         }
@@ -734,11 +738,12 @@ void App::drawViewMode() {
     const ImGuiStyle& style = ImGui::GetStyle();
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {style.FramePadding.x * 1.5f, style.FramePadding.y});
-    ImGui::PushStyleColor(ImGuiCol_Button, on ? mkkit::accent() : ImVec4(0.08f, 0.08f, 0.09f, 0.82f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? mkkit::accentHover() : ImVec4(0.16f, 0.16f, 0.18f, 0.92f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, on ? mkkit::accentDown() : ImVec4(0.20f, 0.20f, 0.22f, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_Button, on ? mkkit::accent() : glass());
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? mkkit::accentHover() : glass(4, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, on ? mkkit::accentDown() : glass(5, 0.95f));
+    ImGui::PushStyleColor(ImGuiCol_Text, on ? mkkit::onAccent() : ImGui::GetStyleColorVec4(ImGuiCol_Text));
     if (ImGui::Button(label.c_str())) ImGui::OpenPopup("##viewModes");
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
     ImGui::PopStyleVar(2);
     ImGui::SetItemTooltip("%s", tr("View Mode"));
     // Snapping beside it, on the same dark glass (the button alone is clear, and white on a light sky is unreadable), accent-filled while on
@@ -747,7 +752,7 @@ void App::drawViewMode() {
     const f32 side = ImGui::GetFrameHeight();
     if (iconFont)
         ImGui::GetWindowDrawList()->AddRectFilled(snapAt, {snapAt.x + side, snapAt.y + side},
-                                                  m_alwaysSnap ? ImGui::GetColorU32(mkkit::accent()) : IM_COL32(20, 20, 23, 209), side * 0.5f);
+                                                  m_alwaysSnap ? ImGui::GetColorU32(mkkit::accent()) : ImGui::GetColorU32(glass()), side * 0.5f);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, side * 0.5f);
     if (mkkit::iconButton(kIconSnap, tr("Always snap"),
                           {.iconFont = iconFont, .detail = tr("Move, rotate and scale in steps while dragging. Hold Ctrl for the opposite"), .active = !iconFont && m_alwaysSnap}))
@@ -762,12 +767,10 @@ void App::drawViewMode() {
     }
     if (m_pixelInspect && m_pixelFrom == 1) drawPixelReadout(false);
     if (const char* legend = kViewModes[static_cast<u32>(m_debugView)].legend; legend && on) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.92f, 0.92f, 0.94f, 1.0f));
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const ImVec2 size = ImGui::CalcTextSize(tr(legend));
-        ImGui::GetWindowDrawList()->AddRectFilled({at.x - 6.0f, at.y - 2.0f}, {at.x + size.x + 6.0f, at.y + size.y + 2.0f}, IM_COL32(16, 16, 18, 200), 6.0f);
+        ImGui::GetWindowDrawList()->AddRectFilled({at.x - 6.0f, at.y - 2.0f}, {at.x + size.x + 6.0f, at.y + size.y + 2.0f}, ImGui::GetColorU32(glass()), 6.0f);
         ImGui::TextUnformatted(tr(legend));
-        ImGui::PopStyleColor();
     }
     ImGui::End();
 }

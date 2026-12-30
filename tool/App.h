@@ -19,6 +19,7 @@
 
 #include <mkcontract/Live.h>
 #include <mkkit/AssetRename.h>
+#include <mkkit/FileDialog.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Recovery.h>
 #include <mkkit/Shell.h>
@@ -43,7 +44,7 @@ namespace mkrender::tool {
 
 class App {
 public:
-    bool init(void* sdlWindow, Renderer& renderer);
+    bool init(SDL_Window* sdlWindow, Renderer& renderer);
     void shutdown();
     void frame(f64 dt); // between ImGui::NewFrame and ImGui::Render
     FrameParams frameParams(bool areas = true) const; // areas: with the post areas the camera is in (not for pictures taken from elsewhere)
@@ -55,7 +56,8 @@ public:
 
     bool openProject(const std::string& dir); // folder with mealkit.project (opens its main scene)
     bool openFile(const std::string& path);   // .scene, or a .gltf/.glb shown in a new unsaved scene
-    void setPending(const std::string& path); // from a file dialog thread or a drop
+    void setPending(const std::string& path) { m_pending = path; } // opened in the next frame: a file, or "project:<folder>"
+    void dropFile(const std::string& file, f32 x, f32 y); // let go over the window there
     void openPending();
     void select(u32 id);
     void addToSelection(u32 id) { syncSelection(); if (!isSelected(id)) clickSelect(id, true); }
@@ -463,7 +465,7 @@ private:
     void samplePixel(f32 mx, f32 my, bool lookDev); // ImGui mouse position (Look Dev: relative to the image) at the end of this frame
     f64 m_lastDt = 0.0;
 
-    void* m_window = nullptr;
+    SDL_Window* m_window = nullptr;
     Renderer* m_renderer = nullptr;
     Assets m_assets;
 
@@ -672,7 +674,7 @@ private:
     std::string m_pendingActionPath;
     bool m_quitConfirmed = false;
     std::string m_pending;
-    std::mutex m_pendingMutex;
+    mkkit::FileDialog m_sceneDialog, m_projectDialog, m_saveDialog;
 };
 
 } // namespace mkrender::tool

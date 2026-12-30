@@ -145,6 +145,7 @@ MkRender --check-prefabs <project>    # links of its scenes and prefabs: broken,
 MkRender --update-prefabs <project>   # writes the scenes and prefabs that are behind
 MkRender --write <scenes/x.scene|prefabs/x.prefab> --from <text file> --project <folder> [--base <text file>] [--dry-run]   # no window: the whole new text of that file under assets, checked first; prints the difference, exit 1 when it brings in a mistake (MealKit-Contract docs/CONTRACT.md "Writing asset files")
 MkRender --undo-write <scenes/x.scene|prefabs/x.prefab> --project <folder> [--dry-run]   # takes back the newest --write of that file, unless it was changed since
+MkRender --check-files --project <folder>   # what --write would say about every scene and prefab of the project and its modules, exit 1 on an error; --check-file <scenes/x.scene> for one
 MkRender --uses <asset> --project <folder>   # no window: every place in the project that names the asset (a path under assets, or a folder of them)
 MkRender --rename-asset <asset> --to <path> --project <folder> [--dry-run] [--anyway]   # renames or moves it and changes all these places, all or nothing
 MkRender --undo-rename --project <folder> [--dry-run]   # takes the newest rename back, unless one of its files was changed since

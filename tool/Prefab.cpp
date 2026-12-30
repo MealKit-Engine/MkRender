@@ -179,6 +179,7 @@ int updateFromPrefab(Scene& scene, const std::string& file, const Scene& prefab,
     for (const auto& [number, member] : instances) {
         const Entity some = *scene.find(member);
         std::map<u32, u32> items = itemsOf(scene, some);
+        if (items.empty()) continue; // a broken file: the id belongs to another object too
         std::set<u32> removed;
         for (const auto& [item, id] : items)
             for (const std::string& name : scene.find(id)->overrides)

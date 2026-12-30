@@ -6,4 +6,5 @@ version @MKRENDER_VERSION@
 protocol 1
 opens .scene .gltf .glb
 writes .scene .prefab
+checks 1
 references 1

@@ -462,6 +462,19 @@ struct MbPush {
 };
 static_assert(sizeof(MbPush) == 64);
 
+// A unit vector as two 16-bit snorm values (octahedral), Forward.hlsl unpackLightAxis
+u32 packLightAxis(Vec3 v) {
+    const f32 sum = std::abs(v.x) + std::abs(v.y) + std::abs(v.z);
+    f32 x = v.x / sum, y = v.y / sum;
+    if (v.z < 0.0f) {
+        const f32 ox = x;
+        x = (1.0f - std::abs(y)) * (ox >= 0.0f ? 1.0f : -1.0f);
+        y = (1.0f - std::abs(ox)) * (y >= 0.0f ? 1.0f : -1.0f);
+    }
+    const auto snorm = [](f32 a) { return static_cast<u32>(static_cast<u16>(static_cast<i32>(std::lround(std::clamp(a, -1.0f, 1.0f) * 32767.0f)))); };
+    return snorm(x) | snorm(y) << 16;
+}
+
 // Halton sequence (radical inverse in the given base), the sub-pixel jitter of the TAA
 static f32 halton(u32 index, u32 base) {
     f32 result = 0.0f, f = 1.0f;
@@ -983,6 +996,7 @@ struct Renderer::Impl {
     u64 gpuFrame = 0; // frames begun, so an emitter of GPU particles steps once in each
     bool uploadOverflowWarned = false;
     RenderStats stats;
+    Mat4 viewProj{};
     Frustum frustum;
     Vec3 cameraPos; // this frame's (beginFrame)
     Vec3 cameraForward{0.0f, 0.0f, 1.0f};
@@ -1962,6 +1976,7 @@ void Renderer::beginView(const FrameParams& p) {
     m->sceneParams.lights = nullptr;
 
     m->frustum = Frustum::fromViewProj(p.viewProj);
+    m->viewProj = p.viewProj;
     m->cameraPos = p.cameraPos;
     m->cameraForward = p.cameraForward;
 }
@@ -2709,6 +2724,8 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     const bool wantClusters = mainView && (forwardPlus.enabled || fpAutoOn) && cullPipeline && fc.depthParams[3] == 1.0f;
     const u32 lightLimit = wantClusters ? forwardPlus.maxLights : kMaxPointLights;
     frameLights.assign(p.lights, p.lights + std::min(submitted, lightLimit));
+    for (PointLight& l : frameLights) // an area light reaches its range from its edges: culling and picking see the wider circle
+        if (l.areaWidth > 0.0f && l.areaHeight > 0.0f) l.range += 0.5f * std::sqrt(l.areaWidth * l.areaWidth + l.areaHeight * l.areaHeight);
     if (!frameLights.empty()) {
         struct LightGpu {
             f32 position[3];
@@ -2738,6 +2755,15 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
                 g.direction[0] = d.x, g.direction[1] = d.y, g.direction[2] = d.z;
                 g.cone = std::max(unorm(std::cos(outer)), 1u) | unorm(std::cos(inner)) << 16;
                 g.cookie = l.cookie;
+            } else if (l.areaWidth > 0.0f && l.areaHeight > 0.0f) { // rectangle: faces direction; the right axis goes where a cookie would
+                const Vec3 n = normalize(l.direction);
+                Vec3 right = l.areaRight - n * dot(l.areaRight, n);
+                if (dot(right, right) < 1.0e-6f) right = std::abs(n.y) < 0.99f ? cross(Vec3{0, 1, 0}, n) : cross(Vec3{1, 0, 0}, n);
+                right = normalize(right);
+                g.direction[0] = n.x, g.direction[1] = n.y, g.direction[2] = n.z;
+                g.cookie = packLightAxis(right);
+                const f32 size[2] = {l.areaWidth, l.areaHeight};
+                std::memcpy(g.pad, size, sizeof(size));
             }
             table.push_back(g);
         }
@@ -3469,6 +3495,7 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     // Temporarily changes the main view state: frame constants, frustum, view mode (offscreen is always the lit image)
     const u64 frameOffset = m->frameOffset;
     const Frustum frustum = m->frustum;
+    const Mat4 viewProj = m->viewProj;
     const DebugView debugView = m->debugView;
     const u32 highlight = m->highlight;
     const LightingModel projectLighting = m->lighting;
@@ -3484,6 +3511,7 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     m->viewRect[3] = static_cast<f32>(chain.height);
     m->writeFrameConstants(p, &m->frameOffset, false); // offscreen without shadows (lookdev, reflection probe baking)
     m->frustum = Frustum::fromViewProj(p.viewProj);
+    m->viewProj = p.viewProj;
     m->cameraPos = p.cameraPos;
     m->cameraForward = p.cameraForward;
 
@@ -3509,6 +3537,7 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
 
     m->frameOffset = frameOffset;
     m->frustum = frustum;
+    m->viewProj = viewProj;
     m->debugView = debugView;
     m->highlight = highlight;
     m->lighting = projectLighting;
@@ -4896,6 +4925,11 @@ bool Renderer::meshBlend(MeshId mesh) const { return m && mesh < m->meshes.size(
 bool Renderer::meshAlphaClip(MeshId mesh) const { return m && mesh < m->meshes.size() && m->meshes[mesh].alphaClip; }
 Vec3 Renderer::cameraPos() const { return m ? m->cameraPos : Vec3{}; }
 Vec3 Renderer::cameraForward() const { return m ? m->cameraForward : Vec3{0.0f, 0.0f, 1.0f}; }
+const Mat4& Renderer::viewProj() const {
+    static const Mat4 none{};
+    return m ? m->viewProj : none;
+}
+
 const Frustum& Renderer::frustum() const {
     static const Frustum none; // with no planes everything is visible
     return m ? m->frustum : none;

@@ -188,6 +188,21 @@ void testTerrain() {
 }
 
 #if MKRENDER_TESTS_RENDERER
+// Occlusion culling: a wall in front of the camera hides what is wholly behind it and nothing else
+void testOcclusion() {
+    using namespace mkrender;
+    OcclusionBuffer buffer;
+    buffer.begin(lookAtLH({0, 0, -10}, {0, 0, 0}, {0, 1, 0}) * perspectiveReversedZ(1.0f, 16.0f / 9.0f, 0.1f, 100.0f));
+    check(buffer.sphereVisible({0, 0, 5}, 0.5f), "occlusion: nothing added, everything visible");
+    std::array<Vec3, 8> wall;
+    for (int i = 0; i < 8; ++i) wall[static_cast<size_t>(i)] = {i & 1 ? 3.0f : -3.0f, i & 2 ? 3.0f : -3.0f, i & 4 ? 0.5f : -0.5f};
+    buffer.addBox(wall);
+    check(!buffer.sphereVisible({0, 0, 5}, 0.5f) && !buffer.sphereVisible({1.5f, 1.0f, 8}, 0.5f), "occlusion: behind the wall is hidden");
+    check(buffer.sphereVisible({0, 0, -5}, 0.5f) && buffer.sphereVisible({8, 0, 5}, 0.5f), "occlusion: in front and beside stay");
+    check(buffer.sphereVisible({4.3f, 0, 5}, 0.8f), "occlusion: peeking past the edge stays");
+    check(buffer.sphereVisible({0, 0, 5}, 6.0f) && buffer.sphereVisible({0, 0, -10}, 1.0f), "occlusion: bigger than the wall or around the camera stays");
+}
+
 void testCulling() {
     using namespace mkrender;
     const Vec3 pts[] = {{-1, 0, 0}, {1, 0, 0}, {0, 2, 0}};
@@ -236,6 +251,7 @@ int main() {
     testTerrain();
 #if MKRENDER_TESTS_RENDERER
     testCulling();
+    testOcclusion();
     testPixelInspect();
 #endif
     std::printf("%s: %d checks, %d failures\n", failures ? "FAIL" : "OK", checks, failures);

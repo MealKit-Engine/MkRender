@@ -639,6 +639,7 @@ struct Shot {
     bool physical = false;        // 3D: Renderer::setPhysicalShading(true), the metal with a clear coat
     int upscale = 0;              // 3D: drawn at 60% resolution: 1 = bilinear, 2 = edge (with TAA), 3 = temporal
     int probeBlend = 0;           // 3D: a red and a blue reflection probe, overlapping: 1 = one per object, 2 = blended
+    bool area = false;             // 3D: two rectangle lights instead of the two point lights, one casting shadows
 };
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
     Shot s{name, LightingModel::Pbr, false, view};
@@ -700,6 +701,7 @@ constexpr Shot kShots[] = {
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"skin_mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, 2},
     {"skin_mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, 2},
+    {.name = "area_lights", .lighting = LightingModel::Pbr, .sprites = false, .physical = true, .area = true},
     {.name = "upscale_bilinear", .lighting = LightingModel::Pbr, .sprites = false, .upscale = 1}, // lit_pbr from 60% of the pixels
     {.name = "upscale_edge", .lighting = LightingModel::Pbr, .sprites = false, .upscale = 2},
     {.name = "upscale_temporal", .lighting = LightingModel::Pbr, .sprites = false, .upscale = 3},
@@ -758,6 +760,16 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
             lights.push_back({{rnd() * 24.0f - 12.0f, 0.2f + rnd() * 2.3f, rnd() * 24.0f - 12.0f}, 0.8f + rnd() * 1.0f, {rnd() * 0.9f, rnd() * 0.9f, rnd() * 0.9f}});
         f.lights = lights.data();
         f.lightCount = static_cast<u32>(lights.size());
+        if (shot.area) { // a wide warm panel facing down over the boxes and a tall cool one facing in from the side
+            PointLight panelLight, side;
+            panelLight.position = {-1.5f, 2.6f, 0.0f}, panelLight.direction = {0.0f, -1.0f, 0.0f}, panelLight.range = 7.0f;
+            panelLight.color = {9.0f, 6.0f, 3.0f}, panelLight.areaWidth = 2.5f, panelLight.areaHeight = 1.0f, panelLight.castShadow = true;
+            side.position = {4.0f, 1.2f, 1.0f}, side.direction = {-1.0f, -0.1f, -0.1f}, side.range = 7.0f;
+            side.color = {2.0f, 4.0f, 9.0f}, side.areaWidth = 0.4f, side.areaHeight = 2.0f, side.areaRight = {0.0f, 0.0f, 1.0f};
+            lights = {panelLight, side};
+            f.lights = lights.data();
+            f.lightCount = 2;
+        }
     }
     if (shot.sky) {
         f.proceduralSky.enabled = true;
@@ -1261,7 +1273,7 @@ int main(int argc, char** argv) {
         }
         renderer.setMaterialSurface(ids.roughMaterial, std::strcmp(shot.name, "surface") == 0 ? stripes : std::strcmp(shot.name, "surface_vertex") == 0 ? waves : 0);
         ShadowSettings shadows = renderer.shadows();
-        shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;
+        shadows.localSlots = shot.spot == 3 || shot.spot >= 5 || shot.area ? 6 : 0;
         shadows.sunSoftness = shot.sunSoft ? 1.5f : 0.0f;
         shadows.cascades = shot.cascades ? shot.cascades : 2;
         shadows.cascadeBlend = shot.cascades ? 0.2f : 0.0f;

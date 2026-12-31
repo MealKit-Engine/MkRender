@@ -2,6 +2,7 @@
 
 #include "AnimFile.h"
 #include "CameraClip.h"
+#include "CameraKeys.h"
 
 #include "Assets.h"
 #include "ImportSettings.h"
@@ -449,7 +450,14 @@ private:
         bool playing = false, look = true; // look: the view is the cutscene's camera
         int event = -1;
         char event_name[64] = "";
+        bool keyed = false; // the camera file is one keyed here, and path says its keys
+        CameraPath camera;
+        std::string cameraText; // that file as read
+        int key = -1;
     } m_cut;
+    // The keys of a camera made here, on a track under the events, and what changes them
+    void drawCameraKeys(f32 left, f32 width, f32 span, bool editable);
+    PathKey viewKey(f32 time) const; // where the view is, as a key
     std::vector<std::string> m_cutNames;
     std::vector<AnimFile> m_cutUndo;
     f64 m_cutAt = 0.0;
@@ -462,8 +470,10 @@ private:
         std::string file, error;        // the picked one, relative to assets
         std::vector<CameraClip> clips;
         std::string clip;
+        bool keyed = true; // the camera is keyed here instead of coming from a file
     } m_newCut;
     bool m_cutLook = false; // m_cutKey is the view's camera this frame
+    bool m_cutWas = false;  // and was in the frame that is on the screen
     CameraKey m_cutKey;
     // The events of a state or a cutscene on a track under a ruler. What the mouse asked for; place: 0..1 along the track
     struct EventEdit {

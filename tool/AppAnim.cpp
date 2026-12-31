@@ -573,11 +573,14 @@ void App::loadCutscene() {
     std::error_code timeError;
     const std::filesystem::file_time_type time = file.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(pathOf(file), timeError);
     if (file == m_cut.model && time == m_cut.modelTime) return;
+    if (file != m_cut.model) m_cut.key = -1;
     m_cut.model = file;
     m_cut.modelTime = time;
     m_cut.clips.clear();
     m_cut.error.clear();
     if (!file.empty()) loadCameraClips(file, m_cut.clips, m_cut.error);
+    m_cut.cameraText.clear();
+    m_cut.keyed = !file.empty() && readText(file, m_cut.cameraText) && readCameraPath(m_cut.cameraText, m_cut.camera);
 }
 
 void App::drawNewCutscene() {
@@ -603,16 +606,17 @@ void App::drawNewCutscene() {
     ImGui::SetNextItemWidth(260.0f * dpi);
     ImGui::InputTextWithHint("##name", tr("cutscene name"), m_newCut.name, sizeof(m_newCut.name));
     ImGui::SetNextItemWidth(260.0f * dpi);
-    if (ImGui::BeginCombo("##file", m_newCut.file.empty() ? tr("Camera file (glTF)") : m_newCut.file.c_str())) {
+    if (ImGui::BeginCombo("##file", m_newCut.keyed ? tr("Key the camera here") : m_newCut.file.empty() ? tr("Camera file (glTF)") : m_newCut.file.c_str())) {
+        if (ImGui::Selectable(tr("Key the camera here"), m_newCut.keyed))
+            m_newCut.keyed = true, m_newCut.file.clear(), m_newCut.clip.clear(), m_newCut.clips.clear(), m_newCut.error.clear();
         for (const std::string& file : m_newCut.files)
             if (ImGui::Selectable(file.c_str(), file == m_newCut.file)) {
-                m_newCut.file = file, m_newCut.clip.clear(), m_newCut.clips.clear(), m_newCut.error.clear();
+                m_newCut.keyed = false, m_newCut.file = file, m_newCut.clip.clear(), m_newCut.clips.clear(), m_newCut.error.clear();
                 if (loadCameraClips(utf8Of(pathOf(m_project) / "assets" / pathOf(file)), m_newCut.clips, m_newCut.error) && !m_newCut.clips.empty())
                     m_newCut.clip = m_newCut.clips.front().name;
             }
         ImGui::EndCombo();
     }
-    if (m_newCut.files.empty()) ImGui::TextUnformatted(tr("Export a camera animation from Blender as glTF into assets/models/cutscenes first"));
     if (m_newCut.clips.size() > 1) {
         ImGui::SetNextItemWidth(260.0f * dpi);
         if (ImGui::BeginCombo("##clip", m_newCut.clip.c_str())) {
@@ -630,11 +634,23 @@ void App::drawNewCutscene() {
     const bool taken = !name.empty() && std::filesystem::exists(path, ec);
     if (badName) ImGui::TextColored(mkkit::warning(), "%s", tr("A name has no spaces, slashes or other signs a file name can't have"));
     else if (taken) ImGui::TextColored(mkkit::warning(), "%s", tr("A cutscene of this name exists"));
-    ImGui::BeginDisabled(name.empty() || badName || taken || m_newCut.clips.empty());
+    const std::string keyedFile = "models/cutscenes/" + name + ".gltf";
+    const std::filesystem::path keyedPath = pathOf(m_project) / "assets" / pathOf(keyedFile);
+    const bool fileTaken = m_newCut.keyed && !name.empty() && !badName && std::filesystem::exists(keyedPath, ec);
+    if (fileTaken) ImGui::TextColored(mkkit::warning(), "%s", tr("A camera file of this name exists"));
+    ImGui::BeginDisabled(name.empty() || badName || taken || fileTaken || (!m_newCut.keyed && m_newCut.clips.empty()));
     if (ImGui::Button(tr("Create"))) {
         std::filesystem::create_directories(path.parent_path(), ec);
         const std::string clip = m_newCut.clip.find(' ') == std::string::npos ? m_newCut.clip : std::string();
-        if (writeAnimFile(utf8Of(path), cutsceneNew(m_newCut.file, clip))) {
+        bool camera = true;
+        if (m_newCut.keyed) { // the first key is the view as it is
+            CameraPath keys;
+            keys.fovDegrees = m_fov;
+            setPathKey(keys, viewKey(0.0f));
+            std::filesystem::create_directories(keyedPath.parent_path(), ec);
+            camera = writeAnimFile(utf8Of(keyedPath), cameraPathGltf(keys));
+        }
+        if (camera && writeAnimFile(utf8Of(path), cutsceneNew(m_newCut.keyed ? keyedFile : m_newCut.file, clip))) {
             m_cut.name = name, m_cut.time = 0.0f, m_cut.event = -1, m_cut.playing = false, m_cutAt = 0.0;
             ImGui::CloseCurrentPopup();
         }
@@ -643,12 +659,80 @@ void App::drawNewCutscene() {
     ImGui::EndPopup();
 }
 
+PathKey App::viewKey(f32 time) const {
+    if (m_cutWas) return {time, m_cutKey.position, m_cutKey.rotation}; // with its roll
+    // Turned about y by the yaw, after about x by the pitch: looks along cameraForward()
+    const f32 sy = std::sin(m_yaw * 0.5f), cy = std::cos(m_yaw * 0.5f), sp = std::sin(m_pitch * 0.5f), cp = std::cos(m_pitch * 0.5f);
+    return {time, cameraEye(), {cy * sp, sy * cp, -sy * sp, cy * cp}};
+}
+
+void App::drawCameraKeys(f32 left, f32 width, f32 span, bool editable) {
+    const float dpi = form::dpi(), track = 22.0f * dpi;
+    const mkkit::TimeArea area(left, width, span);
+    ImDrawList& draw = *ImGui::GetWindowDrawList();
+    const float top = ImGui::GetCursorScreenPos().y;
+    draw.AddRectFilled(ImVec2(left, top), ImVec2(left + width, top + track), ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f * dpi);
+    CameraPath camera = m_cut.camera;
+    bool changed = false;
+    ImGui::PushID("keys");
+    for (int i = 0; i < static_cast<int>(camera.keys.size()); ++i) {
+        const PathKey& key = m_cut.camera.keys[static_cast<size_t>(i)];
+        const float x = area.xOf(key.time), half = 7.0f * dpi;
+        ImGui::PushID(i);
+        ImGui::SetCursorScreenPos(ImVec2(x - half, top));
+        ImGui::InvisibleButton("##key", ImVec2(half * 2.0f, track));
+        if (ImGui::IsItemActivated()) m_cut.key = i, m_cut.playing = false, m_cut.time = key.time, m_cut.look = true;
+        const bool moved = std::fabs(ImGui::GetIO().MousePos.x - ImGui::GetIO().MouseClickedPos[0].x) > 3.0f * dpi;
+        if (editable && ImGui::IsItemActive() && moved) // shown where the mouse is; written when it is let go
+            draw.AddLine(ImVec2(ImGui::GetIO().MousePos.x, top), ImVec2(ImGui::GetIO().MousePos.x, top + track), ImGui::GetColorU32(ImGuiCol_Text));
+        if (editable && ImGui::IsItemDeactivated() && moved) {
+            PathKey to = key;
+            to.time = pathFrameTime(area.mouseTime());
+            camera.keys.erase(camera.keys.begin() + i);
+            m_cut.key = setPathKey(camera, to), m_cut.time = to.time, changed = true;
+        }
+        mkkit::keyMark(draw, ImVec2(x, top + track * 0.5f), half, ImGui::GetColorU32(mkkit::accent()),
+                       m_cut.key == i || ImGui::IsItemHovered() ? ImGui::GetColorU32(ImGuiCol_Text) : 0);
+        ImGui::PopID();
+        if (changed) break;
+    }
+    ImGui::PopID();
+    area.playhead(m_cut.time, top, top + track, ImGui::GetColorU32(ImGuiCol_Text));
+    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetWindowPos().x + ImGui::GetStyle().WindowPadding.x, top + track + ImGui::GetStyle().ItemSpacing.y));
+    ImGui::Dummy(ImVec2(0, 0));
+
+    ImGui::BeginDisabled(!editable || m_view2d);
+    if (ImGui::Button(tr("Key from view"))) m_cut.key = setPathKey(camera, viewKey(m_cut.time)), changed = true;
+    ImGui::SetItemTooltip("%s", tr("Fly the view where the camera should be, pick the time on the ruler, then add the key"));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(camera.keys.size() < 2 || m_cut.key < 0 || m_cut.key >= static_cast<int>(camera.keys.size()));
+    if (ImGui::Button(tr("Remove key"))) camera.keys.erase(camera.keys.begin() + m_cut.key), m_cut.key = -1, changed = true;
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Checkbox(tr("Smooth"), &camera.smooth)) changed = true;
+    static f32 held = 0.0f; // written when the drag is done
+    static bool holding = false;
+    f32 fov = holding ? held : camera.fovDegrees;
+    form::label(tr("Field of view"));
+    if (ImGui::DragFloat("##fov", &fov, 0.2f, 5.0f, 150.0f, "%.0f")) held = fov, holding = true;
+    if (ImGui::IsItemDeactivatedAfterEdit()) camera.fovDegrees = std::clamp(fov, 5.0f, 150.0f), changed = true;
+    if (ImGui::IsItemDeactivated()) holding = false;
+    ImGui::EndDisabled();
+
+    if (!changed || camera.keys.empty()) return;
+    const std::string text = cameraPathGltf(camera);
+    if (text == m_cut.cameraText) return;
+    const AnimFile before{m_cut.model, m_cut.cameraText};
+    if (writeAnimFile(before.path, text)) m_cutUndo.push_back(before), m_cutAt = 0.0, m_cut.model.clear(); // read again
+}
+
 void App::drawCutscene() {
+    m_cutWas = m_cutLook;
     m_cutLook = false;
     if (!m_showCutscene) return;
     const float dpi = form::dpi();
     const ImGuiViewport* screen = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(ImVec2(560.0f * dpi, 330.0f * dpi), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(600.0f * dpi, 420.0f * dpi), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(screen->GetCenter().x, screen->WorkPos.y + screen->WorkSize.y - 40.0f * dpi), ImGuiCond_FirstUseEver, ImVec2(0.5f, 1.0f));
     if (!ImGui::Begin((std::string(tr("Cutscene")) + "###Cutscene").c_str(), &m_showCutscene, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking)) {
         ImGui::End();
@@ -656,7 +740,7 @@ void App::drawCutscene() {
     }
     loadCutscene();
     if (m_cut.name.empty()) {
-        ImGui::TextWrapped("%s", tr("This project has no cutscenes. One plays the animated camera of a glTF file."));
+        ImGui::TextWrapped("%s", tr("This project has no cutscenes. One plays a camera move, keyed here or animated in a glTF file."));
         ImGui::BeginDisabled(m_coedit.joined());
         drawNewCutscene();
         ImGui::EndDisabled();
@@ -684,6 +768,8 @@ void App::drawCutscene() {
     f32 length = clip ? clip->duration : 0.0f;
     for (const AnimFileEvent& e : events.events) length = std::max(length, e.at);
     length = std::max(length, 1.0f);
+    const bool keyed = m_cut.keyed && !m_view2d;
+    const f32 span = keyed ? length + 3.0f : length; // room to put the next key after the last one
 
     ImGui::SameLine();
     if (ImGui::Button(m_cut.playing ? tr("Pause") : tr("Play"))) {
@@ -703,25 +789,26 @@ void App::drawCutscene() {
     else if (!clip) ImGui::TextColored(mkkit::warning(), "%s", tr("The camera file or its animation is missing"));
 
     const float left = ImGui::GetCursorScreenPos().x + 8.0f * dpi, width = std::max(ImGui::GetContentRegionAvail().x - 16.0f * dpi, 40.0f);
-    const mkkit::TimeArea area(left, width, length);
+    const mkkit::TimeArea area(left, width, span);
     const float top = ImGui::GetCursorScreenPos().y, ruler = 22.0f * dpi, track = 28.0f * dpi;
     if (area.ruler("##ruler", top, ruler, top + ruler + track, tr("Drag to look at a moment"))) {
         m_cut.playing = false;
-        m_cut.time = std::clamp(area.mouseTime(), 0.0f, length);
+        m_cut.time = std::clamp(area.mouseTime(), 0.0f, span);
     }
     const bool editable = !m_coedit.joined();
     std::string changed;
-    const EventEdit edit = eventTrack(events.events, 1.0f, left, top + ruler, width, length, editable, m_cut.time, length, m_cut.playing, m_cut.event, m_cut.event_name);
+    const EventEdit edit = eventTrack(events.events, 1.0f, left, top + ruler, width, span, editable, m_cut.time, span, m_cut.playing, m_cut.event, m_cut.event_name);
     const char* name = animEventName(m_cut.event_name) ? m_cut.event_name : "Whoosh";
     if (edit.kind == EventEdit::Add) {
-        changed = cutsceneAddEvent(m_cut.text, edit.place * length, name);
+        changed = cutsceneAddEvent(m_cut.text, edit.place * span, name);
         m_cut.event = static_cast<int>(events.events.size());
     } else if (edit.kind == EventEdit::Move) {
-        changed = cutsceneSetEvent(m_cut.text, static_cast<size_t>(edit.index), edit.place * length, events.events[static_cast<size_t>(edit.index)].name);
+        changed = cutsceneSetEvent(m_cut.text, static_cast<size_t>(edit.index), edit.place * span, events.events[static_cast<size_t>(edit.index)].name);
     }
     area.playhead(m_cut.time, top, top + ruler + track, ImGui::GetColorU32(ImGuiCol_Text));
     ImGui::SetCursorScreenPos(ImVec2(ImGui::GetWindowPos().x + ImGui::GetStyle().WindowPadding.x, top + ruler + track + ImGui::GetStyle().ItemSpacing.y));
     ImGui::Dummy(ImVec2(0, 0));
+    if (keyed) drawCameraKeys(left, width, span, editable);
 
     const bool picked = m_cut.event >= 0 && m_cut.event < static_cast<int>(events.events.size());
     ImGui::BeginDisabled(!editable);
@@ -741,7 +828,7 @@ void App::drawCutscene() {
     ImGui::BeginDisabled(m_cutUndo.empty());
     if (ImGui::Button(tr("Undo cutscene change")) && writeAnimFile(m_cutUndo.back().path, m_cutUndo.back().text)) {
         m_cutUndo.pop_back();
-        m_cut.event = -1, m_cutAt = 0.0;
+        m_cut.event = -1, m_cut.key = -1, m_cutAt = 0.0, m_cut.model.clear();
     }
     ImGui::EndDisabled();
 

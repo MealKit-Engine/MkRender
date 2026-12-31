@@ -663,7 +663,7 @@ std::vector<KindInfo> builtinKindList() {
     KindInfo decal = k(kKindDecal, "Decal", false, true, true); // engine scene::DecalFields
     decal.fields = {field("image", "string", "", "Picture (PNG relative to assets)"), field("tint", "color", "#FFFFFF", "Tint"),
                     field("opacity", "float", "1", "Opacity (0..1)"), field("order", "int", "0", "Order (where decals overlap the higher one is on top)"),
-                    field("fadeDistance", "float", "0", "Fades out at this distance from the camera (m, 0 = never)")};
+                    field("fadeDistance", "float", "0", "Fades out at this distance from the camera (m, 0: never)")};
     return {k(kKindSolid, "Solid box", false, false, false),       k(kKindDecoration, "Decoration (no collision)", false, false, true),
             k(kKindSpawn, "Spawn point", true, false, false),      k(kKindProbe, "Reflection probe", false, true, true),
             light,                                                k(kKindReverb, "Reverb zone", false, true, true),

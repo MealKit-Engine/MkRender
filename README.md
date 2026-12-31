@@ -104,6 +104,8 @@ A project's particle shader (`shaders/ParticleSurface.hlsli`, one function `surf
 
 **Import settings**: the Inspector also has **Import scale**, **Far-away versions** and **Texture size** for the object's model; a picture in the Assets window has **Texture size in models** in its menu (for pictures a .gltf refers to by file). Both are kept in the same `.import` file, and a game shows them once it is built with an engine that reads them.
 
+**Comparing objects**: **Pin** in the Inspector (or View > Compare Objects) shows up to four pinned objects side by side with the selected one. Differences are highlighted, values can be typed, and a cell's menu copies it to the selected object.
+
 **Collision shape of a model**: select an object with a model and pick **Collision** in the Inspector: convex hull, box, sphere, capsule, triangle mesh, none, or boxes, spheres and capsules placed by hand with numbers (model space meters). It is saved at once in `<model file>.import` next to the model, for every object that uses it, and renaming, moving or deleting the model in the Assets window takes that file along. The game follows it where its code makes bodies with `asset::createModelBody` (games made from the current templates do).
 
 **Camera preview**: select a virtual camera and a small window in the view's corner shows what it sees when the game starts (its body kind, targets, distance, angles and fov, as the engine places it; without player input, walls or blending). A camera that follows the player is shown with the player at the first spawn point. [View] > Camera preview switches it off.

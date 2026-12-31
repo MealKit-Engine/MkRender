@@ -977,3 +977,13 @@ Tint = 색조
 Opacity (0..1) = 불투명도 (0~1)
 Order (where decals overlap the higher one is on top) = 순서 (데칼이 겹치면 높은 쪽이 위)
 Fades out at this distance from the camera (m, 0 = never) = 카메라에서 이 거리만큼 멀어지면 사라짐 (m, 0 = 안 사라짐)
+
+# Compare Objects
+Compare Objects = 오브젝트 비교
+Pin = 고정
+Unpin = 고정 해제
+Shows this object in Compare Objects, next to the selected one = 오브젝트 비교 창에서 선택한 오브젝트와 나란히 보여요
+Pin an object in the Inspector to compare it with others. = 다른 오브젝트와 비교하려면 인스펙터에서 고정해요.
+Selected: %s = 선택: %s
+Not a value of this property: %s = 이 속성에 넣을 수 없는 값이에요: %s
+Copy to the selected object = 선택한 오브젝트에 복사

@@ -211,6 +211,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Layers")),
         window(trn("Side Views")),
         window(trn("History")),
+        {.name = trn("Compare Objects"), .run = [this] { m_showCompare = !m_showCompare; }, .section = trn("View")},
         {.name = trn("Check all scenes and prefabs"), .enabled = project, .run = [this] { checkProject(); }, .section = trn("View")},
         {.name = trn("Animation"), .enabled = project, .run = [this] { m_showAnim = !m_showAnim; }, .section = trn("View")},
         {.name = trn("Cutscene"), .enabled = project, .run = [this] { m_showCutscene = !m_showCutscene; }, .section = trn("View")},
@@ -509,6 +510,7 @@ void App::drawMenu() {
             c.menuItem("Bake navmesh");
             if (navBaking() && ImGui::MenuItem(tr("Cancel navmesh bake"))) cancelNavBake();
             c.menuItem("Grading capture");
+            c.menuItem("Compare Objects", m_showCompare);
             c.menuItem("Check all scenes and prefabs", false, glyph(kIconCheckAll));
             c.menuItem("Animation", m_showAnim);
             c.menuItem("Cutscene", m_showCutscene);

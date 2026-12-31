@@ -53,6 +53,7 @@ inline constexpr u32 kThumbSize = 96; // asset thumbnails (pixels)
 inline constexpr u32 kSheetSize = 256; // sprite slicer picture (pixels)
 inline constexpr u32 kLookSize = 768;  // Look Dev image (pixels, square)
 inline constexpr const char* kDragEntity = "MKR_ENTITY";
+inline constexpr const char* kDragMaterial = "MKR_MATERIAL"; // a `material` field value (AppMaterials.cpp)
 inline constexpr const char* kDragAsset = mkkit::kAssetPayload; // fields of the kit take it, and other tools (mkkit/AssetDrag.h)
 // Glyphs from engine docs/TOOL_DESIGN.md section 2 (Fluent UI System Icons, names in comments)
 inline constexpr const char* kIconAdd = "\xEF\x84\x89";     // add

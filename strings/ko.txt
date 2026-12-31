@@ -1001,3 +1001,18 @@ Delete attach point = 부착 지점 삭제
 Saved next to the model. Game code asks for it by name; the model held here is only a preview. = 모델 옆에 저장해요. 게임 코드는 이름으로 찾아요. 여기 든 모델은 미리보기예요.
 Fog = 안개
 The scene's fog in this view. Turn it off to see a large scene while editing; the game is not changed = 이 화면의 씬 안개예요. 큰 씬을 편집할 때 끄면 잘 보여요. 게임은 바뀌지 않아요
+
+# Material Library
+Material Library = 재질 라이브러리
+Open a project to see its materials. = 프로젝트를 열면 재질이 보여요.
+Search materials = 재질 검색
+Use the model's own material = 모델 재질 사용
+Takes the material off the selected objects = 선택한 오브젝트에서 바꾼 재질을 빼요
+Select objects using this = 사용 오브젝트 선택
+No model of the project has a named material. = 이름 있는 재질을 가진 모델이 프로젝트에 없어요.
+Put %s on an object = %s 오브젝트에 입히기
+Double-click: put it on the selection. Or drag it onto an object = 더블클릭하면 선택한 오브젝트에 입혀요. 오브젝트에 끌어 놓아도 돼요
+Put on the selection = 선택에 입히기
+Select objects with a model to put a material on = 재질을 입힐 모델 오브젝트를 선택하세요
+%u objects have their model's own material again = 오브젝트 %u개를 모델 재질로 되돌렸어요
+%s: put on %u objects = %s: 오브젝트 %u개에 입혔어요

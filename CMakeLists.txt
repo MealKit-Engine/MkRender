@@ -19,9 +19,14 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.51.0 LANGUAGES C CXX)
+project(mkrender VERSION 0.51.1 LANGUAGES C CXX)
 
-set(MKRHI_BACKEND "DX12" CACHE STRING "mkrhi graphics backend (DX12, Vulkan or WebGPU)")
+if(WIN32)
+    set(mkrhi_default_backend DX12)
+else()
+    set(mkrhi_default_backend Vulkan)
+endif()
+set(MKRHI_BACKEND "${mkrhi_default_backend}" CACHE STRING "mkrhi graphics backend (DX12, Vulkan or WebGPU)")
 set_property(CACHE MKRHI_BACKEND PROPERTY STRINGS DX12 Vulkan WebGPU)
 option(MKRENDER_OBJECT_LIBRARIES "Build OBJECT libraries instead of STATIC" OFF)
 option(MKRENDER_DEBUG_VIEWS "Build the editor-only view modes (DebugView::BaseColor and later: their shader variant and code); OFF for shipping builds" ON)

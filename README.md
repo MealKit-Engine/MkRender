@@ -204,7 +204,7 @@ Options for a host project that adds it with `add_subdirectory`:
 
 | Variable | Meaning |
 |---|---|
-| `MKRHI_BACKEND` | `DX12` (default) or `Vulkan` |
+| `MKRHI_BACKEND` | `DX12` (default on Windows) or `Vulkan` (default elsewhere) |
 | `MKRHI_VULKAN_INCLUDE_DIRS` | Vulkan headers, volk and VMA folders (default: the copies in `third_party/`; volk loads `vulkan-1` at run time, no SDK needed) |
 | `MKRHI_IMGUI_TARGET` | a Dear ImGui target with the matching backend: builds `mkrhi::imgui*` for debug UI. Only its include folders are used; the host links ImGui |
 | `MKRHI_TRACY_TARGET` | a Tracy target: GPU frame zones on DX12 when it defines `TRACY_ENABLE` |

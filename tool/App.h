@@ -792,6 +792,7 @@ private:
     ProjectLook m_look;
     bool m_gameLook = true;    // View > Game look
     bool m_lensEffects = false; // View > Depth of field and motion blur
+    bool m_showFog = true;     // View > Fog: the scene's fog, off to see a large scene while editing
     std::filesystem::file_time_type m_lookTime{}, m_rampTime{};
     f64 m_lookCheck = 0.0;
     void readLook();  // from the project file, with its lighting model

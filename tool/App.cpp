@@ -715,6 +715,7 @@ void App::loadPrefs() {
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
         else if (key == "gameLook") m_gameLook = value != "false";
         else if (key == "lensEffects") m_lensEffects = value == "true";
+        else if (key == "fog") m_showFog = value != "false";
         else if (key == "alignNormal") m_alignNormal = value != "false";
         else if (key == "linkSavedPrefab") m_linkSaved = value != "false";
         else if (key == "thumbnails") m_showThumbs = value != "false";
@@ -737,7 +738,7 @@ void App::savePrefs() const {
         << "\nsnapScale " << floatText(m_snapScale) << "\nautosaveMinutes " << floatText(m_autosaveMinutes)
         << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false")
         << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false")
-        << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
+        << "\nfog " << (m_showFog ? "true" : "false") << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
     for (const std::string& folder : m_closedFolders) out << "closedFolder " << folder << "\n";
     for (const std::string& section : m_closedSections) out << "closedSection " << section << "\n";
     for (const std::string& kind : m_hiddenIcons) out << "hiddenIcon " << kind << "\n";
@@ -1242,6 +1243,7 @@ FrameParams App::frameParams(bool areas) const {
         applyPostAreas(p, sorted);
     }
     if (areas && m_gameLook) applyGiVolumes(p, m_giVolumes);
+    if (!m_showFog || !m_gameLook) p.fogDensity = p.heightFogDensity = 0.0f; // after the post areas, which can set both
     return p;
 }
 

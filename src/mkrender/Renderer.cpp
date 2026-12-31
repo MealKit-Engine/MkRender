@@ -886,13 +886,14 @@ struct Renderer::Impl {
     struct NormalDraw {
         MeshId mesh;
         u32 offset, count, lightOffset; // the instances and picks of the main draw (the same ring offsets)
+        u32 palette = 0, vertexOffsets = ~0u; // skinned meshes (screen space GI only)
         u32 args = ~0u; // drawn by drawGpuCulled: the arguments' offset; offset and lightOffset are in gpuCullBuffer
     };
     bool ssr = false;
     f32 ssrIntensity = 1.0f, ssrDistance = 20.0f, ssrRoughMax = 0.6f;
     std::vector<NormalDraw> normalDraws;
-    mkrhi::Pipeline ssrNormal, ssrMarch, ssrComposite;
-    mkrhi::PipelineDesc ssrNormalDesc, ssrMarchDesc, ssrCompositeDesc;
+    mkrhi::Pipeline ssrNormal, ssrNormalSkin, ssrMarch, ssrComposite;
+    mkrhi::PipelineDesc ssrNormalDesc, ssrNormalSkinDesc, ssrMarchDesc, ssrCompositeDesc;
     mkrhi::RenderTarget ssrNormalT, ssrHitT, ssrOut;
     u32 ssrSize[2] = {};
     // Screen space traced GI (setScreenSpaceGi, shaders/Ssgi.hlsl). Uses the SSR normal pass's draw list (normalDraws)
@@ -908,7 +909,7 @@ struct Renderer::Impl {
     SsgiPush ssgiPush;
     void destroySsgiTargets();
     bool prepareSsgi(u32 w, u32 h);  // outside any target: targets and constants
-    void drawNormalPass(mkrhi::RenderTarget target, u32 mode, u32 depthTexture); // normalDraws again (mode: Forward.hlsl PSNormal)
+    void drawNormalPass(mkrhi::RenderTarget target, u32 mode, u32 depthTexture, bool skinned); // normalDraws again (mode: Forward.hlsl PSNormal)
     void traceSsgi();                // inside the scene's depth read
     void resolveSsgi();              // after the scene target is finished: sets mainChain.display
     u32 shadowCascades = 0;                    // this frame (0 = not drawn)
@@ -1207,6 +1208,7 @@ struct Renderer::Impl {
             {"Forward.hlsl", &velObj, &velObjDesc, "VSVelocity", "PSVelocityObj", ""},
             {"Forward.hlsl", &velObjSkin, &velObjSkinDesc, "VSVelocity", "PSVelocityObj", "SKINNED=1"},
             {"Forward.hlsl", &ssrNormal, &ssrNormalDesc, "VSMain", "PSNormal", ""},
+            {"Forward.hlsl", &ssrNormalSkin, &ssrNormalSkinDesc, "VSMain", "PSNormal", "SKINNED=1"},
             {"Ssr.hlsl", &ssrMarch, &ssrMarchDesc, "VSMain", "PSMarch", ""},
             {"Ssr.hlsl", &ssrComposite, &ssrCompositeDesc, "VSMain", "PSComposite", ""},
             {"Ssgi.hlsl", &ssgiDepth, &ssgiDepthDesc, "VSMain", "PSDepth", ""},
@@ -1633,6 +1635,8 @@ bool Renderer::init(const RendererDesc& desc) {
     m->ssrNormalDesc.target = mkrhi::Target::Overlay;
     m->ssrNormalDesc.cullBack = false;
     m->ssrNormal = m->device.createPipeline(m->ssrNormalDesc);
+    m->ssrNormalSkinDesc = skinnedDesc(m->ssrNormalDesc, skinVS);
+    m->ssrNormalSkin = m->device.createPipeline(m->ssrNormalSkinDesc);
     ao = m->ssaoAoDesc;
     ao.vs = {g_SsrVS, sizeof(g_SsrVS)};
     ao.ps = {g_SsrMarchPS, sizeof(g_SsrMarchPS)};
@@ -3589,7 +3593,7 @@ void Renderer::Impl::resolveScene() {
         cmd.beginDepthRead(mainChain.scene);
         if (ssgiActive) traceSsgi();
         if (resolveSsr) {
-            drawNormalPass(ssrNormalT, 0, ssrPush.depthTexture); // the surfaces' normal, roughness and metalness (zero = no surface)
+            drawNormalPass(ssrNormalT, 0, ssrPush.depthTexture, false); // the surfaces' normal, roughness and metalness (zero = no surface)
             cmd.beginTarget(ssrHitT, nullptr, 0.0f);
             cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
             cmd.setPipeline(ssrMarch);
@@ -3979,8 +3983,8 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
             return;
         }
     }
-    if ((ssr || ssgi) && !inOffscreen && !sceneResolved && !mesh.skinned && !mesh.blend && normalDraws.size() < kMaxNormalDraws)
-        normalDraws.push_back({meshId, static_cast<u32>(offset), count, static_cast<u32>(lightOffset)}); // SSR normal pass: the same instances again
+    if ((ssr || ssgi) && !inOffscreen && !sceneResolved && (!mesh.skinned || ssgi) && !mesh.blend && normalDraws.size() < kMaxNormalDraws)
+        normalDraws.push_back({meshId, static_cast<u32>(offset), count, static_cast<u32>(lightOffset), paletteOffset, vertexOffsets}); // SSR normal pass: the same instances again
     mkrhi::CommandList& cmd = device.cmd();
     ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(offset),
                      static_cast<u32>(debugView), static_cast<u32>(lightOffset)};
@@ -4267,7 +4271,7 @@ void Renderer::Impl::drawGpuList(const GpuCulledMesh& culled, const GpuCullRecor
         stats.drawCalls += 1;
     }
     if ((ssr || ssgi) && !sceneResolved && normalDraws.size() < kMaxNormalDraws)
-        normalDraws.push_back({culled.mesh, r.outInstances, r.count, push.lightOffset, r.args});
+        normalDraws.push_back({culled.mesh, r.outInstances, r.count, push.lightOffset, 0, ~0u, r.args});
 }
 
 void Renderer::drawGpuCulled(MeshId meshId) {
@@ -4705,19 +4709,23 @@ void Renderer::Impl::destroySsgiTargets() {
     ssgiSize[0] = ssgiSize[1] = 0;
 }
 
-void Renderer::Impl::drawNormalPass(mkrhi::RenderTarget target, u32 mode, u32 depthTexture) {
+void Renderer::Impl::drawNormalPass(mkrhi::RenderTarget target, u32 mode, u32 depthTexture, bool skinned) {
     mkrhi::CommandList& cmd = device.cmd();
-    cmd.beginTarget(target, nullptr, 0.0f);
+    const f32 empty[4] = {}; // no surface: without it, what moved away since the last frame would stay
+    cmd.beginTarget(target, empty, 0.0f);
     cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
-    cmd.setPipeline(ssrNormal);
-    bool culledBound = false;
+    u32 bound = ~0u; // 0 static, 1 GPU culled, 2 skinned
     for (const NormalDraw& d : normalDraws) {
         const GpuMesh& mesh = meshes[d.mesh];
-        if (culledBound != (d.args != ~0u)) culledBound = !culledBound, cmd.setPipeline(culledBound ? ssrNormalCulled : ssrNormal);
+        if (mesh.skinned && !skinned) continue;
+        const u32 kind = mesh.skinned ? 2 : d.args != ~0u ? 1 : 0;
+        if (bound != kind) cmd.setPipeline(kind == 2 ? ssrNormalSkin : kind == 1 ? ssrNormalCulled : ssrNormal), bound = kind;
+        const bool culledBound = kind == 1;
         ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), d.offset, depthTexture, d.lightOffset};
         push.highlight = mode;
-        if (culledBound) push.paletteOffset = device.bufferIndex(gpuCullBuffer);
+        push.paletteOffset = culledBound ? device.bufferIndex(gpuCullBuffer) : d.palette;
         mesh.setBox(push);
+        if (mesh.skinned) push.setOffsets(d.vertexOffsets);
         cmd.pushConstants(&push, sizeof(push));
         cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
         cmd.setIndexBuffer(mesh.indexBuffer);
@@ -4728,7 +4736,7 @@ void Renderer::Impl::drawNormalPass(mkrhi::RenderTarget target, u32 mode, u32 de
         }
         cmd.drawIndexed(mesh.indexCount, d.count);
         stats.drawCalls += 1;
-        if (drawMoved(mesh, push, d.count, [](const SurfaceShader& s) { return s.normal; })) cmd.setPipeline(ssrNormal);
+        if (!mesh.skinned && drawMoved(mesh, push, d.count, [](const SurfaceShader& s) { return s.normal; })) bound = ~0u;
     }
     cmd.endTarget(target);
 }
@@ -4778,9 +4786,9 @@ bool Renderer::Impl::prepareSsgi(u32 w, u32 h) {
 void Renderer::Impl::traceSsgi() {
     mkrhi::CommandList& cmd = device.cmd();
     const u32 depth = device.depthTextureIndex(mainChain.scene);
-    drawNormalPass(ssgiNormalT, 0, depth);
-    drawNormalPass(ssgiAlbedoT, 1, depth);
-    drawNormalPass(ssgiAmbientT, 2, depth);
+    drawNormalPass(ssgiNormalT, 0, depth, true);
+    drawNormalPass(ssgiAlbedoT, 1, depth, true);
+    drawNormalPass(ssgiAmbientT, 2, depth, true);
     ViewHistory& hist = history();
     SsgiPush push = ssgiPush;
     push.textures[0] = depth;

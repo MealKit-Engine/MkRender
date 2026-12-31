@@ -795,6 +795,7 @@ void App::updateBadges() {
             const ModelEntry& m = m_assets.model(e.model);
             if (!m.ok) add(true, trf("Model %s: %s", e.model.c_str(), m.error.c_str()));
             else if (!m.warnings.empty()) add(false, e.model + ": " + m.warnings.front());
+            if (const std::string problem = m_assets.materialError(e.model, e.field("material")); !problem.empty()) add(false, problem);
         }
         if (e.is(kKindSprite)) {
             const std::string image = spriteSheet(e).image;

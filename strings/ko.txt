@@ -894,3 +894,7 @@ Add capsule = 캡슐 추가
 Undo collision change = 충돌 변경 되돌리기
 Show collision shapes = 충돌 모양 보기
 %s stayed where it was: there is one at the new place already = 새 위치에 이미 파일이 있어 %s 파일은 그대로 두었어요
+(the model's own) = (모델 그대로)
+Material name = 머티리얼 이름
+%s has no named materials = %s에는 이름 있는 머티리얼이 없어요
+A material of any model replaces the model's materials, in the view and in the game = 다른 모델의 머티리얼 하나로 이 모델의 머티리얼을 바꿔요. 뷰와 게임에 똑같이 보여요

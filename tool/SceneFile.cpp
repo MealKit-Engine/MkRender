@@ -690,6 +690,17 @@ const KindInfo* findKind(const std::string& name) {
     return nullptr;
 }
 
+std::string materialFile(const std::string& material, std::string* name) {
+    for (const std::string mark : {".glb#", ".gltf#"}) {
+        const size_t at = material.find(mark);
+        if (at == std::string::npos) continue;
+        const size_t hash = at + mark.size() - 1;
+        if (name) *name = material.substr(hash + 1);
+        return material.substr(0, hash);
+    }
+    return {};
+}
+
 const KindField* findKindField(const std::string& kind, const std::string& path) {
     const KindInfo* k = findKind(kind);
     if (!k) return nullptr;

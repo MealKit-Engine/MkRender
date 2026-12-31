@@ -512,6 +512,7 @@ private:
     // Distance to e's surface, -1 if missed: a model's triangles, terrain heights, the box of everything else. posed: a skinned model
     // as its animation shows it now, else its box
     f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false, Vec3* normal = nullptr); // normal: of the surface, towards the eye
+    void drawMaterialPicker(Entity& e, const std::string& model); // the Inspector's `material` rows
     const std::vector<BoneMatrix>& posePalette(const Entity& e, const ModelEntry& model); // the skin as drawn now
     bool raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance, Vec3* normal = nullptr); // nearest solid surface (not markers, areas, scatter, sprites)
 

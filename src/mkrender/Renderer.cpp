@@ -58,6 +58,9 @@
 #include "g_PostVS.h"
 #include "g_SsaoAoPS.h"
 #include "g_SsaoBlurPS.h"
+#ifndef MKRHI_BACKEND_WEBGPU
+#include "g_AutoExposureCS.h"
+#endif
 #include "g_DofCocPS.h"
 #include "g_FogApplyPS.h"
 #include "g_ProbeGiCS.h"
@@ -352,6 +355,16 @@ struct ContactPush {
     f32 params[4] = {}; // ray length, strength, thickness
 };
 static_assert(sizeof(ContactPush) == 48);
+
+// shaders/AutoExposure.hlsl AutoExposurePush
+struct AutoExposurePush {
+    u32 source = 0, outBuffer = 0, offset = 0, reset = 0;
+    f32 region[4] = {};
+    f32 minEv = 0.0f, maxEv = 0.0f, blendBright = 0.0f, blendDark = 0.0f, low = 0.0f, high = 0.0f, pad = 0.0f;
+};
+static_assert(sizeof(AutoExposurePush) <= mkrhi::Device::kPushConstantBytes);
+constexpr u32 kPostAutoExposure = 32u;     // Post.hlsl
+constexpr u32 kAutoExposureBytes = 16;     // per view in autoExposureBuffer
 
 // shaders/Taa.hlsl TaaPush (push constants, 64 bytes)
 struct TaaPush {
@@ -796,6 +809,13 @@ struct Renderer::Impl {
         PostChain chain;
     };
     std::vector<Offscreen> offscreen; // by RenderTarget::id
+    // Automatic exposure (PostParams::autoExposure): each view's value lives in the buffer, written by a compute pass, read by the uber pass
+    mkrhi::Pipeline autoExposureCs;
+    mkrhi::Buffer autoExposureBuffer;
+    u64 exposureFrame[kMaxViews] = {}; // frameSerial the view was last metered in (another one than the previous frame: start over)
+    f32 exposureTime[kMaxViews] = {};  // FrameParams::time then
+    bool autoExposureOn = false;       // runPost: the main chain's view being sent to post has a value
+    void meterExposure(const PostParams& post, const f32 rect[4], f32 scale);
     mkrhi::Pipeline bloomDown, bloomUp, uber;
     mkrhi::PipelineDesc bloomDownDesc, bloomUpDesc, uberDesc;
     PostOptions postOptions;
@@ -1220,6 +1240,9 @@ bool Renderer::init(const RendererDesc& desc) {
     deviceDesc.pipelineCache = desc.pipelineCache;
     if (!m->device.init(deviceDesc)) return false;
     m->cullPipeline = m->device.createComputePipeline({{g_LightCullCS, sizeof(g_LightCullCS)}}); // empty where compute is not available
+#ifndef MKRHI_BACKEND_WEBGPU // its three storage buffer slots are taken (light clusters, probe volume)
+    m->autoExposureCs = m->device.createComputePipeline({{g_AutoExposureCS, sizeof(g_AutoExposureCS)}});
+#endif
 
     // Style presets: all three lighting models + the outline pipeline are built here (once during loading, so no unseen combination appears during play)
     mkrhi::PipelineDesc forward;
@@ -1980,6 +2003,8 @@ void Renderer::setProbeGi(bool enabled, Vec3 center, Vec3 halfExtent, u32 probes
     m->giBlend = std::clamp(blend, 0.02f, 1.0f);
     if (m->giOn && !m->inFrame) m->ensureGi();
 }
+
+bool Renderer::autoExposureSupported() const { return m && m->autoExposureCs; }
 
 bool Renderer::probeGiSupported() const { return softParticlesSupported() && m && m->giCs; }
 
@@ -2962,8 +2987,9 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     const f32 effects[4] = {postOptions.filmGrain ? std::clamp(post.grain, 0.0f, 1.0f) : 0.0f,
                             postOptions.chromaticAberration ? std::clamp(post.chromaticAberration, 0.0f, 0.1f) : 0.0f,
                             std::fmod(time, 64.0f), std::clamp(resolution.sharpness, 0.0f, 1.0f)};
+    const bool metered = &chain == &mainChain && autoExposureOn && post.autoExposure && tone;
     const u32 flags = (tone ? kPostToneMap | kPostDither | (postOptions.antiAliasing ? kPostFxaa : 0u) | (post.punchy ? kPostPunchy : 0u) : 0u) |
-                      (sharpen ? kPostSharpen : 0u);
+                      (sharpen ? kPostSharpen : 0u) | (metered ? kPostAutoExposure : 0u);
     const u32 postTextures[4] = {bloomReady ? device.textureIndex(device.renderTargetTexture(chain.bloom[0])) : kNoTexture,
                              tone && (lut != 0 || postOptions.colorBlind != ColorBlindMode::Off) ? device.textureIndex(luts[lut].texture)
                                                                                                  : kNoTexture,
@@ -2971,6 +2997,10 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     const f32 bloomColor[4] = {post.bloomTint.x, post.bloomTint.y, post.bloomTint.z, std::max(post.bloomThreshold, 0.0f)};
     const f32 sceneSize[4] = {w, h, scale / w, scale / h};
     if (!output && tone && hdrFrame()) pc.display[0] = std::max(hdrPeak() / hdr.paperWhite, 1.0f);
+    if (metered) {
+        pc.display[1] = static_cast<f32>(device.bufferIndex(autoExposureBuffer));
+        pc.display[2] = static_cast<f32>(view * kAutoExposureBytes);
+    }
     chain.exposureScale = exposure[0];
     chain.sampleScale = scale;
     std::memcpy(pc.exposure, exposure, sizeof(exposure));
@@ -3047,6 +3077,39 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     stats.drawCalls += 1;
     if (output) cmd.endTarget(output);
     if (timed) endPass();
+}
+
+// Before the post pass of a main view: moves its exposure toward the scene's (compute, outside the render passes)
+void Renderer::Impl::meterExposure(const PostParams& post, const f32 rect[4], f32 scale) {
+    autoExposureOn = false;
+    if (!post.autoExposure || !post.toneMapping || !autoExposureCs) return;
+    if (!autoExposureBuffer) autoExposureBuffer = device.createStorageBuffer(static_cast<u64>(kMaxViews) * kAutoExposureBytes);
+    if (!autoExposureBuffer) return;
+    mkrhi::CommandList& cmd = device.cmd();
+    const bool reset = exposureFrame[view] == 0 || exposureFrame[view] + 1 != frameSerial;
+    const f32 dt = reset || photoFrame ? 0.0f : std::clamp(sceneParams.time - exposureTime[view], 0.0f, 1.0f);
+    exposureFrame[view] = frameSerial;
+    exposureTime[view] = sceneParams.time;
+    const f32 w = static_cast<f32>(mainChain.width), h = static_cast<f32>(mainChain.height);
+    AutoExposurePush push;
+    push.source = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
+    push.outBuffer = device.storageBufferIndex(autoExposureBuffer);
+    push.offset = view * kAutoExposureBytes;
+    push.reset = reset ? 1u : 0u;
+    push.region[0] = rect[0] * scale / w, push.region[1] = rect[1] * scale / h;
+    push.region[2] = (rect[0] + std::max(1.0f, rect[2] * scale)) / w, push.region[3] = (rect[1] + std::max(1.0f, rect[3] * scale)) / h;
+    push.minEv = std::min(post.autoExposureMin, post.autoExposureMax);
+    push.maxEv = post.autoExposureMax;
+    push.blendBright = 1.0f - std::exp(-std::max(post.autoExposureSpeedBright, 0.0f) * dt);
+    push.blendDark = 1.0f - std::exp(-std::max(post.autoExposureSpeedDark, 0.0f) * dt);
+    push.low = std::clamp(post.autoExposureLow, 0.0f, 0.99f);
+    push.high = std::clamp(post.autoExposureHigh, push.low, 1.0f);
+    cmd.bufferBarrier(autoExposureBuffer, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+    cmd.setPipeline(autoExposureCs);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.dispatch(1, 1, 1);
+    cmd.bufferBarrier(autoExposureBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+    autoExposureOn = true;
 }
 
 void Renderer::Impl::resolveScene() {
@@ -3268,6 +3331,7 @@ void Renderer::Impl::resolveScene() {
     }
     PostParams post = sceneParams.post;
     if (debugView != DebugView::None) post.toneMapping = false; // view modes keep colors as is
+    meterExposure(post, sceneViewport, sceneScale);
     if (photoFrame && photoTarget) {
         const f32 rect[4] = {sceneViewport[0] * sceneScale, sceneViewport[1] * sceneScale, sceneViewport[2] * sceneScale, sceneViewport[3] * sceneScale};
         runPost(mainChain, post, rect, photoTarget, false, sceneParams.time, 1.0f);

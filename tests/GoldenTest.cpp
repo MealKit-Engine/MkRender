@@ -1937,6 +1937,64 @@ int main(int argc, char** argv) {
         }
         writePng(outDir / "hdr_codes.png", codes), writePng(outDir / "hdr_sdr.png", sdr);
     }
+    if ((only.empty() || std::find(only.begin(), only.end(), "exposure") != only.end()) && renderer.autoExposureSupported()) {
+        // Automatic exposure, without reference images: what it does to the picture's mean level
+        Shot plain{.name = "exposure", .lighting = LightingModel::Pbr, .sprites = false};
+        const CaptureFn keep = [](const Image& image, void* user) { *static_cast<Image*>(user) = image; };
+        renderer.setLightingModel(LightingModel::Pbr);
+        f32 time = 0.0f;
+        // frames of the usual scene with the lights times `light`, `step` seconds apart; the mean green level of the last one
+        auto draw = [&](bool automatic, f32 light, int frames, f32 step, bool fresh = false) {
+            Image picture;
+            if (fresh) { // a frame without it: the next one starts at its target
+                list.clear();
+                fill(list, ids, plain);
+                if (renderer.beginFrame(frameFor(plain, lights))) {
+                    list.submit(renderer);
+                    renderer.endFrame();
+                }
+            }
+            for (int frame = 0; frame < frames; ++frame) {
+                pumpMessages(window);
+                list.clear();
+                fill(list, ids, plain);
+                if (frame == frames - 1) renderer.requestCapture(keep, &picture);
+                FrameParams f = frameFor(plain, lights);
+                f.sunColor = f.sunColor * light, f.skyColor = f.skyColor * light, f.groundColor = f.groundColor * light, f.fogColor = f.fogColor * light;
+                f.lightCount = 0;
+                f.post.autoExposure = automatic;
+                f.post.autoExposureMin = -6.0f, f.post.autoExposureMax = 6.0f;
+                f.time = time += step;
+                if (!renderer.beginFrame(f)) continue;
+                list.submit(renderer);
+                renderer.endFrame();
+            }
+            renderer.waitIdle();
+            f64 sum = 0.0;
+            for (size_t i = 1; i < picture.rgba.size(); i += 4) sum += picture.rgba[i];
+            if (!picture.rgba.empty()) writePng(outDir / (std::string("exposure_") + (automatic ? "auto_" : "manual_") + std::to_string(static_cast<int>(light * 10.0f)) + ".png"), picture);
+            return picture.rgba.empty() ? -1.0 : sum / static_cast<f64>(picture.rgba.size() / 4);
+        };
+        auto check = [&](bool ok, const char* what, f64 got, f64 want) {
+            std::printf("%s exposure: %s (%.2f, %.2f)\n", ok ? "OK  " : "FAIL", what, got, want);
+            failures += ok ? 0 : 1;
+        };
+        const f64 usual = draw(false, 1.0f, 2, 0.1f), dim = draw(false, 0.1f, 2, 0.1f), strong = draw(false, 8.0f, 2, 0.1f);
+        const f64 autoUsual = draw(true, 1.0f, 3, 0.1f, true), autoDim = draw(true, 0.1f, 3, 0.1f, true), autoStrong = draw(true, 8.0f, 3, 0.1f, true);
+        check(autoDim > dim + 20.0, "a dim scene is brightened, level with and without", autoDim, dim);
+        check(autoStrong < strong - 20.0, "a bright one darkened", autoStrong, strong);
+        check(std::abs(autoDim - autoStrong) < 12.0 && std::abs(autoDim - autoUsual) < 12.0, "and both end up like the usual one", autoDim, autoStrong);
+        // Over time: from the bright scene's exposure into the dim one
+        draw(true, 8.0f, 3, 0.1f, true);
+        const f64 first = draw(true, 0.1f, 1, 0.1f), later = draw(true, 0.1f, 10, 0.1f), settled = draw(true, 0.1f, 8, 1.0f);
+        check(first < later - 3.0 && later < settled - 3.0, "going into the dark it takes a while: just in, a second later", first, later);
+        check(std::abs(settled - autoDim) < 3.0, "and settles where it would have started", settled, autoDim);
+        draw(true, 8.0f, 3, 0.1f, true);
+        const f64 frozen = draw(true, 0.1f, 6, 0.0f);
+        check(frozen < first + 1.0, "it holds while the time stands still", frozen, first);
+        const f64 off = draw(false, 1.0f, 2, 0.1f);
+        check(std::abs(off - usual) < 0.5, "off again, the picture is the usual one", off, usual);
+    }
     renderer.shutdown();
     destroyWindow(window);
     std::printf("%s: %d shots, %d failures%s\n", failures ? "FAIL" : "OK", static_cast<int>(sizeof(kShots) / sizeof(kShots[0])), failures,

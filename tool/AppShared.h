@@ -196,6 +196,19 @@ inline void decompose(const f32 m[16], Transform& e) {
     e.scale = {sx, sy, sz};
 }
 
+// The editor's LookdevPanel presets: sun direction and color, sky, ground, background. HDRIs from the project come after them
+struct LookPreset {
+    const char* name;
+    Vec3 sunDirection, sunColor, sky, ground, background;
+};
+inline constexpr LookPreset kLookPresets[] = {
+    {trn("Neutral studio"), {0.45f, 0.75f, -0.5f}, {1.0f, 1.0f, 1.0f}, {0.32f, 0.32f, 0.34f}, {0.16f, 0.16f, 0.16f}, {0.20f, 0.20f, 0.22f}},
+    {trn("Daylight"), {0.4f, 0.8f, 0.3f}, {1.0f, 0.95f, 0.85f}, {0.18f, 0.36f, 0.85f}, {0.20f, 0.17f, 0.14f}, {0.55f, 0.70f, 0.95f}},
+    {trn("Sunset"), {-0.7f, 0.25f, -0.4f}, {1.0f, 0.55f, 0.30f}, {0.22f, 0.18f, 0.32f}, {0.10f, 0.07f, 0.05f}, {0.32f, 0.22f, 0.28f}},
+    {trn("Night"), {0.2f, 0.6f, -0.6f}, {0.35f, 0.45f, 0.75f}, {0.06f, 0.08f, 0.14f}, {0.02f, 0.02f, 0.03f}, {0.03f, 0.04f, 0.07f}},
+};
+inline constexpr u32 kLookPresetCount = static_cast<u32>(sizeof(kLookPresets) / sizeof(kLookPresets[0]));
+
 inline f32 srgbToLinear(u8 c) { return std::pow(c / 255.0f, 2.2f); }
 
 // Every color field: the picker has OKLab and OKLCH rows (mkkit/ColorPicker.h)

@@ -8,18 +8,6 @@
 namespace mkrender::tool {
 namespace {
 constexpr f32 kLookFovY = 35.0f * kDeg;
-// The editor's LookdevPanel presets: sun direction and color, sky, ground, background. HDRIs from the project come after them
-struct LookPreset {
-    const char* name;
-    Vec3 sunDirection, sunColor, sky, ground, background;
-};
-constexpr LookPreset kLookPresets[] = {
-    {trn("Neutral studio"), {0.45f, 0.75f, -0.5f}, {1.0f, 1.0f, 1.0f}, {0.32f, 0.32f, 0.34f}, {0.16f, 0.16f, 0.16f}, {0.20f, 0.20f, 0.22f}},
-    {trn("Daylight"), {0.4f, 0.8f, 0.3f}, {1.0f, 0.95f, 0.85f}, {0.18f, 0.36f, 0.85f}, {0.20f, 0.17f, 0.14f}, {0.55f, 0.70f, 0.95f}},
-    {trn("Sunset"), {-0.7f, 0.25f, -0.4f}, {1.0f, 0.55f, 0.30f}, {0.22f, 0.18f, 0.32f}, {0.10f, 0.07f, 0.05f}, {0.32f, 0.22f, 0.28f}},
-    {trn("Night"), {0.2f, 0.6f, -0.6f}, {0.35f, 0.45f, 0.75f}, {0.06f, 0.08f, 0.14f}, {0.02f, 0.02f, 0.03f}, {0.03f, 0.04f, 0.07f}},
-};
-constexpr u32 kLookPresetCount = static_cast<u32>(sizeof(kLookPresets) / sizeof(kLookPresets[0]));
 } // namespace
 
 // Weights by hand: what the game's code or a clip would set, to see each key and how they go together
@@ -71,21 +59,7 @@ void App::drawLookDev() {
             ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
     if (ImGui::Begin(panelTitle(kIconLookDev, "Look Dev").c_str(), open)) {
         m_lookVisible = true;
-        const bool hdri = m_lookPreset >= kLookPresetCount && m_lookPreset - kLookPresetCount < m_lookHdris.size();
-        row(tr("Light"));
-        if (ImGui::BeginCombo("##light", hdri ? m_lookHdris[m_lookPreset - kLookPresetCount].c_str() : tr(kLookPresets[std::min(m_lookPreset, kLookPresetCount - 1)].name))) {
-            if (ImGui::IsWindowAppearing()) m_lookHdris = m_assets.files(".hdr"); // newly added HDRIs
-            for (u32 i = 0; i < kLookPresetCount; ++i)
-                if (ImGui::Selectable(tr(kLookPresets[i].name), m_lookPreset == i)) m_lookPreset = i;
-            if (!m_lookHdris.empty()) ImGui::Separator();
-            for (u32 i = 0; i < m_lookHdris.size(); ++i)
-                if (ImGui::Selectable(m_lookHdris[i].c_str(), m_lookPreset == kLookPresetCount + i)) m_lookPreset = kLookPresetCount + i;
-            ImGui::EndCombo();
-        }
-        const char* lightingNames[] = {tr("Scene setting"), "Pbr", "Toon", "Unlit"};
-        int lighting = m_lookLighting + 1;
-        row(tr("Lighting model"));
-        if (ImGui::Combo("##lighting", &lighting, lightingNames, 4)) m_lookLighting = lighting - 1;
+        drawLookControls(m_lookB);
         row(tr("Turn"));
         checkbox("##turn", &m_lookSpin);
         row(tr("Zoom"));
@@ -94,6 +68,8 @@ void App::drawLookDev() {
         form::slider("##flash", &m_lookFlash, 0.0f, 1.0f, "%.2f");
         row(tr("Dissolve"));
         form::slider("##dissolve", &m_lookDissolve, 0.0f, 1.0f, "%.2f");
+
+        drawLookCompare();
 
         std::string model = m_lookModel;
         if (model.empty())
@@ -116,8 +92,11 @@ void App::drawLookDev() {
         if (texture) ImGui::Image(ImTextureRef(static_cast<ImTextureID>(mkrhi::imguiTextureId(m_renderer->device(), texture))), {side, side});
         else ImGui::Dummy({side, side});
         const ImVec2 imageMin = ImGui::GetItemRectMin();
-        if (m_pixelInspect) {
-            if (ImGui::IsItemHovered() && ImGui::IsMouseDown(ImGuiMouseButton_Left) && texture) {
+        const bool hovered = ImGui::IsItemHovered();
+        const bool onDivider = drawLookSplit(imageMin, side);
+        const bool overPicture = hovered && !onDivider && !m_lookDragSplit;
+        if (m_pixelInspect) { // reads the right side (B); over A it reads the same place in B
+            if (overPicture && ImGui::IsMouseDown(ImGuiMouseButton_Left) && texture) {
                 const f32 k = static_cast<f32>(kLookSize) / side; // the image is shown at `side` points
                 const ImVec2 mouse = ImGui::GetIO().MousePos;
                 const f32 scale = ImGui::GetIO().DisplayFramebufferScale.x;
@@ -126,7 +105,7 @@ void App::drawLookDev() {
             }
             if (m_pixelFrom == 2) drawPixelReadout(true);
         }
-        if (ImGui::IsItemHovered()) {
+        if (overPicture) {
             if (!m_pixelInspect && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                 const ImVec2 d = ImGui::GetIO().MouseDelta;
                 m_lookYaw -= d.x * 0.01f;
@@ -156,16 +135,18 @@ void App::prepareLookDev(f64 dt) {
         if (m_lookFound)
             for (const ShapeKey& key : model->shapeKeys) m_lookWeights.push_back(key.rest);
     }
-    const bool hdri = m_lookPreset >= kLookPresetCount && m_lookPreset - kLookPresetCount < m_lookHdris.size();
-    const LookPreset& light = kLookPresets[hdri ? 0 : std::min(m_lookPreset, kLookPresetCount - 1)];
-
     // The camera distance fits the model's box, centered on the stand
     Vec3 lo{-0.5f, 0.0f, -0.5f}, hi{0.5f, 1.0f, 0.5f};
     if (m_lookFound) lo = model->boundsMin, hi = model->boundsMax;
     const Vec3 size = hi - lo;
     const f32 radius = std::max(0.5f * length(size), 0.05f);
     const Vec3 center{0.0f, 0.5f * size.y, 0.0f};
-    const f32 distance = radius / std::sin(kLookFovY * 0.5f) * 1.3f / m_lookZoom;
+    // The reference objects stand left and right of the stand: step back to keep them in view
+    const f32 plinth = std::max(size.x, size.z) * 0.6f + radius * 0.15f; // the stand: a flat box under the model's feet, turning with it
+    const f32 ball = radius * 0.22f, patch = radius * 0.13f;
+    const f32 beside = plinth + std::max(ball, patch * 3.0f) * 1.2f;
+    const f32 reach = m_lookReferences ? std::max(radius, beside + patch * 3.0f) : radius;
+    const f32 distance = reach / std::sin(kLookFovY * 0.5f) * 1.3f / m_lookZoom;
     const Vec3 eye = center + Vec3{0.0f, std::sin(m_lookPitch), -std::cos(m_lookPitch)} * distance;
 
     FrameParams& frame = m_lookFrame;
@@ -174,18 +155,10 @@ void App::prepareLookDev(f64 dt) {
     frame.viewProj = lookAtLH(eye, center, {0, 1, 0}) * perspectiveReversedZ(kLookFovY, 1.0f, distance * 0.02f, distance * 4.0f);
     frame.cameraPos = eye;
     frame.cameraForward = normalize(center - eye);
-    frame.sunDirection = light.sunDirection;
-    frame.sunColor = light.sunColor;
-    frame.skyColor = light.sky;
-    frame.groundColor = light.ground;
-    frame.fogColor = light.background;
-    frame.fogDensity = 0.0f;
-    if (hdri) frame.environment = m_assets.environment(m_lookHdris[m_lookPreset - kLookPresetCount]).id;
     frame.time = static_cast<f32>(std::fmod(m_time, 4096.0)); // wind sway
 
     m_lookList.clear();
     const Quat spin = fromEuler({0.0f, m_lookYaw / kDeg, 0.0f});
-    const f32 plinth = std::max(size.x, size.z) * 0.6f + radius * 0.15f; // the stand: a flat box under the model's feet, turning with it
     InstanceData stand;
     stand.position = {0.0f, -radius * 0.05f, 0.0f};
     stand.color = rgba(150, 154, 166);
@@ -225,7 +198,24 @@ void App::prepareLookDev(f64 dt) {
             m_lookList.add(model->mesh, inst);
         }
     }
-    m_lookDrawLighting = m_lookLighting < 0 ? m_lighting : static_cast<LightingModel>(std::min<i32>(m_lookLighting, static_cast<i32>(kLightingModelCount) - 1));
+    if (m_lookReferences) { // they don't turn with the stand
+        createLookReferences();
+        const auto put = [this](MeshId mesh, Vec3 position, f32 scale) {
+            InstanceData inst;
+            inst.position = position;
+            inst.scale = {scale, scale, scale};
+            m_lookList.add(mesh, inst);
+        };
+        put(m_greyBall, {-beside, ball, 0.0f}, ball);
+        put(m_chromeBall, {beside, ball, 0.0f}, ball);
+        put(m_colorChart, {-beside, ball * 2.0f + patch * 3.0f, 0.0f}, patch);
+    }
+    if (m_lookCompare && (!m_lookHoldA || m_lookDrawA)) {
+        m_lookFrameA = frame;
+        lightLook(m_lookA, m_lookFrameA, m_lookLightingA);
+        m_lookDrawA = true;
+    }
+    lightLook(m_lookB, frame, m_lookDrawLighting);
     m_lookPending = true;
 }
 

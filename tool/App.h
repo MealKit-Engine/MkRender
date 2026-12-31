@@ -593,8 +593,26 @@ private:
     FrameParams m_lookFrame;
     LightingModel m_lookDrawLighting = LightingModel::Pbr;
     bool m_lookVisible = false, m_lookPending = false, m_lookFound = false;
-    u32 m_lookPreset = 0;    // color preset, beyond them an .hdr from m_lookHdris
-    i32 m_lookLighting = -1; // -1: the scene's lighting model
+    // What one side of the picture is lit with: the Light, Lighting model and LUT lists
+    struct LookSide {
+        u32 preset = 0;    // color preset, beyond them an .hdr from m_lookHdris
+        i32 lighting = -1; // -1: the scene's lighting model
+        std::string lut;   // .cube under assets, empty: none
+    };
+    LookSide m_lookB, m_lookA; // the picture's settings, and the left side's while comparing
+    bool m_lookCompare = false, m_lookHoldA = false, m_lookDrawA = false; // hold: A keeps its picture; draw: render A this frame
+    f32 m_lookSplit = 0.5f;    // the divider, 0..1 across the picture
+    bool m_lookDragSplit = false;
+    mkrhi::RenderTarget m_lookTargetA{};
+    FrameParams m_lookFrameA;
+    LightingModel m_lookLightingA = LightingModel::Pbr;
+    bool m_lookReferences = false; // grey ball, chrome ball and color chart beside the model
+    MeshId m_greyBall = kNoMesh, m_chromeBall = kNoMesh, m_colorChart = kNoMesh;
+    void createLookReferences();
+    void drawLookControls(LookSide& side);
+    void drawLookCompare();        // the reference and compare switches, and A's lists
+    bool drawLookSplit(ImVec2 min, f32 side); // A over the left of the picture; true: the mouse is on the divider
+    void lightLook(const LookSide& side, FrameParams& frame, LightingModel& lighting);
     f32 m_lookYaw = 0.6f, m_lookPitch = 0.25f, m_lookZoom = 1.0f, m_lookFlash = 0.0f, m_lookDissolve = 0.0f;
     bool m_lookSpin = true;
     std::string m_lookShown;           // the model m_lookWeights are for

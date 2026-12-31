@@ -29,6 +29,7 @@ add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp A
 target_sources(MkRender PRIVATE Measure.h Measure.cpp AppCapture.cpp)
 # Copies of a model or prefab along a path
 target_sources(MkRender PRIVATE PathPlace.h PathPlace.cpp AppPath.cpp)
+target_sources(MkRender PRIVATE AppLookDev.cpp)
 target_include_directories(MkRender PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo)
 target_include_directories(MkRender SYSTEM PRIVATE ${MKKIT_IMNODES_DIR}) # MatGraphPanel: selection and group frames
 target_link_libraries(MkRender PRIVATE mkrender mkbake mkterrain mkcontract_client mkrender_imgui mkkit mkkit_nodes mkrender_meshopt SDL3::SDL3-static)

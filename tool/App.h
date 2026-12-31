@@ -255,6 +255,12 @@ private:
     // Project problems: what --check-files finds in every scene and prefab, listed in a window (AppProblems.cpp)
     void checkProject();
     void drawProblems();
+    // Compare Objects (AppCompare.cpp): pinned objects side by side with the selected one
+    void pinObject(u32 id);
+    void drawCompare();
+    bool m_showCompare = false;
+    std::vector<u32> m_pinned;
+    std::string m_compareCell, m_compareText; // the value being typed
     void prepareSideViews();
     // The selected virtual camera's picture, in a small window in the view's corner
     void prepareCameraPreview();
@@ -283,7 +289,9 @@ private:
     // ---- Lights and the time of day (AppLights.cpp, Lights.h)
     void drawLights();
     void addSpotLight(const Vec3* at = nullptr);
+    void addAreaLight(const Vec3* at = nullptr);
     void drawSpotCone(const Entity& e, unsigned color);
+    void drawAreaLight(const Entity& e, unsigned color); // the rectangle and the way it faces
     void drawSpotHandle();
     bool m_spotDrag = false;
     void drawTimeOfDay(Environment& env);
@@ -371,6 +379,7 @@ private:
     void drawAnimStates(const ModelEntry& model);
     void drawAnimJoints(const Entity& e, const ModelEntry& model);
     void drawAnimHold(const ModelEntry& model); // the joint and the model held there
+    void drawAttachPoints();                    // saved with the character's model
     void addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model); // after e's pose is in m_pose
     struct AnimView {
         u32 entity = 0;          // posed by the window while it is open, 0: none
@@ -381,7 +390,9 @@ private:
         std::string state;       // "file state"
         char name[64] = "";      // of the picked or the next event
         bool states = false, joints = false; // the state preview instead of a clip; joints drawn on the posed character
-        std::string holdJoint, holdModel; // the preview of a model held at a joint; never saved
+        std::string holdJoint, holdModel; // the preview of a model held at a joint; the model held is never saved
+        Vec3 holdOffset, holdTurn;        // from the joint: meters and degrees
+        char attachName[48] = "";         // the attach point being edited
         i32 holdIndex = -1;               // of holdJoint, for joints of the same name
         std::string set, stateName; // the previewed file and its state
         AnimPreview preview;
@@ -794,6 +805,7 @@ private:
     void drawViewMode();
     bool viewModeItems(); // the seven choices, as menu items (View menu and the pill); true when one was picked
     std::vector<PointLight> m_lights;
+    std::vector<GiVolume> m_giVolumes;
     bool m_playAnims = true;
     bool m_shot = false;
     // Asset thumbnails (Assets window): models and PNGs drawn into small offscreen targets, one per frame, redrawn when the file changes

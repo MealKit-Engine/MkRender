@@ -43,7 +43,8 @@ constexpr f32 kMoonBelow = -4.0f; // where the sun's own light is gone: from the
 
 } // namespace
 
-bool isSpot(const Entity& e) { return number(e, "spotAngle", 0.0f) > 0.0f; }
+bool isAreaLight(const Entity& e) { return number(e, "areaWidth", 0.0f) > 0.0f && number(e, "areaHeight", 0.0f) > 0.0f; }
+bool isSpot(const Entity& e) { return number(e, "spotAngle", 0.0f) > 0.0f && !isAreaLight(e); }
 
 bool lightOf(const Scene& scene, const Entity& e, PointLight& out, const std::function<u32(const std::string& image)>& cookie) {
     const f32 intensity = number(e, "intensity", 3.0f), range = number(e, "range", 6.0f);
@@ -55,7 +56,12 @@ bool lightOf(const Scene& scene, const Entity& e, PointLight& out, const std::fu
     out.color = linearColor(e, "color", 255, 214, 160) * intensity;
     out.castShadow = e.field("castShadow") == "true";
     out.shadowSize = std::max(number(e, "lightSize", 0.0f), 0.0f);
-    if (const f32 angle = number(e, "spotAngle", 0.0f); angle > 0.0f) {
+    if (isAreaLight(e)) {
+        out.direction = rotate(w.rotation, {0.0f, 0.0f, 1.0f});
+        out.areaRight = rotate(w.rotation, {1.0f, 0.0f, 0.0f});
+        out.areaWidth = number(e, "areaWidth", 0.0f);
+        out.areaHeight = number(e, "areaHeight", 0.0f);
+    } else if (const f32 angle = number(e, "spotAngle", 0.0f); angle > 0.0f) {
         out.direction = rotate(w.rotation, {0.0f, 0.0f, 1.0f});
         out.outerAngle = std::min(angle, 88.0f) * kRadians;
         out.innerAngle = out.outerAngle * (1.0f - std::clamp(number(e, "spotSoftness", 0.3f), 0.0f, 1.0f));

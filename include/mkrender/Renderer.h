@@ -467,6 +467,10 @@ struct FrameParams {
     f32 heightFogBase = 0.0f;
     f32 heightFogFalloff = 0.5f;
     f32 heightFogMaxOpacity = 0.92f;
+    // Probe global illumination in this box for the frame, in place of Renderer::setProbeGi's box and strength and on even when that is off (half sizes above 0;
+    // applyGiVolumes picks one of a scene's). The first view's counts. When the box changes, its probes start empty: the light fades in over about half a second
+    Vec3 giCenter{}, giHalfExtent{};
+    f32 giIntensity = 1.0f;
     // Blends the whole screen toward this color (linear) (screen flashes). 0 = none
     Vec3 tintColor{1.0f, 1.0f, 1.0f};
     f32 tintAmount = 0.0f;
@@ -711,7 +715,7 @@ public:
     // main view, through drawToTarget and the main view's DrawList), and a compute pass projects them onto the six axes (cosine weighted). Surfaces inside the box take their
     // ambient light from the eight probes around them instead of the sky ambient (fading out one probe spacing outside the box and where probes are still empty), so colored
     // walls tint their surroundings and a covered corner is darker; the faces see the volume's earlier values, so light bounces over the frames. Moving objects change it
-    // slowly (blend per update, 0.02..1). Limits: no shadows in the faces (sun light leaks through walls), static box, no occlusion between a probe and a surface. Cost
+    // slowly (blend per update, 0.02..1). Limits: one box at a time, walls thinner than a probe spacing still leak a little. Cost
     // scales with probesPerFrame (about 6 small scene draws each). Needs compute and the scene depth. Off at the Medium and Low quality levels. Call outside a frame
     void setProbeGi(bool enabled, Vec3 center = {}, Vec3 halfExtent = {4.0f, 2.0f, 4.0f}, u32 probesPerFrame = 2, f32 intensity = 1.0f, f32 blend = 0.2f);
     bool probeGiSupported() const;

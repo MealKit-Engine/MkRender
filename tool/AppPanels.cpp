@@ -416,6 +416,8 @@ void App::drawInspector() {
             Entity e = *found; // the widgets edit this copy; update() turns what changed into edit ops
             const Entity base = e;
             ImGui::TextDisabled(tr("id %u"), e.id);
+            ImGui::SameLine();
+            if (iconButton(kIconPin, tr("Pin"), tr("Shows this object in Compare Objects, next to the selected one"))) pinObject(e.id);
             row(tr("Name"));
             inputString("##name", e.name);
             row(tr("Kind"));
@@ -1010,7 +1012,7 @@ void App::drawOverlay() {
                 parseColorText(e.field("color"), c);
                 color = IM_COL32(c[0], c[1], c[2], 240);
                 glyph = "L";
-                if (selected) drawSpotCone(e, color);
+                if (selected) drawSpotCone(e, color), drawAreaLight(e, color);
                 if (selected && !isSpot(e) && !findKindField(e.kind, "range")) { // range circle on the ground plane (with a kinds file: the range handle)
                     f32 range = 6.0f;
                     parseFloat(e.field("range"), range);

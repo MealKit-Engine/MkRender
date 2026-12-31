@@ -41,6 +41,11 @@ void testLights() {
     CHECK(l.castShadow && near(l.shadowSize, 0.1f) && l.cookie == 7 && asked == "textures/window.png");
     s.setField("spotAngle", "120");
     CHECK(lightOf(scene, s, l) && near(l.outerAngle, 88 * 0.01745329f)); // a cone, never more than half a ball
+    s.setField("areaWidth", "2");
+    CHECK(isSpot(s) && !isAreaLight(s)); // one size alone: still a spot
+    s.setField("areaHeight", "0.5");
+    CHECK(isAreaLight(s) && !isSpot(s) && lightOf(scene, s, l) && l.outerAngle == 0.0f && l.areaWidth == 2.0f && l.areaHeight == 0.5f);
+    CHECK(near(l.direction.y, -1) && near(l.areaRight.x, 1));
     s.setField("intensity", "0");
     CHECK(!lightOf(scene, s, l));
 }

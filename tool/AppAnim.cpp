@@ -520,6 +520,69 @@ void App::loadCutscene() {
     if (!file.empty()) loadCameraClips(file, m_cut.clips, m_cut.error);
 }
 
+void App::drawNewCutscene() {
+    if (ImGui::Button(tr("New cutscene"))) {
+        m_newCut = NewCutscene{};
+        const std::filesystem::path assets = pathOf(m_project) / "assets";
+        std::error_code ec;
+        for (std::filesystem::recursive_directory_iterator it(assets, ec), end; !ec && it != end; it.increment(ec)) {
+            const std::filesystem::path extension = it->path().extension();
+            if (extension != ".glb" && extension != ".gltf") continue;
+            const std::string file = utf8Of(it->path().lexically_relative(assets).generic_u8string());
+            if (file.find(' ') == std::string::npos) m_newCut.files.push_back(file); // a cutscene file's values have no spaces
+        }
+        // Camera files are kept in models/cutscenes: those come first
+        std::sort(m_newCut.files.begin(), m_newCut.files.end(), [](const std::string& a, const std::string& b) {
+            const bool first = a.rfind("models/cutscenes/", 0) == 0, second = b.rfind("models/cutscenes/", 0) == 0;
+            return first != second ? first : a < b;
+        });
+        ImGui::OpenPopup("##newCutscene");
+    }
+    if (!ImGui::BeginPopup("##newCutscene")) return;
+    const float dpi = form::dpi();
+    ImGui::SetNextItemWidth(260.0f * dpi);
+    ImGui::InputTextWithHint("##name", tr("cutscene name"), m_newCut.name, sizeof(m_newCut.name));
+    ImGui::SetNextItemWidth(260.0f * dpi);
+    if (ImGui::BeginCombo("##file", m_newCut.file.empty() ? tr("Camera file (glTF)") : m_newCut.file.c_str())) {
+        for (const std::string& file : m_newCut.files)
+            if (ImGui::Selectable(file.c_str(), file == m_newCut.file)) {
+                m_newCut.file = file, m_newCut.clip.clear(), m_newCut.clips.clear(), m_newCut.error.clear();
+                if (loadCameraClips(utf8Of(pathOf(m_project) / "assets" / pathOf(file)), m_newCut.clips, m_newCut.error) && !m_newCut.clips.empty())
+                    m_newCut.clip = m_newCut.clips.front().name;
+            }
+        ImGui::EndCombo();
+    }
+    if (m_newCut.files.empty()) ImGui::TextUnformatted(tr("Export a camera animation from Blender as glTF into assets/models/cutscenes first"));
+    if (m_newCut.clips.size() > 1) {
+        ImGui::SetNextItemWidth(260.0f * dpi);
+        if (ImGui::BeginCombo("##clip", m_newCut.clip.c_str())) {
+            for (const CameraClip& c : m_newCut.clips)
+                if (ImGui::Selectable(c.name.c_str(), c.name == m_newCut.clip)) m_newCut.clip = c.name;
+            ImGui::EndCombo();
+        }
+    }
+    if (!m_newCut.error.empty()) ImGui::TextColored(mkkit::warning(), "%s", m_newCut.error.c_str());
+
+    const std::string name = m_newCut.name;
+    const std::filesystem::path path = pathOf(m_project) / "assets" / "cutscenes" / pathOf(name + ".cutscene");
+    std::error_code ec;
+    const bool badName = name.find_first_of(" /\\:*?\"<>|") != std::string::npos || (!name.empty() && name.front() == '.');
+    const bool taken = !name.empty() && std::filesystem::exists(path, ec);
+    if (badName) ImGui::TextColored(mkkit::warning(), "%s", tr("A name has no spaces, slashes or other signs a file name can't have"));
+    else if (taken) ImGui::TextColored(mkkit::warning(), "%s", tr("A cutscene of this name exists"));
+    ImGui::BeginDisabled(name.empty() || badName || taken || m_newCut.clips.empty());
+    if (ImGui::Button(tr("Create"))) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        const std::string clip = m_newCut.clip.find(' ') == std::string::npos ? m_newCut.clip : std::string();
+        if (writeAnimFile(utf8Of(path), cutsceneNew(m_newCut.file, clip))) {
+            m_cut.name = name, m_cut.time = 0.0f, m_cut.event = -1, m_cut.playing = false, m_cutAt = 0.0;
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::EndPopup();
+}
+
 void App::drawCutscene() {
     m_cutLook = false;
     if (!m_showCutscene) return;
@@ -533,7 +596,10 @@ void App::drawCutscene() {
     }
     loadCutscene();
     if (m_cut.name.empty()) {
-        ImGui::TextWrapped("%s", tr("This project has no cutscenes. One is a file assets/cutscenes/<name>.cutscene that names a glTF with an animated camera."));
+        ImGui::TextWrapped("%s", tr("This project has no cutscenes. One plays the animated camera of a glTF file."));
+        ImGui::BeginDisabled(m_coedit.joined());
+        drawNewCutscene();
+        ImGui::EndDisabled();
         ImGui::End();
         return;
     }
@@ -543,6 +609,10 @@ void App::drawCutscene() {
             if (ImGui::Selectable(name.c_str(), name == m_cut.name)) m_cut.name = name, m_cut.time = 0.0f, m_cut.event = -1, m_cut.playing = false, m_cutAt = 0.0;
         ImGui::EndCombo();
     }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_coedit.joined());
+    drawNewCutscene();
+    ImGui::EndDisabled();
     loadCutscene(); // at once after another one is picked
     const std::string wanted = cutsceneValue(m_cut.text, "clip");
     const CameraClip* clip = nullptr;

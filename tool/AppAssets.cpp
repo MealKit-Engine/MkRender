@@ -1,6 +1,8 @@
 // MkRender window: Look Dev and the Assets panel.
 #include "AppShared.h"
 
+#include "AssetTrash.h"
+
 #include <mkkit/AssetDrag.h>
 
 namespace mkrender::tool {
@@ -317,10 +319,145 @@ void App::assetsRenamed(const mkcontract::AssetRename& done) {
     const bool changed = std::any_of(done.changes.begin(), done.changes.end(), [&](const auto& c) { return c.file == open; });
     const auto moved = std::find_if(done.moves.begin(), done.moves.end(), [&](const auto& m) { return m.from == open; });
     if (moved != done.moves.end()) m_path = mkcontract::joinPath(m_project, moved->to);
+    assetFilesChanged();
+    if (changed || moved != done.moves.end()) reloadFromDisk();
+}
+
+void App::assetFilesChanged() {
     m_assets.reloadAll();
     m_assets.rescan();
+    m_assetLists.clear();
     m_modelProblems.clear();
-    if (changed || moved != done.moves.end()) reloadFromDisk();
+    m_prefabs.clear();
+    m_prefabTimes.clear();
+    m_prefabCheck = 0.0;
+    std::error_code ec;
+    if (!m_lookModel.empty() && !std::filesystem::exists(pathOf(m_assets.resolve(m_lookModel)), ec)) m_lookModel.clear();
+}
+
+void App::openNewFolder(const std::string& parent) {
+    std::snprintf(m_folderName, sizeof(m_folderName), "%s/", parent.c_str());
+    m_folderError.clear();
+    m_folderPopup = true;
+}
+
+void App::openAssetDelete(const std::string& asset) {
+    if (coeditBlocks("Deleting an asset")) return;
+    m_deleteAsset = asset;
+    m_deleteFiles = assettrash::filesOf(m_project, asset);
+    m_deleteUses = assettrash::uses(m_project, asset);
+}
+
+void App::moveAsset(const std::string& asset, const std::string& folder) {
+    const std::string to = folder + "/" + utf8Of(pathOf(asset).filename());
+    if (to == asset || coeditBlocks("Moving an asset")) return;
+    if (m_dirtyNow) {
+        say(trn("Save your changes first: moving changes files"));
+        return;
+    }
+    const mkcontract::AssetRename plan = mkcontract::planRename(m_project, asset, to);
+    std::string error = plan.error;
+    if (error.empty() && !plan.left().empty()) error = tr("some places that name it can't be changed here (see Rename or move)");
+    if (error.empty()) error = mkcontract::applyRename(plan);
+    if (!error.empty()) {
+        say(trn("Cannot move %s: %s"), asset.c_str(), error.c_str());
+        return;
+    }
+    assetsRenamed(plan);
+    post(mkkit::AssetRename::sentence(plan), mkkit::AssetRename::sentence(plan));
+}
+
+void App::undoAssetDelete() {
+    if (coeditBlocks("Bringing back an asset")) return;
+    std::string asset;
+    const std::string error = assettrash::restore(m_project, &asset);
+    if (!error.empty()) {
+        say(trn("Cannot bring back %s: %s"), asset.c_str(), tr(error.c_str()));
+        return;
+    }
+    assetFilesChanged();
+    say(trn("Brought back %s"), asset.c_str());
+}
+
+void App::drawAssetDialogs() {
+    if (m_folderPopup) {
+        ImGui::OpenPopup("###newfolder");
+        m_folderPopup = false;
+    }
+    if (ImGui::BeginPopupModal((std::string(tr("New folder")) + "###newfolder").c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(tr("Path under assets"));
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 24.0f);
+        const bool enter = ImGui::InputText("##folder", m_folderName, sizeof(m_folderName), ImGuiInputTextFlags_EnterReturnsTrue);
+        if (!m_folderError.empty()) ImGui::TextColored(mkkit::danger(), "%s", tr(m_folderError.c_str()));
+        if (mkkit::actionButton(kIconAdd, tr("Create"), {.primary = true, .iconFont = iconFont}) || enter) {
+            m_folderError = assettrash::createFolder(m_project, m_folderName);
+            if (m_folderError.empty()) {
+                m_assetLists.clear();
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SameLine();
+        if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont}) || mkkit::cancelPressed()) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    if (m_deleteAsset.empty()) return;
+    const std::string title = std::string(tr("Delete asset")) + "###deleteasset";
+    if (!ImGui::IsPopupOpen(title.c_str())) ImGui::OpenPopup(title.c_str());
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    const f32 width = std::min(ImGui::GetFontSize() * 44.0f, vp->WorkSize.x * 0.9f);
+    ImGui::Dummy({width, 0.0f});
+    ImGui::TextUnformatted(m_deleteAsset.c_str());
+    if (m_deleteFiles.size() != 1 || m_deleteFiles.front() != m_deleteAsset) ImGui::TextDisabled(tr("Files in this folder: %zu"), m_deleteFiles.size());
+
+    using Kind = mkcontract::AssetUse::Kind;
+    const size_t used = static_cast<size_t>(std::count_if(m_deleteUses.begin(), m_deleteUses.end(), [](const auto& u) { return u.kind == Kind::Path || u.kind == Kind::Name; }));
+    ImGui::Spacing();
+    if (used) ImGui::TextColored(mkkit::warning(), tr("Places that name it, which would lead nowhere: %zu"), used);
+    else ImGui::TextDisabled("%s", tr("No other file of the project names it."));
+    if (!m_deleteUses.empty()) {
+        const f32 rows = std::min(static_cast<f32>(m_deleteUses.size()), 14.0f);
+        ImGui::BeginChild("##uses", {width, rows * ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().WindowPadding.y * 2.0f}, ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_HorizontalScrollbar);
+        for (const mkcontract::AssetUse& u : m_deleteUses) {
+            const bool counts = u.kind == Kind::Path || u.kind == Kind::Name;
+            const std::string place = u.line > 0 ? u.file + ":" + std::to_string(u.line) : u.file;
+            if (counts) ImGui::TextUnformatted(place.c_str());
+            else ImGui::TextDisabled("%s%s", u.kind == Kind::Maybe ? "? " : "", place.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", u.text.c_str());
+        }
+        ImGui::EndChild();
+    }
+
+    const std::string open = m_path.empty() ? std::string() : m_assets.relative(m_path);
+    const bool holdsOpen = open == m_deleteAsset || open.rfind(m_deleteAsset + "/", 0) == 0;
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+    ImGui::TextDisabled("%s", tr("It moves to build/trash in the project. Edit > Undo asset delete brings it back."));
+    if (holdsOpen) ImGui::TextColored(mkkit::warning(), "%s", tr("The open scene can't be deleted: open another one first."));
+    else if (m_dirtyNow) ImGui::TextColored(mkkit::warning(), "%s", tr("Save your changes first: the list is read from the files."));
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    bool close = false;
+    ImGui::BeginDisabled(holdsOpen || m_dirtyNow || m_coedit.active());
+    if (mkkit::actionButton(kIconDelete, used ? tr("Delete anyway") : tr("Delete"), {.iconFont = iconFont})) {
+        const std::string error = assettrash::remove(m_project, m_deleteAsset);
+        if (error.empty()) {
+            assetFilesChanged();
+            say(trn("Deleted %s (Edit > Undo asset delete brings it back)"), m_deleteAsset.c_str());
+        } else say(trn("Cannot delete %s: %s"), m_deleteAsset.c_str(), tr(error.c_str()));
+        close = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont}) || mkkit::cancelPressed()) close = true;
+    if (close) {
+        m_deleteAsset.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 void App::drawAssets() {
@@ -372,12 +509,21 @@ void App::drawAssets() {
                     ImGui::SetItemTooltip("%s", hint);
                     if (!shown) return;
                     // Scanned when the tab is shown, at most every 2 seconds
-                    static std::map<std::string, std::pair<f64, std::vector<std::string>>> cache;
-                    auto& [scanned, files] = cache[ext];
+                    auto& [scanned, files, dirs] = m_assetLists[ext];
+                    // The folder of this tab's kind; images have the folders no other tab has
+                    const std::string kind = ext, home = kind == ".glb" ? "models" : kind == ".prefab" ? "prefabs" : kind == ".scene" ? "scenes" : "textures";
                     if (scanned == 0.0 || m_time - scanned > 2.0) {
                         scanned = m_time;
                         m_assets.rescan(); // the object panel's model list follows too
-                        files = std::string(ext) == ".glb" ? m_assets.modelFiles() : m_assets.files(ext);
+                        files = kind == ".glb" ? m_assets.modelFiles() : m_assets.files(ext);
+                        const std::vector<std::string> empty = assettrash::emptyFolders(m_project);
+                        dirs.clear();
+                        for (const std::string& d : assettrash::folders(m_project)) {
+                            const std::string top = d.substr(0, d.find('/'));
+                            const bool mine = kind == ".png" ? top != "models" && top != "prefabs" && top != "scenes" : top == home;
+                            const bool holds = std::any_of(files.begin(), files.end(), [&](const std::string& f) { return f.rfind(d + "/", 0) == 0; });
+                            if (holds || (mine && std::binary_search(empty.begin(), empty.end(), d))) dirs.push_back(d);
+                        }
                     }
                     const bool models = std::string(ext) == ".glb";
                     const bool grid = m_showThumbs &&(std::string(ext) == ".glb" || std::string(ext) == ".png");
@@ -393,7 +539,10 @@ void App::drawAssets() {
                         for (const std::string& f : files)
                             if (filter.empty() || lower(f).find(filter) != std::string::npos)
                                 folders[filter.empty() ? utf8Of(pathOf(f).parent_path()) : std::string()].push_back(&f);
-                        const bool headers = folders.size() > 1;
+                        if (filter.empty())
+                            for (const std::string& d : dirs) folders[d];
+                        const bool headers = folders.size() > 1 || (!folders.empty() && !folders.begin()->first.empty());
+                        std::pair<std::string, std::string> dropped; // asset, folder: moved after the list is drawn
                         const auto item = [&](const std::string& f) {
                             ImGui::PushID(f.c_str());
                             if (grid) { // picture, then the file name cut to the cell
@@ -423,12 +572,12 @@ void App::drawAssets() {
                             }
                             if (ImGui::BeginPopupContextItem("assetctx")) {
                                 if (menuItem(kIconAdd, tr("Place at the view center"))) placeAsset(f, m_pivot);
-                                const std::string kind = ext;
                                 if ((kind == ".glb" || kind == ".prefab") && menuItem(kIconRefresh, tr("Replace the selection with this"), nullptr, false, m_selected != 0)) replaceSelected(f);
                                 if (menuItem(kIconFrame, tr("Find uses in this scene"))) findUses(f);
                                 if (menuItem(kIconCopy, tr("Copy path"))) ImGui::SetClipboardText(f.c_str());
                                 ImGui::Separator();
                                 m_assetRename.menuItems(m_project, f, iconFont);
+                                if (menuItem(kIconDelete, tr("Delete..."))) openAssetDelete(f);
                                 ImGui::EndPopup();
                             }
                             ImGui::PopID();
@@ -447,12 +596,30 @@ void App::drawAssets() {
                                     else m_closedFolders.insert(key);
                                     savePrefs();
                                 }
+                                if (!folder.empty() && ImGui::BeginDragDropTarget()) { // an asset dropped here moves into the folder
+                                    if (const ImGuiPayload* drop = ImGui::AcceptDragDropPayload(kDragAsset))
+                                        dropped = {std::string(static_cast<const char*>(drop->Data), static_cast<size_t>(drop->DataSize)), folder};
+                                    ImGui::EndDragDropTarget();
+                                }
+                                if (ImGui::BeginPopupContextItem()) {
+                                    if (menuItem(kIconAdd, tr("New folder..."))) openNewFolder(folder.empty() ? home : folder);
+                                    if (!folder.empty()) {
+                                        m_assetRename.menuItems(m_project, folder, iconFont);
+                                        if (menuItem(kIconDelete, tr("Delete..."))) openAssetDelete(folder);
+                                    }
+                                    ImGui::EndPopup();
+                                }
                                 if (!open) continue;
                             }
                             for (const std::string* f : inside) item(*f);
                             if (grid) ImGui::NewLine(); // the next folder starts on its own row
                             if (headers) ImGui::TreePop();
                         }
+                        if (ImGui::BeginPopupContextWindow("folderctx", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+                            if (menuItem(kIconAdd, tr("New folder..."))) openNewFolder(home);
+                            ImGui::EndPopup();
+                        }
+                        if (!dropped.first.empty()) moveAsset(dropped.first, dropped.second); // clears the lists: nothing reads them after
                     }
                     ImGui::EndChild();
                     ImGui::EndTabItem();

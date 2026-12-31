@@ -1,6 +1,8 @@
 // MkRender window: docking layout, commands, menus, view modes, pixel readout.
 #include "AppShared.h"
 
+#include "AssetTrash.h"
+
 namespace mkrender::tool {
 void App::layoutDocks(unsigned dockspace) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -112,6 +114,8 @@ void App::buildCommands(const std::string& userDir) {
          .run = [this] { m_prefabPopup = true; }, .section = trn("Edit")},
         {.name = trn("Undo asset rename"), .enabled = [this] { return !m_project.empty() && !m_dirtyNow && !m_coedit.active(); }, .run = [this] { undoAssetRename(); },
          .section = trn("Edit")},
+        {.name = trn("Undo asset delete"), .enabled = [this] { return !m_project.empty() && !m_coedit.active() && assettrash::canRestore(m_project); },
+         .run = [this] { undoAssetDelete(); }, .section = trn("Edit")},
         {.name = trn("Unpack prefab"), .enabled = [this] { const Entity* e = m_scene.find(m_selected); return e && e->prefab; },
          .run = [this] { unpackSelected(); }, .section = trn("Edit")},
         {.name = trn("Paint brush"), .chord = ImGuiKey_B, .run = [this] { toggleBrush(); }, .section = trn("Edit")},
@@ -416,6 +420,7 @@ void App::drawMenu() {
             c.menuItem("Unpack prefab");
             ImGui::Separator();
             c.menuItem("Undo asset rename");
+            c.menuItem("Undo asset delete");
             ImGui::EndMenu();
         }
         drawLinkMenu();

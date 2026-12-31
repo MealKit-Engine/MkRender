@@ -5,6 +5,7 @@
 
 #include "Assets.h"
 #include "ImportSettings.h"
+#include "MatCost.h"
 #include "MatGraphPanel.h"
 #include "NavMeshFile.h"
 #include "ProjectLook.h"
@@ -20,6 +21,7 @@
 #include "Prefab.h"
 #include "ViewTools.h"
 
+#include <memory>
 #include <mkrender/PostArea.h>
 
 #include "mkrender/DrawList.h"
@@ -445,6 +447,16 @@ private:
     std::vector<SystemInfo> m_systems;
     std::string m_composeProject, m_composeEdit, m_composeEditId; // the project they are of; text being typed and its widget
     void drawStats();
+    // Shader Costs (AppShaderCost.cpp): what each surface shader of the project adds, against the project's budgets
+    void drawShaderCosts();
+    void checkShaderCosts(); // reads the shaders again
+    struct ShaderCost {
+        std::string name, code;
+        std::unique_ptr<MatCost> cost;
+    };
+    std::vector<ShaderCost> m_shaderCosts;
+    std::string m_shaderCostsFor; // the project they are of
+    bool m_showShaderCosts = false;
     // Project Settings (AppProject.cpp): the graphics settings of mealkit.project, written at once, with their own undo
     void drawProjectSettings();
     bool writeProject(const std::string& text);

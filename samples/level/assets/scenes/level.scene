@@ -1,0 +1,107 @@
+# MealKit scene
+@format scene 6
+
+sun -0.9443 0.2521 -0.2115
+sunColor 1 0.789 0.57
+sky 0.152 0.29 0.689
+groundColor 0.165 0.135 0.112
+fog 0.599 0.595 0.67 0.003
+post toneMapping true
+post punchy true
+post exposure 0
+post lut 
+post bloomIntensity 0.25
+post bloomThreshold 1
+post bloomTint 1 1 1
+post vignette 0
+post vignetteSmoothness 0.5
+post grain 0
+post chromaticAberration 0
+post heightFogDensity 0
+post heightFogBase 0
+post heightFogFalloff 0.5
+post heightFogMaxOpacity 0.92
+
+entity
+id 1
+name Terrain
+kind terrain
+position 0 0 0
+rotation 0 0 0 1
+scale 64 8 64
+color FFC8C8C8
+flags 0
+field heightmap terrain/level_1.png
+field layers models/hero.glb
+field splatmap terrain/level_1_splat.png
+field tiling0 4
+field tiling1 4
+field tiling2 4
+field tiling3 4
+field splatmap2 terrain/level_1_splat2.png
+field tiling4 4
+field tiling5 4
+field tiling6 4
+field tiling7 4
+field rockSlope 0.35
+field wetHeight -1000
+field wetBand 0.6
+field bump 0.06
+end
+
+entity
+id 2
+name crate
+kind decoration
+position -22.086811 -1.4999695 -9.728111
+rotation 0 0 0 1
+scale 1 1 1
+model models/crate.glb
+color FFFFFFFF
+flags 0
+end
+
+entity
+id 3
+name hero
+kind decoration
+position -0.06821442 -1.9999733 -2.8004837
+rotation 0 0 0 1
+scale 1 1 1
+model models/hero.glb
+color FFFFFFFF
+flags 0
+end
+
+entity
+id 4
+name rock
+kind decoration
+position -3.5104828 -1.7563932 -25.374737
+rotation 0 0 0 1
+scale 1 1 1
+model models/rock.glb
+color FFFFFFFF
+flags 0
+end
+
+entity
+id 5
+name Point light
+kind point_light
+position 0 0 0
+rotation 0 0 0 1
+scale 1 1 1
+color FFC8C8C8
+flags 0
+field color #FFD6A0
+field intensity 3
+field range 6
+field spotAngle 0
+field spotSoftness 0.3
+field lightSize 0
+field castShadow false
+field cookie 
+field areaWidth 0
+field areaHeight 0
+end

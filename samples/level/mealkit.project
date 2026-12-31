@@ -1,0 +1,4 @@
+# The level made by hand in MkRender from an empty scene (docs/ROADMAP.md section 7, stage 1). Models: the MealKit samples.
+@format project 1
+name Level
+scene scenes/level.scene

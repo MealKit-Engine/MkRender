@@ -42,6 +42,7 @@ The user asked for MkRender to reach a commercial engine's level in three stages
 - [ ] **Editor**: import settings (RD6); attach points saved (RD7, row first); more than 4 terrain layers (done: up to 8 with a second splat map, 0.52.0; compiled, not tested).
 - [x] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling (edge and temporal, 0.43.0), probe blending (0.43.0).
 - Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.
+- 2026-12-31: the level was made by hand and is kept as samples/level with the picture test mkrender_level_picture. All but the navmesh could be made in MkRender alone: baking it needs the game's built Release (MkEditor, Scene > Bake Navigation Mesh).
 
 ### Stage 2: Unity level
 - [ ] **Editor**: scenes made of sub-scenes (RD10); pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8, row first).

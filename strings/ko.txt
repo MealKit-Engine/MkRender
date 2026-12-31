@@ -1057,3 +1057,5 @@ Nothing differs. = 다른 점이 없어요.
 added = 추가됨
 removed = 삭제됨
 changed = 변경됨
+Save scene = 씬 저장
+The layer materials have no color texture, so the layers look white. = 층 재질에 색 텍스처가 없어서 층이 흰색으로 보여요.

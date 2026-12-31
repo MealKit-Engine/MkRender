@@ -38,6 +38,8 @@ long long writeTime(const std::string& path) {
 }
 
 bool readBytes(const std::string& path, std::string& out) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(pathOf(path), ec)) return false; // A file field can hold a folder while its name is typed: reading one throws
     std::ifstream in(pathOf(path), std::ios::binary);
     if (!in) return false;
     out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -547,7 +549,10 @@ const SpriteClipRow* Assets::spriteClip(const std::string& name) {
 Assets::ImageEntry& Assets::image(const std::string& path) {
     ImageEntry& img = m_images[path];
     if (!img.width && img.error.empty()) {
-        std::ifstream in(pathOf(resolve(path)), std::ios::binary);
+        std::error_code ec;
+        std::ifstream in;
+        if (std::filesystem::is_regular_file(pathOf(resolve(path)), ec)) in.open(pathOf(resolve(path)), std::ios::binary);
+        else in.setstate(std::ios::failbit);
         const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         int w = 0, h = 0, comp = 0;
         stbi_uc* pixels = bytes.empty() ? nullptr

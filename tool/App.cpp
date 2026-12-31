@@ -117,6 +117,8 @@ void App::projectOpened() {
     if (m_remember && m_info.valid) mkcontract::addRecentProject(m_project);
     m_recovery.open(m_userDir, m_project);
     m_prefabs = PrefabLibrary([this](const std::string& file, std::string& text) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(pathOf(m_assets.resolve(file)), ec)) return false;
         std::ifstream in(pathOf(m_assets.resolve(file)), std::ios::binary);
         if (!in) return false;
         text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -282,6 +284,33 @@ void App::saveAs() {
     m_saveDialog.saveFile(m_window, {{tr("Scene"), "scene"}}, where);
 }
 
+void App::drawNameScene() {
+    const char* title = "###namescene";
+    if (m_nameScene) {
+        ImGui::OpenPopup(title);
+        m_nameScene = false;
+    }
+    if (!ImGui::BeginPopupModal((std::string(tr("Save scene")) + title).c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    const bool entered = ImGui::InputTextWithHint("##name", tr("Name"), m_sceneName, sizeof(m_sceneName), ImGuiInputTextFlags_EnterReturnsTrue);
+    const std::filesystem::path file = pathOf(m_assets.assetsDir()) / "scenes" / pathOf(std::string(m_sceneName) + ".scene");
+    std::error_code ec;
+    const bool good = m_sceneName[0] && !std::strpbrk(m_sceneName, "/\\:*?\"<>|"), taken = good && std::filesystem::exists(file, ec);
+    if (taken) ImGui::TextColored(mkkit::danger(), "%s", tr("There is a file of that name already"));
+    else ImGui::TextDisabled("scenes/%s.scene", m_sceneName);
+    ImGui::BeginDisabled(!good || taken);
+    if (ImGui::Button(tr("Save")) || (entered && good && !taken)) {
+        std::filesystem::create_directories(file.parent_path(), ec);
+        m_path = utf8Of(file);
+        save();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 void App::reloadFromDisk() {
     if (m_path.empty() || coeditBlocks("Reload from disk")) return;
     const u32 keep = m_selected;
@@ -327,7 +356,11 @@ void App::checkExternalChange() {
 
 void App::openPending() {
     for (mkkit::FileDialog* dialog : {&m_sceneDialog, &m_projectDialog, &m_saveDialog})
-        if (const std::string why = dialog->takeProblem(); !why.empty()) say(trn("Cannot open the file dialog: %s"), why.c_str());
+        if (const std::string why = dialog->takeProblem(); !why.empty()) {
+            say(trn("Cannot open the file dialog: %s"), why.c_str());
+            // A Linux desktop without a portal or zenity: a scene can still be saved, by name, among the project's scenes
+            if (dialog == &m_saveDialog && !m_assets.assetsDir().empty()) m_nameScene = true;
+        }
     std::string path;
     if (m_saveDialog.take(path)) {
         if (lower(utf8Of(pathOf(path).extension())) != ".scene") path += ".scene";
@@ -1629,6 +1662,9 @@ void App::drawBrushInspector(Entity& e) {
                         ImGui::TextColored(mkkit::warning(), "%s", tr("The two layer weight images (splatmap, splatmap2) must load and be the same size."));
                 }
                 if (e.field("layers").empty()) ImGui::TextColored(mkkit::warning(), "%s", tr("Set a layer material (layers field) to see the layers."));
+                // Layers take only the materials' textures: a plain colored material paints white, which looks like nothing happened
+                else if (materials > 0 && std::ranges::all_of(m_assets.model(model).baseTextures, [](u32 t) { return t == kNoTexture; }))
+                    ImGui::TextColored(mkkit::warning(), "%s", tr("The layer materials have no color texture, so the layers look white."));
             }
         }
     } else {

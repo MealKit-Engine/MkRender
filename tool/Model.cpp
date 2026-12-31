@@ -37,6 +37,8 @@ std::string utf8Of(const std::filesystem::path& p) {
 }
 
 bool readFile(const std::filesystem::path& path, std::string& out) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) return false; // A file field can hold a folder while its name is typed: reading one throws
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
     out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());

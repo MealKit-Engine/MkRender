@@ -1,4 +1,5 @@
 #include "Assets.h"
+#include "SceneFile.h"
 #include "CollisionShape.h"
 
 #include "Model.h"
@@ -72,6 +73,7 @@ void Assets::setAssetsDir(const std::string& dir) {
     m_assetsDir = dir;
     m_clipsTime = -2; // another project: reread its clips
     m_models.clear();
+    m_variants.clear();
     m_terrains.clear();
     m_environments.clear();
     m_luts.clear();
@@ -242,11 +244,34 @@ const ModelEntry& Assets::model(const std::string& path) {
         d.occlusionTexture = tex(d.occlusionTexture);
         materials.push_back(r.createMaterial(d));
     }
+    entry.materialNames = data.gltfNames;
+    entry.materialIds = materials;
     entry.pick = PickMesh(data.mesh, data.materials);
     entry.hull = hullEdges(collisionHullPoints(data.mesh));
     if (data.skeleton.joints.empty()) entry.triangleEdges = meshEdges(data.mesh);
     for (MeshData* mesh : {&data.mesh, &data.pieces})
         for (Vertex& v : mesh->vertices) v.material = static_cast<u16>(v.material < materials.size() ? materials[v.material] : 0);
+    uploadMeshes(data, entry);
+    entry.folder = modelFolder(path);
+    entry.boundsMin = data.boundsMin;
+    entry.boundsMax = data.boundsMax;
+    entry.ok = true;
+    entry.warnings = data.warnings;
+    entry.triangles = static_cast<u32>(data.mesh.indices.size() / 3);
+    entry.materials = static_cast<u32>(data.materials.size());
+    entry.textures = static_cast<u32>(data.images.size());
+    for (const TextureImage& image : data.images) entry.textureSize = std::max({entry.textureSize, image.width, image.height});
+    entry.bones = static_cast<u32>(data.skeleton.joints.size());
+    entry.skeleton = std::move(data.skeleton);
+    entry.clips = std::move(data.clips);
+    return entry;
+}
+
+void Assets::uploadMeshes(ModelData& data, ModelEntry& entry) {
+    Renderer& r = *m_renderer;
+    entry.lods.clear();
+    entry.movedVertices = 0;
+    entry.movable = entry.pieces = kNoMesh;
     for (const MeshData& lod : makeLods(data.mesh)) entry.lods.push_back(r.createMesh(lod));
     entry.mesh = entry.lods.front();
     for (const ShapeKey& key : data.shapeKeys)
@@ -265,29 +290,57 @@ const ModelEntry& Assets::model(const std::string& path) {
         entry.pieceCenters = std::move(data.pieceCenters);
         entry.pieceCount = data.pieceCount;
     }
-    entry.folder = modelFolder(path);
-    entry.boundsMin = data.boundsMin;
-    entry.boundsMax = data.boundsMax;
-    entry.ok = true;
-    entry.warnings = data.warnings;
-    entry.triangles = static_cast<u32>(data.mesh.indices.size() / 3);
-    entry.materials = static_cast<u32>(data.materials.size());
-    entry.textures = static_cast<u32>(data.images.size());
-    for (const TextureImage& image : data.images) entry.textureSize = std::max({entry.textureSize, image.width, image.height});
-    entry.bones = static_cast<u32>(data.skeleton.joints.size());
-    entry.skeleton = std::move(data.skeleton);
-    entry.clips = std::move(data.clips);
+}
+
+const ModelEntry& Assets::model(const std::string& path, const std::string& material) {
+    const ModelEntry& base = model(path);
+    if (material.empty() || !base.ok) return base;
+    const auto [it, added] = m_variants.try_emplace({path, material});
+    ModelEntry& entry = it->second;
+    if (!added) return entry.ok ? entry : base;
+    std::string name;
+    const std::string file = materialFile(material, &name);
+    if (file.empty()) {
+        entry.error = "material " + material + ": not <model file>.glb#<material name>";
+        return base;
+    }
+    const ModelEntry& source = model(file);
+    const auto found = std::find(source.materialNames.begin(), source.materialNames.end(), name);
+    if (!source.ok || found == source.materialNames.end()) {
+        entry.error = source.ok ? file + " has no material named " + name : file + ": " + source.error;
+        return base;
+    }
+    const u32 id = source.materialIds[static_cast<size_t>(found - source.materialNames.begin())];
+    ModelData data; // the meshes aren't kept after upload: read again
+    std::string error;
+    if (!loadGltf(resolve(path), data, error)) {
+        entry.error = path + ": " + error;
+        return base;
+    }
+    entry = base;
+    for (MeshData* mesh : {&data.mesh, &data.pieces})
+        for (Vertex& v : mesh->vertices) v.material = static_cast<u16>(id);
+    uploadMeshes(data, entry);
     return entry;
+}
+
+std::string Assets::materialError(const std::string& path, const std::string& material) {
+    if (material.empty()) return {};
+    model(path, material);
+    const auto it = m_variants.find({path, material});
+    return it == m_variants.end() ? std::string() : it->second.error;
 }
 
 void Assets::reload(const std::string& path) {
     m_renderer->waitIdle();
     m_models.erase(path);
+    m_variants.clear(); // it may be a model drawn with another material, or hold one
 }
 
 void Assets::reloadAll() {
     m_renderer->waitIdle();
     m_models.clear();
+    m_variants.clear();
     m_terrains.clear();
     m_images.clear();
     m_sprites.clear();

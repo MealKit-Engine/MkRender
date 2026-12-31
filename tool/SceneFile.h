@@ -32,6 +32,10 @@ inline constexpr const char* kKindPath = "path"; // ordered points an AI patrols
 
 using TextFields = std::vector<std::pair<std::string, std::string>>; // (path, value text) in file order
 
+// An object's `material` field, "<model file>.glb#<material name>" (engine scene::kMaterialField, view only): that material replaces
+// the materials of its model. Returns the file ("" when the text isn't of that form), name gets the rest
+std::string materialFile(const std::string& material, std::string* name = nullptr);
+
 // Where an object placed from a prefab comes from (Prefab.h). Everything it has is still in its own lines, so it plays without the prefab
 struct PrefabLink {
     u32 instance = 0; // shared by the objects placed together: the id one of them got

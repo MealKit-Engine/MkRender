@@ -34,6 +34,7 @@ struct ModelData {
     MeshData mesh;                        // vertex material = index into materials (changed to renderer indices on upload)
     std::vector<MaterialData> materials;  // texture fields = index into images until upload
     std::vector<std::string> materialNames;
+    std::vector<std::string> gltfNames;   // the same as the file has them ("" without one): what the `material` field names, as in the engine
     std::vector<TextureImage> images;
     Vec3 boundsMin, boundsMax;
     std::vector<std::string> warnings;    // ignored glTF features, unreadable images

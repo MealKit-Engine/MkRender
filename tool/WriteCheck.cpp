@@ -72,12 +72,19 @@ std::vector<mkcontract::Finding> writeFindings(const std::string& project, const
     for (const Entity& e : scene.entities) {
         const std::string who = "object " + std::to_string(e.id) + " '" + e.name + "'";
         if (!e.model.empty() && find(e.model).empty()) out.push_back({false, 0, who + ": there is no file " + e.model});
+        // Common view fields of the engine (scene::isCommonField): on any kind
+        const std::string material = e.field("material");
+        if (!material.empty() && !(known && findKindField(e.kind, "material"))) {
+            const std::string from = materialFile(material);
+            if (from.empty()) out.push_back({false, 0, who + ": material is not <model file>.glb#<material name>"});
+            else if (find(from).empty()) out.push_back({false, 0, who + ": there is no file " + from});
+        }
         if (!known) continue; // the game's own kinds aren't known without the file
         const KindInfo* kind = findKind(e.kind);
         if (!kind) out.push_back({false, 0, who + ": the game has no object kind " + e.kind});
         else
             for (const auto& [path, value] : e.fields)
-                if (!findKindField(e.kind, path)) out.push_back({false, 0, who + ": " + e.kind + " has no field " + path});
+                if (path != "material" && path != "anim" && path != "surface" && !findKindField(e.kind, path)) out.push_back({false, 0, who + ": " + e.kind + " has no field " + path});
     }
     resetKinds();
     if (!scene.environment.hdri.empty() && find(scene.environment.hdri).empty()) out.push_back({false, 0, "there is no file " + scene.environment.hdri});

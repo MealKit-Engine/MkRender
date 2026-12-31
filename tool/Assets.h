@@ -28,6 +28,8 @@ struct ModelEntry {
     std::string error;
     std::vector<std::string> warnings;
     u32 triangles = 0, materials = 0, textures = 0;
+    std::vector<std::string> materialNames; // per material, "" without a name
+    std::vector<u32> materialIds;           // per material: its renderer index
     std::vector<u32> baseTextures;  // per material: renderer index of its base color texture (terrain layers)
     std::vector<f32> roughness;     // per material roughness factor
     u32 textureSize = 0, bones = 0; // longest texture side (pixels) and joints (shown in the asset list)
@@ -76,6 +78,7 @@ struct TerrainView {
 };
 
 struct TextureImage;
+struct ModelData;
 
 // Sky HDRI, LUT and reflection probe uploads (index 0 = none, error says why)
 struct GpuEntry {
@@ -102,6 +105,10 @@ public:
     std::string relative(const std::string& absolute) const; // inside assets: relative with '/', else the absolute path
 
     const ModelEntry& model(const std::string& path); // loads on first use
+    // The same drawn with the object's `material` field (SceneFile.h materialFile): every vertex on that material. model(path) when the
+    // field is empty, or what it names isn't there (materialError says why)
+    const ModelEntry& model(const std::string& path, const std::string& material);
+    std::string materialError(const std::string& path, const std::string& material); // "" when fine
     void reload(const std::string& path);
     void reloadAll();
     MeshId box() const { return m_box; }
@@ -178,6 +185,8 @@ private:
     Renderer* m_renderer = nullptr;
     std::string m_assetsDir;
     std::map<std::string, ModelEntry> m_models;
+    std::map<std::pair<std::string, std::string>, ModelEntry> m_variants; // (model, material field); not ok: error says why
+    void uploadMeshes(ModelData& data, ModelEntry& entry); // vertex materials already renderer indices
     std::map<u32, TerrainEntry> m_terrains;
     struct HeightmapFile {
         Heightmap map;

@@ -239,6 +239,7 @@ const ModelEntry& Assets::model(const std::string& path) {
         d.normalTexture = tex(d.normalTexture);
         d.metallicRoughnessTexture = tex(d.metallicRoughnessTexture);
         d.emissiveTexture = tex(d.emissiveTexture);
+        d.occlusionTexture = tex(d.occlusionTexture);
         materials.push_back(r.createMaterial(d));
     }
     entry.pick = PickMesh(data.mesh, data.materials);

@@ -176,6 +176,7 @@ Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFar) {
 // ---------------------------------------------------------------- scene
 
 struct SceneIds {
+    u32 metalMaterial = 0;
     u32 gpuParticles[2] = {}; // gpu_particles: made for that shot
     MeshId quadOne = kNoMesh, quadTwo = kNoMesh, quadMixed = kNoMesh; // back faces: single-sided, double-sided, one mesh with both
     MeshId skinBox = kNoMesh; // a box skinned to one joint (skin_mover)
@@ -221,6 +222,7 @@ SceneIds makeScene(Renderer& r) {
     metal.metallic = 1.0f;
     metal.roughness = 0.3f;
     const u16 metalId = static_cast<u16>(r.createMaterial(metal));
+    ids.metalMaterial = metalId;
     MaterialData toon;
     toon.baseColor[0] = 0.3f, toon.baseColor[1] = 0.6f, toon.baseColor[2] = 0.9f;
     toon.features = kMaterialOutline | kMaterialRim;
@@ -633,6 +635,8 @@ struct Shot {
     u32 looks = 0;                // 3D: 1 = particles with a look (ParticleLook), 2 = the plain ones drawn as looks (the same picture as lit_pbr),
                                   // 3 = two emitters of GPU particles that hit the floor and the boxes, 4 = 1 in fog
     u32 cascades = 0;             // 3D: ShadowSettings::cascades with blending and the smooth filter (0 = the default 2 without them)
+    u32 sky = 0;                  // 3D: FrameParams::proceduralSky on, the camera raised to see it: 1 = a high sun, 2 = a low sun ahead
+    bool physical = false;        // 3D: Renderer::setPhysicalShading(true), the metal with a clear coat
 };
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
     Shot s{name, LightingModel::Pbr, false, view};
@@ -694,6 +698,7 @@ constexpr Shot kShots[] = {
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"skin_mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, 2},
     {"skin_mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, 2},
+    {.name = "pbr_physical", .lighting = LightingModel::Pbr, .sprites = false, .physical = true}, // lit_pbr shaded physically, one material with a clear coat
     {.name = "skin_offsets", .lighting = LightingModel::Pbr, .sprites = false, .movers = 4}, // vertex offsets (faces, cloth): shape, light and shadow
     {.name = "skin_offsets_blur", .lighting = LightingModel::Pbr, .sprites = false, .mblur = true, .movers = 3},
     {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 0},
@@ -707,6 +712,8 @@ constexpr Shot kShots[] = {
     {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
     {.name = "sun_shadow_cascades", .lighting = LightingModel::Pbr, .sprites = false, .cascades = 4}, // 4 cascades, blended, 6×6 filter
     lookShot("view_overdraw_particles", 1, DebugView::Overdraw),
+    {.name = "sky_day", .lighting = LightingModel::Pbr, .sprites = false, .sky = 1}, // the procedural sky lights the scene
+    {.name = "sky_sunset", .lighting = LightingModel::Pbr, .sprites = false, .sky = 2},
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -730,7 +737,7 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
     } else {
         static u32 mblurCalls = 0;
         const f32 sway = shot.mblur && !shot.movers && (mblurCalls++ & 1u) ? 0.35f : 0.0f; // the camera steps 0.35 m sideways every other frame (motion blur needs motion)
-        const Vec3 eye{3.8f + sway, 3.2f, -5.2f}, target{0, 0.4f, 0};
+        const Vec3 eye{3.8f + sway, 3.2f, -5.2f}, target{0, shot.sky ? 2.2f : 0.4f, 0};
         f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(50.0f * kPi / 180.0f, aspect, 0.1f, 200.0f);
         f.cameraPos = eye;
         f.cameraForward = normalize(target - eye);
@@ -744,6 +751,10 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
             lights.push_back({{rnd() * 24.0f - 12.0f, 0.2f + rnd() * 2.3f, rnd() * 24.0f - 12.0f}, 0.8f + rnd() * 1.0f, {rnd() * 0.9f, rnd() * 0.9f, rnd() * 0.9f}});
         f.lights = lights.data();
         f.lightCount = static_cast<u32>(lights.size());
+    }
+    if (shot.sky) {
+        f.proceduralSky.enabled = true;
+        f.sunDirection = shot.sky == 1 ? Vec3{0.4f, 0.8f, -0.3f} : Vec3{-0.36f, 0.07f, 0.93f}; // 2: just inside the left of the view
     }
     if (shot.shafts) f.sunDirection = normalize(Vec3{-1.5f, 3.9f, 8.0f} - Vec3{3.8f, 3.2f, -5.2f}); // right behind the top of the pillar fill() adds
     if (shot.spot) {
@@ -1211,6 +1222,20 @@ int main(int argc, char** argv) {
         renderer.setEdgeOutline(shot.outline);
         renderer.setContactShadows(shot.contact, 0.8f, 1.0f);
         renderer.setHatching(shot.hatch);
+        renderer.setPhysicalShading(shot.physical);
+        { // the physical shot puts a clear coat on the metal, the others have it plain
+            MaterialData metal;
+            metal.baseColor[0] = 0.95f, metal.baseColor[1] = 0.75f, metal.baseColor[2] = 0.35f;
+            metal.metallic = 1.0f;
+            metal.roughness = 0.3f;
+            if (shot.physical) {
+                metal.baseColor[0] = 0.6f, metal.baseColor[1] = 0.05f, metal.baseColor[2] = 0.05f;
+                metal.roughness = 0.5f;
+                metal.clearcoat = 1.0f;
+                metal.clearcoatRoughness = 0.05f;
+            }
+            renderer.updateMaterial(ids.metalMaterial, metal);
+        }
         renderer.setMaterialSurface(ids.roughMaterial, std::strcmp(shot.name, "surface") == 0 ? stripes : std::strcmp(shot.name, "surface_vertex") == 0 ? waves : 0);
         ShadowSettings shadows = renderer.shadows();
         shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;

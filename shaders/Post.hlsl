@@ -29,7 +29,8 @@ struct PostConstants
     float4 bloom;     // bloom color (rgb, linear multiply), threshold
     float4 region;    // scene region uv (min xy, max xy): vignette/chromatic aberration center
     float4 sceneSize; // scene target size (pixels), scale / size (output pixels → scene uv, scale < 1 with dynamic resolution)
-    float4 display;   // HDR output: the brightest highlight as a multiple of paper white (0 = ordinary output, values stay in 0..1), 0, 0, 0
+    float4 display;   // HDR output: the brightest highlight as a multiple of paper white (0 = ordinary output, values stay in 0..1),
+                      // automatic exposure: g_buffers index and byte offset of the view's scale (kPostAutoExposure), 0
 };
 
 static const uint kPostToneMap = 1u;   // when off, linear values are only clamped (reflection probe baking, view modes)
@@ -37,6 +38,7 @@ static const uint kPostFxaa = 2u;
 static const uint kPostDither = 4u;    // reduce 8-bit banding (when tone mapping)
 static const uint kPostSharpen = 8u;   // drawn at reduced dynamic resolution: contrast adaptive sharpening after upscaling
 static const uint kPostPunchy = 16u;   // AgX "Punchy" look (the base look is flat and pale)
+static const uint kPostAutoExposure = 32u; // the exposure scale is also multiplied by what AutoExposure.hlsl wrote
 static const uint kNoTex = 0xFFFFFFFFu;
 
 PostConstants loadPost()
@@ -52,6 +54,16 @@ PostConstants loadPost()
     c.sceneSize = loadFloat4(b, o + 80);
     c.display = loadFloat4(b, o + 96);
     return c;
+}
+
+// The automatic exposure's factor, 1 when it is off
+float autoExposureScale(PostConstants post)
+{
+#if MKRHI_WEBGPU
+    return 1.0; // not there (Renderer::autoExposureSupported)
+#else
+    return (post.textures.z & kPostAutoExposure) != 0 ? asfloat(mkBufferLoad(uint(post.display.y), uint(post.display.z))) : 1.0;
+#endif
 }
 
 struct PostVSOut
@@ -90,7 +102,7 @@ float4 PSBloomDown(PostVSOut input) : SV_Target
     if (g_push.first != 0) { // threshold: soft knee (radius 0.5); weights divided by brightness reduce flicker from sparkling points
         PostConstants post = loadPost();
         float threshold = post.bloom.w;
-        float l = luminance(c);
+        float l = luminance(c) * autoExposureScale(post); // the threshold is meant for the adapted picture
         float soft = clamp(l - threshold + 0.5, 0.0, 1.0);
         float contribution = max(soft * soft * 0.5, l - threshold) / max(l, 1e-4);
         c *= contribution / (1.0 + l * 0.05);
@@ -298,7 +310,7 @@ float4 PSUber(PostVSOut input) : SV_Target
 
     if (post.textures.x != kNoTex) // top of the bloom chain (half res, same uv)
         color += mkSampleLevel2D(post.textures.x, g_linearClamp, uv, 0).rgb * post.bloom.rgb * post.exposure.y;
-    color *= post.exposure.x;
+    color *= post.exposure.x * autoExposureScale(post);
 
     float3 mapped = agx(color);
     if (flags & kPostPunchy) mapped = agxPunchy(mapped);

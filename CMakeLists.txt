@@ -402,6 +402,9 @@ if(MKRENDER_DXC)
     mkrender_shader(UiBlur.hlsl PSBlur ps_6_6 g_UiBlurPS)
     # Forward+ light culling (shaders/LightCull.hlsl, include/mkrender/LightCluster.h); tests/ComputeTest.cpp checks it against the CPU reference
     mkrender_shader(LightCull.hlsl CSMain cs_6_6 g_LightCullCS)
+    if(NOT MKRHI_BACKEND STREQUAL "WebGPU") # Renderer::autoExposureSupported
+        mkrender_shader(AutoExposure.hlsl CSMain cs_6_6 g_AutoExposureCS)
+    endif()
     # Compute test shaders (tests/ComputeTest.cpp)
     mkrender_shader(ComputeTest.hlsl CSFill cs_6_6 g_ComputeFillCS)
     mkrender_shader(ComputeTest.hlsl CSAdd cs_6_6 g_ComputeAddCS)

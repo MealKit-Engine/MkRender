@@ -259,6 +259,10 @@ std::string cutsceneSetEvent(std::string_view text, size_t event, float at, cons
 
 std::string cutsceneRemoveEvent(std::string_view text, size_t event) { return asFile(animRemoveEvent(asState(text), 0, event)); }
 
+std::string cutsceneNew(const std::string& file, const std::string& clip) {
+    return "@format cutscene 1\nfile " + file + "\n" + (clip.empty() ? std::string() : "clip " + clip + "\n") + "blendOut 0.8\n";
+}
+
 // ---------------------------------------------------------------- The state preview
 
 std::vector<AnimWeight> animBlendWeights(const AnimFileState& s, float x, float y) {

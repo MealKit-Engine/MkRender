@@ -5,6 +5,7 @@
 
 #include "Assets.h"
 #include "ImportSettings.h"
+#include "MatCost.h"
 #include "MatGraphPanel.h"
 #include "NavMeshFile.h"
 #include "ProjectLook.h"
@@ -20,6 +21,7 @@
 #include "Prefab.h"
 #include "ViewTools.h"
 
+#include <memory>
 #include <mkrender/PostArea.h>
 
 #include "mkrender/DrawList.h"
@@ -412,6 +414,15 @@ private:
     std::vector<AnimFile> m_cutUndo;
     f64 m_cutAt = 0.0;
     bool m_showCutscene = false;
+    // "New cutscene" in the Cutscene window: a name and a glTF with an animated camera
+    void drawNewCutscene();
+    struct NewCutscene {
+        char name[64] = "";
+        std::vector<std::string> files; // glTF files under assets
+        std::string file, error;        // the picked one, relative to assets
+        std::vector<CameraClip> clips;
+        std::string clip;
+    } m_newCut;
     bool m_cutLook = false; // m_cutKey is the view's camera this frame
     CameraKey m_cutKey;
     // The events of a state or a cutscene on a track under a ruler. What the mouse asked for; place: 0..1 along the track
@@ -438,6 +449,23 @@ private:
     std::vector<SystemInfo> m_systems;
     std::string m_composeProject, m_composeEdit, m_composeEditId; // the project they are of; text being typed and its widget
     void drawStats();
+    // Shader Costs (AppShaderCost.cpp): what each surface shader of the project adds, against the project's budgets
+    void drawShaderCosts();
+    void checkShaderCosts(); // reads the shaders again
+    struct ShaderCost {
+        std::string name, code;
+        std::unique_ptr<MatCost> cost;
+    };
+    std::vector<ShaderCost> m_shaderCosts;
+    std::string m_shaderCostsFor; // the project they are of
+    bool m_showShaderCosts = false;
+    // Project Settings (AppProject.cpp): the graphics settings of mealkit.project, written at once, with their own undo
+    void drawProjectSettings();
+    bool writeProject(const std::string& text);
+    std::vector<std::string> m_projectUndo; // the file as it was before each change
+    std::string m_projectUndoFor;           // the project those are of
+    bool m_showProject = false;
+    f32 m_previewScale = 1.0f; // the view's 3D resolution, to look at the upscaler; not saved
     void drawOverlay();
     void drawGizmo();
     void viewportInput();
@@ -615,7 +643,7 @@ private:
     void drawLookCompare();        // the reference and compare switches, and A's lists
     bool drawLookSplit(ImVec2 min, f32 side); // A over the left of the picture; true: the mouse is on the divider
     void lightLook(const LookSide& side, FrameParams& frame, LightingModel& lighting);
-    f32 m_lookYaw = 0.6f, m_lookPitch = 0.25f, m_lookZoom = 1.0f, m_lookFlash = 0.0f, m_lookDissolve = 0.0f;
+    f32 m_lookYaw = 0.6f, m_lookPitch = 0.25f, m_lookZoom = 1.0f, m_lookFlash = 0.0f, m_lookDissolve = 0.0f, m_lookGlow = 0.0f;
     bool m_lookSpin = true;
     std::string m_lookShown;           // the model m_lookWeights are for
     std::vector<f32> m_lookWeights;    // per shape key

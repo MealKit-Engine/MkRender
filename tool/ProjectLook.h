@@ -25,6 +25,10 @@ struct ProjectLook {
     bool proceduralSky = false;
     f32 proceduralSkyIntensity = 1.0f, proceduralSkyHaze = 1.0f, proceduralSkySunSize = 0.53f;
     bool proceduralSkyFog = true;
+    // How a reduced 3D picture is brought back to full size (seen with the panel's preview render scale)
+    std::string upscaler = "Bilinear";
+    f32 upscaleSharpness = 0.5f;
+    f32 probeBlendDistance = 0.0f;
     bool shadowCache = false;
     std::string forwardPlus = "Auto";
     u32 forwardPlusAutoLights = 64, forwardPlusMaxLights = 4096, forwardPlusMaxPerCluster = 32;
@@ -67,5 +71,8 @@ void applyProjectLook(const ProjectLook& look, Renderer& renderer, bool lens);
 
 // The settings that live in each frame (procedural sky, automatic exposure), as game::applyViewStyle: call after the scene's environment and post values
 void applyProjectViewStyle(const ProjectLook& look, FrameParams& frame);
+
+// The project file's text with "key value" set: the key's line is replaced, or one is added at the end. Other lines stay as they are
+std::string setProjectValue(const std::string& projectText, const std::string& key, const std::string& value);
 
 } // namespace mkrender::tool

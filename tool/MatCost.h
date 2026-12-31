@@ -18,6 +18,10 @@ public:
     ~MatCost();
     // Once per frame. key = the graph as saved after its last finished change (no compiles while a number is dragged)
     void update(const matgraph::Graph& graph, const std::string& key, const std::string& project);
+    // The same for a surface file's text as it is (a hand-written shader): the total only
+    void updateSource(const std::string& code, const std::string& project);
+    // Every compile it was given is done, whether it counted or failed
+    bool finished() const;
     // nullptr = not counted (yet, or it doesn't compile)
     const matgraph::ShaderCounts* total() const;
     const matgraph::ShaderCounts* node(int id) const;
@@ -32,6 +36,8 @@ private:
     };
     using Counts = std::vector<matgraph::ShaderCounts>; // per lighting model; empty = failed
     void compile(Job job);
+    void readBudgets(const std::string& project);
+    void step(); // starts the next compile, takes a finished one
     const matgraph::ShaderCounts* added(int id) const;
 
     std::string m_key;

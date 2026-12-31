@@ -1,4 +1,5 @@
-// MkRender window: what is wrong anywhere in the project, not only in the open scene. The same findings as --check-files.
+// MkRender window: what is wrong anywhere in the project, not only in the open scene. For scenes and prefabs the findings of --check-files,
+// and cutscenes whose camera file or animation is missing.
 #include "AppShared.h"
 #include "WriteCheck.h"
 
@@ -9,6 +10,7 @@ namespace mkrender::tool {
 void App::checkProject() {
     m_checkFiles = m_assets.files(".scene");
     for (std::string& file : m_assets.files(".prefab")) m_checkFiles.push_back(std::move(file));
+    for (std::string& file : m_assets.files(".cutscene")) m_checkFiles.push_back(std::move(file));
     m_checkNext = 0;
     m_problems.clear();
     m_showProblems = true;
@@ -25,10 +27,19 @@ void App::drawProblems() {
     if (m_checkNext < m_checkFiles.size()) {
         const std::string& file = m_checkFiles[m_checkNext++];
         std::string text;
-        if (mkcontract::readFile(m_assets.resolve(file), text))
-            for (mkcontract::Finding& f : writeFindings(m_project, file, text)) m_problems.push_back({file, f.error, f.line, std::move(f.text)});
-        else
+        if (!mkcontract::readFile(m_assets.resolve(file), text))
             m_problems.push_back({file, true, 0, tr("Cannot read the file")});
+        else if (file.ends_with(".cutscene")) {
+            const std::string camera = cutsceneValue(text, "file"), wanted = cutsceneValue(text, "clip");
+            std::vector<CameraClip> clips;
+            std::string error;
+            if (camera.empty()) m_problems.push_back({file, true, 0, tr("The cutscene names no camera file")});
+            else if (!loadCameraClips(utf8Of(pathOf(m_project) / "assets" / pathOf(camera)), clips, error))
+                m_problems.push_back({file, true, 0, camera + ": " + error});
+            else if (!wanted.empty() && std::none_of(clips.begin(), clips.end(), [&](const CameraClip& c) { return c.name == wanted; }))
+                m_problems.push_back({file, true, 0, trf("The camera file has no animation '%s'", wanted.c_str())});
+        } else
+            for (mkcontract::Finding& f : writeFindings(m_project, file, text)) m_problems.push_back({file, f.error, f.line, std::move(f.text)});
         reloadKinds(); // the check reads the kinds itself, and leaves none behind in a project without them
     }
 
@@ -46,7 +57,7 @@ void App::drawProblems() {
         }
         ImGui::Separator();
         if (!checking && m_problems.empty()) {
-            mkkit::emptyState(tr("Nothing is wrong with the project's scenes and prefabs."));
+            mkkit::emptyState(tr("Nothing is wrong with the project's scenes, prefabs and cutscenes."));
         } else {
             ImGui::BeginChild("##problems");
             for (size_t i = 0; i < m_problems.size(); ++i) {

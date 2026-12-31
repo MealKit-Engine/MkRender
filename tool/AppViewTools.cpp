@@ -124,7 +124,7 @@ App::ViewTool App::viewTool() const {
     if (m_toolDrag.tool != ViewTool::None) return m_toolDrag.tool;
     const ImGuiIO& io = ImGui::GetIO();
     if (m_measuring) return ViewTool::Measure;
-    if (!m_selected || m_shot || io.WantTextInput || io.KeyCtrl || io.KeyAlt || io.KeySuper || ImGui::IsMouseDown(ImGuiMouseButton_Right) || m_matGraph.focused() ||
+    if (!m_selected || m_shot || io.WantTextInput || io.KeyCtrl || io.KeyAlt || io.KeySuper || ImGui::IsMouseDown(ImGuiMouseButton_Right) || m_matGraph.focused() || m_matFocused ||
         brushActive() || tilePaintActive())
         return ViewTool::None;
     if (ImGui::IsKeyDown(ImGuiKey_V)) return ViewTool::Vertex;

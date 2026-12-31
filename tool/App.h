@@ -267,6 +267,24 @@ private:
     std::string m_libraryDir, m_libraryPick; // the assets folder it was read from; the picked material
     f64 m_libraryScanned = 0.0;
     char m_librarySearch[64] = {};
+    std::vector<std::string> m_libraryInstances; // the .material files
+    // Material instances (AppMaterialInstance.cpp, MaterialFile.h): one open at a time, with its own undo
+    void askNewMaterialInstance(const std::string& base, const MaterialInstance& from = {}); // asks for a name
+    void openMaterialInstance(const std::string& path);
+    void closeMaterialInstance(); // drops what isn't saved
+    bool saveMaterialInstance();
+    bool materialDirty() const;
+    bool materialKeys() const { return m_matFocused && !m_matPath.empty(); } // save, undo and redo are the instance's
+    void commitMaterialStep();
+    void stepMaterial(bool back);
+    void drawMaterialInstance();
+    void drawNewMaterialInstance();
+    std::string m_matPath; // relative to assets; empty: none open
+    MaterialInstance m_matValues, m_matSaved, m_matStep, m_matNew;
+    std::vector<MaterialInstance> m_matUndo, m_matRedo;
+    std::filesystem::file_time_type m_matTime{};
+    bool m_showMatInstance = false, m_matFocused = false, m_matNewPopup = false;
+    char m_matNewName[64] = {};
     // Compare Objects (AppCompare.cpp): pinned objects side by side with the selected one
     void pinObject(u32 id);
     void drawCompare();

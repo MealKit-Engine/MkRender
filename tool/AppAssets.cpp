@@ -315,7 +315,16 @@ void App::assetsRenamed(const mkcontract::AssetRename& done) {
     const bool changed = std::any_of(done.changes.begin(), done.changes.end(), [&](const auto& c) { return c.file == open; });
     const auto moved = std::find_if(done.moves.begin(), done.moves.end(), [&](const auto& m) { return m.from == open; });
     if (moved != done.moves.end()) m_path = mkcontract::joinPath(m_project, moved->to);
+    // The open material instance follows its file (nothing is unsaved: a rename waits for that)
+    std::string instance;
+    for (const auto& m : done.moves)
+        if (!m_matPath.empty() && m.from == "assets/" + m_matPath) instance = m.to.substr(std::string_view("assets/").size());
+    const bool instanceChanged = std::any_of(done.changes.begin(), done.changes.end(), [&](const auto& c) { return c.file == "assets/" + m_matPath; });
+    const bool reopen = !m_matPath.empty() && m_showMatInstance && (!instance.empty() || instanceChanged);
+    if (instance.empty()) instance = m_matPath;
+    if (!instance.empty() && (reopen || instanceChanged)) closeMaterialInstance();
     assetFilesChanged();
+    if (reopen) openMaterialInstance(instance);
     if (changed || moved != done.moves.end()) reloadFromDisk();
 }
 

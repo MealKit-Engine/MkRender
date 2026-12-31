@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Anim.h"
+#include "MaterialFile.h"
 #include "Model.h"
 #include "ModelLod.h"
 #include "PaintedFiles.h"
@@ -30,6 +31,7 @@ struct ModelEntry {
     u32 triangles = 0, materials = 0, textures = 0;
     std::vector<std::string> materialNames; // per material, "" without a name
     std::vector<u32> materialIds;           // per material: its renderer index
+    std::vector<MaterialData> materialData; // per material, with renderer texture indices (material instances start from it)
     std::vector<u32> baseTextures;  // per material: renderer index of its base color texture (terrain layers)
     std::vector<f32> roughness;     // per material roughness factor
     u32 textureSize = 0, bones = 0; // longest texture side (pixels) and joints (shown in the asset list)
@@ -110,6 +112,13 @@ public:
     // field is empty, or what it names isn't there (materialError says why)
     const ModelEntry& model(const std::string& path, const std::string& material);
     std::string materialError(const std::string& path, const std::string& material); // "" when fine
+    // Material instance files: the base material's values (false when it isn't there), the renderer material of an instance
+    // (0: none), and values shown before they are saved (the file is read again after endPreview)
+    bool baseMaterial(const std::string& base, MaterialData& out);
+    u32 instanceMaterial(const std::string& path);
+    std::string instanceBase(const std::string& path);
+    void previewMaterial(const std::string& path, const MaterialInstance& values);
+    void endPreview(const std::string& path);
     void reload(const std::string& path);
     void reloadAll();
     void reloadModels(); // models only: a picture's import settings changed
@@ -204,6 +213,17 @@ private:
     std::string m_assetsDir;
     std::map<std::string, ModelEntry> m_models;
     std::map<std::pair<std::string, std::string>, ModelEntry> m_variants; // (model, material field); not ok: error says why
+    struct Instance {
+        MaterialInstance values;
+        std::string fileError, baseError;
+        long long time = -2; // of the file as read
+        std::chrono::steady_clock::time_point checked{};
+        u32 material = 0;
+        bool made = false, read = false, preview = false, stale = false;
+    };
+    std::map<std::string, Instance> m_instances; // by file
+    Instance& instance(const std::string& path); // read and applied again when the file or its base has changed
+    void staleInstances();
     void uploadMeshes(ModelData& data, ModelEntry& entry); // vertex materials already renderer indices
     std::map<u32, TerrainEntry> m_terrains;
     struct HeightmapFile {

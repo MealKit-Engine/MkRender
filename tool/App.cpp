@@ -43,7 +43,7 @@ std::string App::title() const {
     return name + " - MkRender";
 }
 
-bool App::dirty() const { return writeScene(m_scene) != m_savedText || m_assets.hasUnsavedEdits(); }
+bool App::dirty() const { return writeScene(m_scene) != m_savedText || m_assets.hasUnsavedEdits() || materialDirty(); }
 
 std::string App::projectSetting(const std::string& key) const {
     if (m_project.empty()) return {};
@@ -125,6 +125,7 @@ void App::projectOpened() {
     m_prefabTimes.clear();
     m_imports.clear();
     m_importUndo.clear();
+    closeMaterialInstance();
 }
 
 bool App::openProject(const std::string& dir) {
@@ -255,6 +256,7 @@ void App::newScene() {
 }
 
 bool App::save() {
+    if (materialDirty() && !saveMaterialInstance()) return false;
     if (m_path.empty()) {
         saveAs();
         return false;

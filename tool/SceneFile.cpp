@@ -720,6 +720,8 @@ std::string materialFile(const std::string& material, std::string* name) {
     return {};
 }
 
+bool isMaterialInstance(const std::string& material) { return material.ends_with(".material") && materialFile(material).empty(); }
+
 const KindField* findKindField(const std::string& kind, const std::string& path) {
     const KindInfo* k = findKind(kind);
     if (!k) return nullptr;

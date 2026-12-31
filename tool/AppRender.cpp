@@ -396,7 +396,9 @@ u64 App::thumbnail(const std::string& path) {
     if (m_time - t.checked >= 1.0) { // redrawn after the file changes
         t.checked = m_time;
         const std::string model = materialFile(path); // a material's picture follows its model file
-        const long long time = thumbFileTime(m_assets.resolve(model.empty() ? path : model));
+        long long time = thumbFileTime(m_assets.resolve(model.empty() ? path : model));
+        if (isMaterialInstance(path)) // and an instance's also its base material's model
+            time ^= thumbFileTime(m_assets.resolve(materialFile(m_assets.instanceBase(path)))) * 31;
         if (time != t.fileTime) {
             t.fileTime = time;
             t.drawn = false;
@@ -426,11 +428,17 @@ void App::prepareThumbnail() {
         std::string materialName;
         const std::string materialModel = materialFile(path, &materialName);
         const bool image = path.size() > 4 && lower(path.substr(path.size() - 4)) == ".png";
-        if (!materialModel.empty()) { // a ball of that material
-            const ModelEntry& m = m_assets.model(materialModel);
-            const auto found = std::find(m.materialNames.begin(), m.materialNames.end(), materialName);
-            if (m.ok && found != m.materialNames.end()) {
-                const u32 material = m.materialIds[static_cast<size_t>(found - m.materialNames.begin())];
+        const bool instanced = isMaterialInstance(path);
+        if (!materialModel.empty() || instanced) { // a ball of that material
+            u32 material = 0;
+            if (instanced) {
+                material = m_assets.instanceMaterial(path);
+            } else {
+                const ModelEntry& m = m_assets.model(materialModel);
+                const auto found = std::find(m.materialNames.begin(), m.materialNames.end(), materialName);
+                if (m.ok && found != m.materialNames.end()) material = m.materialIds[static_cast<size_t>(found - m.materialNames.begin())];
+            }
+            if (material) {
                 const auto [ball, added] = m_materialBalls.try_emplace(material, kNoMesh);
                 if (added) ball->second = m_renderer->createMesh(makeSphere(0.5f, 48, 32, static_cast<u16>(material)));
                 m_thumbList.add(ball->second, InstanceData{});
@@ -810,6 +818,7 @@ void App::frame(f64 dt) {
     drawProblems();
     drawCompare();
     drawMaterialLibrary();
+    drawMaterialInstance();
     drawStats();
     drawShaderCosts();
     if (!viewCovered) {

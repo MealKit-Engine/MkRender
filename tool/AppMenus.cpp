@@ -57,7 +57,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("New scene"), .chord = kNew, .run = [this] { guarded(Pending::NewScene); }, .section = trn("File")},
         {.name = trn("Open project..."), .run = [this] { openProjectDialog(); }, .section = trn("File")},
         {.name = trn("Open scene..."), .chord = kOpen, .run = [this] { openSceneDialog(); }, .section = trn("File")},
-        {.name = trn("Save"), .chord = kSave, .run = [this] { graphKeys() ? m_matGraph.save() : static_cast<void>(save()); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
+        {.name = trn("Save"), .chord = kSave, .run = [this] { materialKeys() ? static_cast<void>(saveMaterialInstance()) : graphKeys() ? m_matGraph.save() : static_cast<void>(save()); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Save as..."), .run = [this] { saveAs(); }, .section = trn("File")},
         {.name = trn("Reload from disk"), .enabled = [this] { return !m_path.empty(); }, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
         {.name = trn("Reload models"),
@@ -69,11 +69,11 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Save screenshot (3D only)"), .run = [this] { saveScreenshotToPrefs(); }, .section = trn("File")},
         {.name = trn("Capture pictures..."), .run = [this] { m_showCapture = true; }, .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
-        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return graphKeys() ? m_matGraph.canStep(true) : m_edit.canStep(true); },
-         .run = [this] { graphKeys() ? m_matGraph.step(true) : undo(false); },
+        {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return materialKeys() ? !m_matUndo.empty() : graphKeys() ? m_matGraph.canStep(true) : m_edit.canStep(true); },
+         .run = [this] { materialKeys() ? stepMaterial(true) : graphKeys() ? m_matGraph.step(true) : undo(false); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
-        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return graphKeys() ? m_matGraph.canStep(false) : m_edit.canStep(false); },
-         .run = [this] { graphKeys() ? m_matGraph.step(false) : undo(true); },
+        {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return materialKeys() ? !m_matRedo.empty() : graphKeys() ? m_matGraph.canStep(false) : m_edit.canStep(false); },
+         .run = [this] { materialKeys() ? stepMaterial(false) : graphKeys() ? m_matGraph.step(false) : undo(true); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
         {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelected(); }, .section = trn("Edit")},
         {.name = trn("Cut"), .chord = ImGuiMod_Ctrl | ImGuiKey_X, .enabled = selected, .run = [this] { copySelected(true); }, .section = trn("Edit")},
@@ -244,7 +244,7 @@ void App::buildCommands(const std::string& userDir) {
     for (mkkit::Command& c : m_shell.commands.all()) {
         const std::string name = c.name;
         if (name == "Save" || name == "Undo" || name == "Redo") continue;
-        c.keysApply = [this, applies = std::move(c.keysApply)] { return !m_matGraph.focused() && (!applies || applies()); };
+        c.keysApply = [this, applies = std::move(c.keysApply)] { return !m_matGraph.focused() && !m_matFocused && (!applies || applies()); };
     }
 }
 
@@ -573,7 +573,7 @@ void App::drawMenu() {
 
     // Camera bookmarks: 1 - 9 goes there, Ctrl + 1 - 9 saves the view (fixed keys, listed in the shortcuts window)
     const int digit = mkkit::digitPressed();
-    if (digit && !m_matGraph.focused() && !io.WantTextInput && !io.KeyAlt && !io.KeyShift && !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::GetTopMostPopupModal()) {
+    if (digit && !m_matGraph.focused() && !m_matFocused && !io.WantTextInput && !io.KeyAlt && !io.KeyShift && !ImGui::IsMouseDown(ImGuiMouseButton_Right) && !ImGui::GetTopMostPopupModal()) {
         Bookmark& b = m_bookmarks[digit - 1];
         if (io.KeyCtrl) {
             b = {true, cameraEye(), m_yaw, -m_pitch};
@@ -594,12 +594,20 @@ void App::drawSaveDialog() {
         runPending();
         return;
     }
-    switch (mkkit::unsavedDialog({m_path.empty() ? std::string(tr("The new scene")) : utf8Of(pathOf(m_path).filename())}, iconFont)) {
+    std::vector<std::string> unsaved;
+    if (writeScene(m_scene) != m_savedText || m_assets.hasUnsavedEdits()) unsaved.push_back(m_path.empty() ? std::string(tr("The new scene")) : utf8Of(pathOf(m_path).filename()));
+    if (materialDirty()) unsaved.push_back(m_matPath);
+    switch (mkkit::unsavedDialog(unsaved, iconFont)) {
     case mkkit::UnsavedAnswer::Save:
-        if (save()) runPending();
+        if (unsaved.size() == 1 && materialDirty()) { // the scene has nothing to save
+            if (saveMaterialInstance()) runPending();
+        } else if (save()) runPending();
         else if (m_path.empty()) m_pendingAction = Pending::None; // a new scene: its file dialog is open now
         break;
-    case mkkit::UnsavedAnswer::Discard: runPending(); break;
+    case mkkit::UnsavedAnswer::Discard:
+        closeMaterialInstance();
+        runPending();
+        break;
     case mkkit::UnsavedAnswer::Cancel: m_pendingAction = Pending::None; break;
     case mkkit::UnsavedAnswer::None: break;
     }

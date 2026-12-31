@@ -75,8 +75,8 @@ std::vector<mkcontract::Finding> writeFindings(const std::string& project, const
         // Common view fields of the engine (scene::isCommonField): on any kind
         const std::string material = e.field("material");
         if (!material.empty() && !(known && findKindField(e.kind, "material"))) {
-            const std::string from = materialFile(material);
-            if (from.empty()) out.push_back({false, 0, who + ": material is not <model file>.glb#<material name>"});
+            const std::string from = isMaterialInstance(material) ? material : materialFile(material);
+            if (from.empty()) out.push_back({false, 0, who + ": material is not <model file>.glb#<material name> or a .material file"});
             else if (find(from).empty()) out.push_back({false, 0, who + ": there is no file " + from});
         }
         if (!known) continue; // the game's own kinds aren't known without the file

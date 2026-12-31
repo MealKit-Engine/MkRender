@@ -16,25 +16,32 @@
 // Scatter: view-only copies of one model, "@format scatter 1" text with one "i x y z yaw scale" line per instance (world positions).
 namespace mkrender {
 
+// Holes: the alpha of a gray + alpha PNG (alpha 0 = hole, anything else solid; other PNG kinds have none). A hole sample takes away
+// every triangle that uses it, in the chunk meshes, rays and height queries (and in the engine's collision)
+
 // Samples in grid order: index = z * size + x
 struct Heightmap {
     u32 size = 0; // samples per side
     std::vector<u16> samples;
+    std::vector<u8> holes; // same order, 1 = hole (the height stays in samples). Empty = no holes
 
+    bool hasHoles() const { return !samples.empty() && holes.size() == samples.size(); }
+    bool hole(u32 x, u32 z) const { return hasHoles() && holes[static_cast<size_t>(z) * size + x] != 0; }
     bool valid() const { return size >= 2 && samples.size() == static_cast<size_t>(size) * size; }
     u16 at(u32 x, u32 z) const { return samples[static_cast<size_t>(z) * size + x]; }
 };
 
 Heightmap flatHeightmap(u32 size, u16 value);
-// PNG (16-bit or 8-bit, first channel) -> heightmap. Must be square
+// PNG (16-bit or 8-bit, first channel; holes from gray + alpha) -> heightmap. Must be square
 bool decodeHeightmap(const u8* png, size_t bytes, Heightmap& out, std::string& error);
-// 16-bit grayscale PNG (deflate), the engine's encoder
+// 16-bit PNG (deflate): grayscale as ever, gray + alpha when there are holes
 std::vector<u8> encodeHeightmap(const Heightmap& map);
 
-// Surface height (world y) at world x/z on the collision triangles (diagonal (i, j)-(i+1, j+1) like Jolt). false outside
-bool terrainHeightAt(const Heightmap& map, Vec3 center, Vec3 size, f32 x, f32 z, f32* y);
-// First hit of a ray (dir normalized): distance, or -1 within maxDistance
-f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Vec3 dir, f32 maxDistance);
+// Surface height (world y) at world x/z on the collision triangles (diagonal (i, j)-(i+1, j+1) like Jolt). false outside and over a hole.
+// closed: as if there were no holes (the hole brush fills what it can't otherwise point at)
+bool terrainHeightAt(const Heightmap& map, Vec3 center, Vec3 size, f32 x, f32 z, f32* y, bool closed = false);
+// First hit of a ray (dir normalized): distance, or -1 within maxDistance. It passes through holes unless closed
+f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Vec3 dir, f32 maxDistance, bool closed = false);
 
 // Chunk meshes (vertices relative to the box center, skirts hide cracks), the engine's view meshes
 // Layer weights (splat map): RGBA8 PNG over the same box, R G B A = weights of the four layers of a kMaterialTerrain material.
@@ -52,6 +59,7 @@ u32 sampleSplatmap(const Splatmap& map, f32 u, f32 v); // bilinear at u, v in 0.
 inline constexpr u32 kTerrainChunkCells = 32;
 inline constexpr u32 kTerrainLods = 3;
 u32 terrainChunks(const Heightmap& map); // per side
+// A chunk with holes is built at full detail whatever lod says.
 // With a splat map, vertex colors are its weights and every vertex uses `material` (a kMaterialTerrain material)
 void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out, const Splatmap* splat = nullptr,
                        u16 material = 0);
@@ -73,6 +81,8 @@ SampleRect applyBrush(Heightmap& map, Vec3 center, Vec3 size, TerrainBrush brush
 SampleRect paintSplat(Splatmap& map, Vec3 center, Vec3 size, u32 layer, Vec3 point, f32 radius, f32 amount, bool erase);
 // Heightmap samples a splat texel rect covers (to rebuild the chunks whose vertex weights changed)
 SampleRect splatToSamples(const Splatmap& splat, const Heightmap& map, const SampleRect& rect);
+// Cuts the samples within radius of the point into holes (the nearest one at least), or fills them again. Returns the touched samples
+SampleRect paintHoles(Heightmap& map, Vec3 center, Vec3 size, Vec3 point, f32 radius, bool fill);
 // Chunks a change touches (a sample is shared by neighbour chunks and changes their normals): inclusive chunk range, false if none
 bool chunksOf(const Heightmap& map, const SampleRect& rect, u32& cx0, u32& cz0, u32& cx1, u32& cz1);
 

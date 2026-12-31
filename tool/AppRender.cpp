@@ -226,6 +226,11 @@ void App::renderOffscreen() {
     if (m_lookPending) {
         if (!m_lookTarget) m_lookTarget = r.createRenderTarget(kLookSize, kLookSize);
         if (m_lookTarget) r.drawToTarget(m_lookTarget, m_lookFrame, m_lookList, m_lookDrawLighting);
+        if (m_lookCompare && m_lookDrawA) {
+            if (!m_lookTargetA) m_lookTargetA = r.createRenderTarget(kLookSize, kLookSize);
+            if (m_lookTargetA) r.drawToTarget(m_lookTargetA, m_lookFrameA, m_lookList, m_lookLightingA);
+            m_lookDrawA = false;
+        }
         m_lookPending = false;
     }
     if (m_sideDraw >= 0) {

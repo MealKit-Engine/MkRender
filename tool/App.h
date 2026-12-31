@@ -352,6 +352,9 @@ private:
     void drawAnimation();
     void loadAnimFiles();
     bool writeAnimFile(const std::string& path, const std::string& text);
+    bool animShownPose(const Entity& e, const ModelEntry& model, std::vector<JointPose>& out) const; // the window's moment of this entity
+    void drawAnimStates(const ModelEntry& model);
+    void drawAnimJoints(const Entity& e, const ModelEntry& model);
     struct AnimView {
         u32 entity = 0;          // posed by the window while it is open, 0: none
         std::string clip;
@@ -360,6 +363,11 @@ private:
         int event = -1;          // picked, index into `events` of the window's state
         std::string state;       // "file state"
         char name[64] = "";      // of the picked or the next event
+        bool states = false, joints = false; // the state preview instead of a clip; joints drawn on the posed character
+        std::string set, stateName; // the previewed file and its state
+        AnimPreview preview;
+        std::map<std::string, float> params; // the blend parameters' sliders
+        std::vector<AnimFileState> shown;    // the previewed file's states
     } m_anim;
     struct AnimFile {
         std::string path, text;

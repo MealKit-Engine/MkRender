@@ -1,5 +1,6 @@
 #include "AnimFile.h"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 
@@ -51,5 +52,59 @@ int main() {
     CHECK(cutsceneSet(cut, "blendOut", "1").find("\r\nblendOut 1\r\n") != std::string::npos);
     CHECK(cutsceneSet(cut, "clip", "fly").find("blendOut 0.6\r\nclip fly\r\nevent 0 Start") != std::string::npos);
     if (!g_failed) std::printf("anim file tests passed\n");
+    // The state preview's blend weights, as the engine's (AnimStates.cpp weightsOf)
+    {
+        const auto near = [](float a, float b) { return std::fabs(a - b) < 1e-5f; };
+        const auto one = animStates("state m\n  blend speed\n    run 3\n    idle 0\n    walk 1 # note\n    jog 1\n  blendIn 0.5\n");
+        // A comment after a point makes the engine leave the line out; points are sorted, equal values keep their order
+        CHECK(one[0].points.size() == 3 && one[0].points[0].clip == "idle" && one[0].points[1].clip == "jog" && one[0].points[2].clip == "run");
+        CHECK(one[0].blendParam == "speed" && one[0].blendParam2.empty() && one[0].blendIn == 0.5f);
+        auto w = animBlendWeights(one[0], -5.0f, 0.0f);
+        CHECK(w.size() == 1 && w[0].point == 0 && w[0].weight == 1.0f);
+        w = animBlendWeights(one[0], 9.0f, 0.0f);
+        CHECK(w.size() == 1 && w[0].point == 2);
+        w = animBlendWeights(one[0], 0.25f, 0.0f);
+        CHECK(w.size() == 2 && w[0].point == 0 && near(w[0].weight, 0.75f) && w[1].point == 1 && near(w[1].weight, 0.25f));
+        w = animBlendWeights(one[0], 2.0f, 0.0f);
+        CHECK(w.size() == 2 && w[0].point == 1 && near(w[0].weight, 0.5f) && w[1].point == 2 && near(w[1].weight, 0.5f));
+        w = animBlendWeights(one[0], 1.0f, 0.0f); // on a point
+        CHECK(w.size() == 2 && near(w[0].weight, 0.0f) && w[1].point == 1 && near(w[1].weight, 1.0f));
+
+        const auto two = animStates("state s\n\tblend x y\n\t\tb 2 0\n\t\ta 0 0\n\t\tc 0 1\n\tloop false\n\t-> s if x > 1 and end\n");
+        CHECK(two[0].points.size() == 3 && two[0].points[0].clip == "b" && !two[0].loop); // 2D: the file's order
+        CHECK(two[0].transitions.size() == 1 && two[0].transitions[0].when == "if x > 1 and end");
+        w = animBlendWeights(two[0], 1.0f, 0.0f); // squared distances 1, 1, 2
+        CHECK(w.size() == 3 && near(w[0].weight, 0.4f) && near(w[1].weight, 0.4f) && near(w[2].weight, 0.2f));
+        w = animBlendWeights(two[0], 0.0f, 1.0f);
+        CHECK(w.size() == 1 && w[0].point == 2 && w[0].weight == 1.0f);
+    }
+    // Playback: a cycle lasts the weighted mean of the clips' lengths, a new state fades in over its blendIn
+    {
+        const auto states = animStates("state m\n  blend v\n    a 0\n    b 2\nstate w\n  clip b\n  loop false\n  blendIn 0.5\n  rootMotion hips\n");
+        Skeleton skeleton;
+        skeleton.joints.resize(1);
+        skeleton.joints[0].name = "hips";
+        std::vector<AnimationClip> clips(2);
+        for (int c = 0; c < 2; ++c) {
+            clips[c].name = c ? "b" : "a";
+            clips[c].frames = 2;
+            clips[c].duration = c ? 3.0f : 1.0f;
+            clips[c].poses.resize(2);
+            for (auto& p : clips[c].poses) p.translation = {c ? 4.0f : 2.0f, c ? 4.0f : 2.0f, 0.0f};
+        }
+        AnimPreview preview;
+        preview.advance(states, clips, {{"v", 1.0f}}, 0.5f);
+        CHECK(std::fabs(preview.phase - 0.25f) < 1e-5f); // 2 s a cycle
+        std::vector<mkrender::tool::JointPose> pose;
+        preview.pose(states, skeleton, clips, pose);
+        CHECK(std::fabs(pose[0].translation.x - 3.0f) < 1e-5f);
+        preview.go(states, 1);
+        preview.advance(states, clips, {{"v", 1.0f}}, 0.25f);
+        CHECK(preview.from == 0 && std::fabs(preview.fade - 0.5f) < 1e-5f && std::fabs(preview.fromPhase - 0.375f) < 1e-5f);
+        preview.pose(states, skeleton, clips, pose); // half way: from (3, 3) to the root motion state's (0, 4)
+        CHECK(std::fabs(pose[0].translation.x - 1.5f) < 1e-5f && std::fabs(pose[0].translation.y - 3.5f) < 1e-5f);
+        preview.advance(states, clips, {}, 10.0f);
+        CHECK(preview.phase == 1.0f && preview.fade == 1.0f); // not looping: it stays at the end
+    }
     return g_failed ? 1 : 0;
 }

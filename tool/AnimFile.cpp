@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace mkrender::tool {
 
@@ -54,6 +56,56 @@ std::string eventLine(const std::string& indent, float at, const std::string& na
     return indent + "event " + value + " " + name;
 }
 
+// As the engine's text::parseNumber
+bool number(std::string_view s, float& out) {
+    const std::string text(s);
+    char* end = nullptr;
+    out = std::strtof(text.c_str(), &end);
+    return !text.empty() && end == text.c_str() + text.size();
+}
+
+size_t engineIndent(const std::string& line) { // a tab counts as 4
+    size_t indent = 0;
+    for (size_t i = 0; i < line.size() && (line[i] == ' ' || line[i] == '\t'); ++i) indent += line[i] == '\t' ? 4 : 1;
+    return indent;
+}
+
+// The line's words as the engine splits them: a '#' only starts a comment at the start of a line
+std::vector<std::string_view> allWords(std::string_view line) {
+    std::vector<std::string_view> out;
+    for (size_t i = 0; i < line.size();) {
+        const size_t from = line.find_first_not_of(" \t\r\n", i);
+        if (from == std::string_view::npos) break;
+        const size_t end = std::min(line.find_first_of(" \t\r\n", from), line.size());
+        out.push_back(line.substr(from, end - from));
+        i = end;
+    }
+    if (!out.empty() && out[0].starts_with('#')) out.clear();
+    return out;
+}
+
+// What a state's line says about how it plays. Lines the engine reports and leaves out are left out here too
+void readPlayLine(AnimFileState& s, const std::vector<std::string_view>& w) {
+    const std::string_view key = w[0];
+    float value = 0.0f;
+    if (key == "clip" && w.size() == 2) s.points.assign(1, {std::string(w[1]), 0.0f, 0.0f});
+    else if (key == "blend" && (w.size() == 2 || w.size() == 3)) {
+        s.points.clear();
+        s.blendParam = std::string(w[1]);
+        s.blendParam2 = w.size() == 3 ? std::string(w[2]) : std::string();
+    } else if (key == "loop" && w.size() == 2 && (w[1] == "true" || w[1] == "false")) s.loop = w[1] == "true";
+    else if (key == "speed" && w.size() == 2 && number(w[1], value)) s.speed = value;
+    else if (key == "blendIn" && w.size() == 2 && number(w[1], value)) s.blendIn = std::max(0.0f, value);
+    else if (key == "rootMotion" && (w.size() == 2 || (w.size() == 3 && w[2] == "sim") || (w.size() == 4 && w[2] == "sim" && w[3] == "y"))) {
+        s.rootMotion = std::string(w[1]);
+        s.rootSimY = w.size() == 4;
+    } else if (key == "->" && w.size() >= 4 && (w[2] == "if" || w[2] == "on")) {
+        std::string when(w[2]);
+        for (size_t i = 3; i < w.size(); ++i) when += " " + std::string(w[i]);
+        s.transitions.push_back({std::string(w[1]), when});
+    }
+}
+
 } // namespace
 
 bool AnimFileState::uses(std::string_view clip) const { return std::find(clips.begin(), clips.end(), clip) != clips.end(); }
@@ -64,10 +116,17 @@ std::vector<AnimFileState> animStates(std::string_view text) {
     std::vector<AnimFileState> states;
     const std::vector<std::string> lines = split(text);
     size_t blendIndent = std::string::npos; // inside a "blend" line's points
+    size_t pointIndent = std::string::npos; // the same as the engine counts it
+    const auto sortPoints = [&] { // a 1D blend's points, once they are all read
+        if (pointIndent != std::string::npos && !states.empty() && states.back().blendParam2.empty())
+            std::stable_sort(states.back().points.begin(), states.back().points.end(), [](const AnimFilePoint& a, const AnimFilePoint& b) { return a.at < b.at; });
+        pointIndent = std::string::npos;
+    };
     for (size_t i = 0; i < lines.size(); ++i) {
         const std::vector<std::string_view> w = words(lines[i]);
         if (w.empty()) continue;
         if (w[0] == "state" && w.size() > 1) {
+            sortPoints();
             states.push_back({std::string(w[1]), {}, {}, i, i});
             blendIndent = std::string::npos;
             continue;
@@ -75,6 +134,16 @@ std::vector<AnimFileState> animStates(std::string_view text) {
         if (states.empty()) continue;
         AnimFileState& s = states.back();
         s.last = i;
+        const std::vector<std::string_view> all = allWords(lines[i]);
+        if (pointIndent != std::string::npos && engineIndent(lines[i]) > pointIndent) {
+            AnimFilePoint point{std::string(all[0]), 0.0f, 0.0f};
+            const bool space = !s.blendParam2.empty();
+            if (all.size() == (space ? 3u : 2u) && number(all[1], point.at) && (!space || number(all[2], point.at2))) s.points.push_back(std::move(point));
+        } else {
+            sortPoints();
+            readPlayLine(s, all);
+            if (all[0] == "blend" && (all.size() == 2 || all.size() == 3)) pointIndent = engineIndent(lines[i]);
+        }
         const size_t indent = indentOf(lines[i]).size();
         if (blendIndent != std::string::npos && indent > blendIndent) {
             s.clips.emplace_back(w[0]);
@@ -88,6 +157,7 @@ std::vector<AnimFileState> animStates(std::string_view text) {
             if (std::from_chars(w[1].data(), w[1].data() + w[1].size(), at).ec == std::errc()) s.events.push_back({i, at, std::string(w[2])});
         }
     }
+    sortPoints();
     return states;
 }
 
@@ -188,5 +258,115 @@ std::string cutsceneSetEvent(std::string_view text, size_t event, float at, cons
 }
 
 std::string cutsceneRemoveEvent(std::string_view text, size_t event) { return asFile(animRemoveEvent(asState(text), 0, event)); }
+
+// ---------------------------------------------------------------- The state preview
+
+std::vector<AnimWeight> animBlendWeights(const AnimFileState& s, float x, float y) {
+    std::vector<AnimWeight> out;
+    const size_t n = s.points.size();
+    if (n == 0) return out;
+    if (n == 1) return {{0, 1.0f}};
+    if (!s.blendParam2.empty()) {
+        float total = 0.0f;
+        for (size_t i = 0; i < n; ++i) {
+            const float dx = x - s.points[i].at, dy = y - s.points[i].at2;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 < 1e-8f) return {{i, 1.0f}}; // on a point: exactly that clip
+            out.push_back({i, 1.0f / d2});
+            total += out.back().weight;
+        }
+        for (AnimWeight& w : out) w.weight /= total;
+        return out;
+    }
+    if (x <= s.points[0].at) return {{0, 1.0f}};
+    if (x >= s.points[n - 1].at) return {{n - 1, 1.0f}};
+    for (size_t i = 1; i < n; ++i)
+        if (x <= s.points[i].at) {
+            const float span = s.points[i].at - s.points[i - 1].at;
+            const float w = span > 0.0f ? (x - s.points[i - 1].at) / span : 0.0f;
+            out.push_back({i - 1, 1.0f - w});
+            if (w > 0.0f) out.push_back({i, w});
+            break;
+        }
+    return out;
+}
+
+namespace {
+
+// Phase after dt: a cycle takes the weighted mean of the active clips' lengths
+float advanced(const AnimFileState& s, const std::vector<AnimationClip>& clips, float x, float y, float phase, float dt) {
+    float seconds = 0.0f;
+    for (const AnimWeight& w : animBlendWeights(s, x, y)) {
+        const AnimationClip* clip = findClip(clips, s.points[w.point].clip);
+        seconds += (clip ? clip->duration : 0.0f) * w.weight;
+    }
+    phase += seconds > 0.0f ? dt * s.speed / seconds : 0.0f;
+    if (!s.loop) return std::min(phase, 1.0f);
+    return phase >= 1.0f ? phase - std::floor(phase) : phase;
+}
+
+void statePose(const AnimFileState& s, const Skeleton& skeleton, const std::vector<AnimationClip>& clips, float phase, float x, float y,
+               std::vector<JointPose>& out) {
+    std::vector<JointPose> next;
+    float sum = 0.0f;
+    for (const AnimWeight& w : animBlendWeights(s, x, y)) {
+        if (w.weight <= 0.0f) continue;
+        std::vector<JointPose>& dst = sum == 0.0f ? out : next;
+        const AnimationClip* clip = findClip(clips, s.points[w.point].clip);
+        if (clip) samplePose(skeleton, *clip, phase * clip->duration, s.loop, dst);
+        else restPose(skeleton, dst);
+        if (sum > 0.0f) blendPoses(out, next, w.weight / (sum + w.weight), out);
+        sum += w.weight;
+    }
+    if (sum == 0.0f) restPose(skeleton, out);
+    if (s.rootMotion.empty()) return;
+    // The travel of the rootMotion joint is taken out, as the engine does (the game moves the character by it)
+    for (size_t j = 0; j < skeleton.joints.size() && j < out.size(); ++j) {
+        if (skeleton.joints[j].name != s.rootMotion) continue;
+        const Vec3 rest = skeleton.joints[j].rest.translation;
+        out[j].translation.x = rest.x;
+        out[j].translation.z = rest.z;
+        if (s.rootSimY) out[j].translation.y = rest.y;
+        break;
+    }
+}
+
+float param(const std::map<std::string, float>& params, const std::string& name) {
+    const auto found = params.find(name);
+    return name.empty() || found == params.end() ? 0.0f : found->second;
+}
+
+} // namespace
+
+void AnimPreview::go(const std::vector<AnimFileState>& states, size_t to) {
+    if (to >= states.size() || to == state) return;
+    from = state, fromPhase = phase, fromX = x, fromY = y;
+    state = to, phase = 0.0f;
+    fadeSeconds = states[to].blendIn;
+    fade = fadeSeconds > 0.0f ? 0.0f : 1.0f;
+}
+
+void AnimPreview::advance(const std::vector<AnimFileState>& states, const std::vector<AnimationClip>& clips, const std::map<std::string, float>& params,
+                          float dt) {
+    if (state >= states.size()) return;
+    const AnimFileState& current = states[state];
+    x = param(params, current.blendParam);
+    y = param(params, current.blendParam2);
+    phase = advanced(current, clips, x, y, phase, dt);
+    if (fade < 1.0f && from < states.size()) {
+        fromPhase = advanced(states[from], clips, fromX, fromY, fromPhase, dt);
+        fade = std::min(1.0f, fade + dt / fadeSeconds);
+    }
+}
+
+void AnimPreview::pose(const std::vector<AnimFileState>& states, const Skeleton& skeleton, const std::vector<AnimationClip>& clips,
+                       std::vector<JointPose>& out) const {
+    if (state >= states.size()) return restPose(skeleton, out);
+    statePose(states[state], skeleton, clips, phase, x, y, out);
+    if (fade >= 1.0f || from >= states.size()) return;
+    std::vector<JointPose> before;
+    statePose(states[from], skeleton, clips, fromPhase, fromX, fromY, before);
+    blendPoses(before, out, fade, out);
+}
 
 } // namespace mkrender::tool

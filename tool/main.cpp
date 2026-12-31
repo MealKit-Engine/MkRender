@@ -8,9 +8,13 @@
 //   MkRender --write <file.scene|file.prefab under assets> --from <text file> --project <folder> [--base <text file>] [--dry-run]   the whole new
 //            text of the file, checked first; --undo-write <file> --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
 //   MkRender --check-files --project <folder>   the same check of every scene and prefab, --check-file <file> of one, writing nothing
+//   MkRender [--project <folder>] --merge <base.scene> <ours.scene> <theirs.scene>   three-way merge by object into the ours file (SceneMerge.h);
+//            exit 1 when both changed the same value (listed, ours kept). For git: .gitattributes "*.scene merge=mkscene",
+//            git config merge.mkscene.driver "MkRender --merge %O %A %B"
 //   MkRender --check-scene <file.scene>   reads and writes the scene in memory: "SCENE same" when the text comes back
 //            unchanged, "SCENE equal" when only float text differs (old %.9g files), else the first differing line (exit 1)
 #include "App.h"
+#include "SceneMerge.h"
 #include "WriteCheck.h"
 
 
@@ -291,6 +295,11 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--graph") == 0 && i + 1 < argc) graphName = argv[++i];
         else if (std::strcmp(argv[i], "--render-golden") == 0 && i + 2 < argc) goldenShots = argv[++i], goldenOut = argv[++i];
         else if (std::strcmp(argv[i], "--check-scene") == 0 && i + 1 < argc) return checkScene(argv[++i]);
+        else if (std::strcmp(argv[i], "--merge") == 0 && i + 3 < argc) {
+            std::string error; // the game's kinds, for fields that name another object
+            if (!project.empty()) mkrender::tool::loadKinds(project + "/build/editor/kinds.txt", error);
+            return mkrender::tool::mergeSceneFiles(argv[i + 1], argv[i + 2], argv[i + 3]);
+        }
         else if (std::strcmp(argv[i], "--check-prefabs") == 0 && i + 1 < argc) return prefabFiles(argv[++i], false);
         else if (std::strcmp(argv[i], "--update-prefabs") == 0 && i + 1 < argc) return prefabFiles(argv[++i], true);
         else if (std::strcmp(argv[i], "--check-terrain") == 0 && i + 1 < argc) return checkTerrain(argv[++i]);

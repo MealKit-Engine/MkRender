@@ -724,7 +724,7 @@ Cannot read the file = 파일을 읽을 수 없어요
 Checking %d of %d... = %d/%d 검사하는 중...
 Check again = 다시 검사
 %d problem(s) in %d file(s) checked = 문제 %d개 (파일 %d개 검사)
-Nothing is wrong with the project's scenes and prefabs. = 프로젝트의 씬과 프리팹에 문제가 없어요.
+Nothing is wrong with the project's scenes, prefabs and cutscenes. = 프로젝트의 씬, 프리팹, 컷신에 문제가 없어요.
 Line %d: %s = %d번째 줄: %s
 Click: open the scene = 클릭: 씬 열기
 
@@ -947,3 +947,7 @@ Camera file (glTF) = 카메라 파일 (glTF)
 Export a camera animation from Blender as glTF into assets/models/cutscenes first = 먼저 Blender에서 카메라 애니메이션을 glTF로 assets/models/cutscenes에 내보내 주세요
 A name has no spaces, slashes or other signs a file name can't have = 이름에는 공백, 빗금, 파일 이름에 못 쓰는 기호를 넣을 수 없어요
 A cutscene of this name exists = 같은 이름의 컷신이 있어요
+RenderDoc capture = RenderDoc 캡처
+Start MkRender from RenderDoc to capture a frame = 프레임을 캡처하려면 RenderDoc에서 MkRender를 실행하세요
+The cutscene names no camera file = 컷신에 카메라 파일이 지정돼 있지 않아요
+The camera file has no animation '%s' = 카메라 파일에 '%s' 애니메이션이 없어요

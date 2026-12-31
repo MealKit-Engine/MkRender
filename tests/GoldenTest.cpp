@@ -1417,7 +1417,7 @@ int main(int argc, char** argv) {
         // Drawn without these on purpose there (shaders/Forward.hlsl, Renderer.cpp): the shadows of spot, point and area lights, the scene seen
         // through water, temporal upscaling, shadow pages. Compared by eye with the references
         static const char* const kReduced[] = {"spot_shadow", "point_shadow", "point_shadow_soft", "area_lights", "water", "water_ripples", "water_under",
-                                               "water_reflect", "water_flow", "water_sheet", "upscale_edge", "upscale_temporal", "virtual_shadows"};
+                                               "water_reflect", "water_flow", "water_sheet", "upscale_edge", "upscale_temporal", "virtual_shadows", "virtual_shadows_soft"};
         if (std::any_of(std::begin(kReduced), std::end(kReduced), [&](const char* name) { return std::strcmp(name, shot.name) == 0; })) {
             std::printf("SKIP %s: WebGPU draws it without a part\n", shot.name);
             continue;

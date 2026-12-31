@@ -73,7 +73,8 @@ struct TerrainLook {
 
 struct TerrainView {
     const Heightmap* map = nullptr;
-    std::vector<MeshId> chunks;
+    std::vector<MeshId> chunks; // full detail
+    std::vector<u8> holed;      // per chunk: it has holes, so it is only drawn at full detail
     std::string error;
 };
 
@@ -115,6 +116,8 @@ public:
     MeshId box() const { return m_box; }
     // Terrain chunks of one object (rebuilt when its heightmap, its size or the file changes; brushes rebuild the touched chunks)
     const TerrainView& terrain(u32 entityId, const std::string& heightmap, Vec3 size, const TerrainLook& look = {});
+    // The mesh of one of its chunks at a level of detail (0: view.chunks), made when first drawn and after an edit. Outside a frame
+    MeshId terrainChunk(u32 entityId, u32 chunk, u32 lod);
     // Editing: the loaded heightmap of a file (nullptr if it can't be read), a new one (unsaved), after a brush
     Heightmap* heightmap(const std::string& path);
     void createHeightmap(const std::string& path, Heightmap map);
@@ -177,6 +180,8 @@ private:
         u32 splat2Size = 0;
         u32 material = 0; // kMaterialTerrain material (0 = none)
         TerrainView view;
+        std::vector<MeshId> coarse; // LOD 1.. of every chunk, kTerrainLods - 1 each
+        std::vector<u8> stale;      // the same: to be built before it is drawn
     };
     struct SplatFile {
         Splatmap map;
@@ -193,6 +198,7 @@ private:
     std::vector<u32> m_retiredTextures; // of maps that were dropped or read again: deleted in refreshSplatTextures
     std::map<std::string, SplatFile> m_splats;
     SplatFile& splatFile(const std::string& path);
+    void buildChunk(TerrainEntry& t, u32 x, u32 z, u32 lod, MeshId& id);
     void rebuildChunks(TerrainEntry& t, u32 x0, u32 z0, u32 x1, u32 z1);
     Renderer* m_renderer = nullptr;
     std::string m_assetsDir;

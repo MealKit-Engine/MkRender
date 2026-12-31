@@ -1,5 +1,7 @@
 #include "ModelLod.h"
 
+#include "mkrender/Terrain.h" // kTerrainChunkCells
+
 #include <algorithm>
 #include <cmath>
 #include <meshoptimizer.h>
@@ -70,6 +72,14 @@ int pickLod(f32 radius, f32 distance, u32 levels, f32 cullSize) {
     if (size < cullSize) return -1;
     const int lod = size > 0.08f ? 0 : size > 0.03f ? 1 : 2;
     return std::min(lod, static_cast<int>(std::max(levels, 1u)) - 1);
+}
+
+u32 pickTerrainLod(Vec3 eye, Vec3 center, Vec3 size, u32 samples, u32 cx, u32 cz) {
+    const f32 cells = static_cast<f32>(std::max(samples, 2u) - 1);
+    const f32 cellX = size.x / cells, cellZ = size.z / cells, chunk = static_cast<f32>(kTerrainChunkCells);
+    const Vec3 middle = center - size * 0.5f + Vec3{(static_cast<f32>(cx) + 0.5f) * cellX * chunk, size.y * 0.5f, (static_cast<f32>(cz) + 0.5f) * cellZ * chunk};
+    const f32 widths = length(middle - eye) / std::max(std::max(cellX, cellZ) * chunk, 0.001f);
+    return widths < 2.5f ? 0u : widths < 5.0f ? 1u : 2u;
 }
 
 bool scatterDrawn(Vec3 item, Vec3 eye, f32 drawDistance) {

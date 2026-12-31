@@ -75,6 +75,10 @@ void testPick() {
     CHECK(pickLod(1.0f, 300.0f, 3, 0.004f) == -1 && pickLod(1.0f, 300.0f, 3, 0.0f) == 2 && pickLod(1.0f, 0.0f, 3, 0.004f) == 0);
     CHECK(modelFolder("models/characters/hero.glb") == ModelFolder::Characters && modelFolder("models\\environment\\rock.glb") == ModelFolder::Environment);
     CHECK(modelFolder("models/tree.glb") == ModelFolder::Props && modelFolder("models/charactersx/a.glb") == ModelFolder::Props);
+    // Terrain chunks by distance in chunk widths (64 m here): 2.5 and 5, as asset::terrainLod
+    const Vec3 box{256, 20, 256}; // 257 samples: 1 m cells, 32 m chunks; chunk (0, 0) has its middle at (-112, 0, -112)
+    CHECK(pickTerrainLod({-112, 0, -112}, {}, box, 257, 0, 0) == 0 && pickTerrainLod({-112, 79, -112}, {}, box, 257, 0, 0) == 0);
+    CHECK(pickTerrainLod({-112, 81, -112}, {}, box, 257, 0, 0) == 1 && pickTerrainLod({-112, 161, -112}, {}, box, 257, 0, 0) == 2);
     CHECK(scatterDrawn({16, 0, 16}, {16, 0, 16}, 0.0f) && scatterDrawn({1, 0, 1}, {150, 0, 16}, 120.0f) && !scatterDrawn({1, 0, 1}, {170, 0, 16}, 120.0f));
 }
 

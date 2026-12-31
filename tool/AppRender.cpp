@@ -630,6 +630,7 @@ void App::addScene(DrawList& list) {
                 inst.rotation = w.rotation;
                 inst.scale = w.scale;
                 list.addSkinned(m.mesh, inst, palette.data(), static_cast<u32>(palette.size()));
+                addHeldModel(list, e, m); // m_pose is what was just drawn
                 continue;
             }
             if (m.ok) {

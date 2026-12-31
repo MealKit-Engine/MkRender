@@ -87,6 +87,9 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Previous selection"), .chord = ImGuiMod_Alt | ImGuiKey_LeftArrow, .run = [this] { stepSelection(-1); }, .section = trn("Edit")},
         {.name = trn("Next selection"), .chord = ImGuiMod_Alt | ImGuiKey_RightArrow, .run = [this] { stepSelection(1); }, .section = trn("Edit")},
         {.name = trn("Drop to floor"), .chord = ImGuiKey_End, .enabled = selected, .run = [this] { dropToFloor(); }, .section = trn("Edit")},
+        {.name = trn("Place along path"),
+         .enabled = [this] { const Entity* e = m_scene.find(m_selected); return e && e->is(kKindPath) && !m_alongAsset.empty(); },
+         .run = [this] { placeAlongPath(m_selected); }, .section = trn("Edit")},
         {.name = trn("Hide"), .chord = ImGuiKey_H, .enabled = selected,
          .run = [this] {
              setHidden(m_selection, true);
@@ -418,6 +421,8 @@ void App::drawMenu() {
                 ImGui::EndMenu();
             }
             c.menuItem("Drop to floor");
+            c.menuItem("Place along path");
+            ImGui::SetItemTooltip("%s", tr("Select a path and choose a model or prefab in the Inspector first"));
             ImGui::Separator();
             c.menuItem("Hide");
             c.menuItem("Show all");

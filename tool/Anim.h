@@ -51,6 +51,17 @@ void jointMatrices(const Skeleton& skeleton, const std::vector<JointPose>& pose,
 // View palette: joint world × inverse bind, in MealKit coordinates (z flipped). Passed directly to the renderer's drawSkinned
 void skinPalette(const Skeleton& skeleton, const std::vector<JointPose>& pose, std::vector<BoneMatrix>& out);
 
+// Where a model held at a joint stands (the Animation window's preview; the engine has no attach points, so nothing is stored): the joint
+// of an object at objectPosition / objectRotation / objectScale, in MealKit coordinates. jointWorld: one of jointMatrices'. The joint's
+// own scale is left out (an armature exported at 0.01 does not shrink what it holds), as the engine's jointPosition assumes 1
+struct JointPlace {
+    Vec3 position;
+    Quat rotation;
+};
+JointPlace jointPlace(const Mat4& jointWorld, Vec3 objectPosition, Quat objectRotation, Vec3 objectScale);
+// The joint of that name: `hint` when it has it (names can repeat), else the first; -1 if none
+i32 jointNamed(const Skeleton& skeleton, const std::string& name, i32 hint);
+
 Mat4 composeTrs(const JointPose& pose); // row vector convention (v * M = scale → rotate → translate)
 const AnimationClip* findClip(const std::vector<AnimationClip>& clips, const std::string& name); // nullptr if not found
 

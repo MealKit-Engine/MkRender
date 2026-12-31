@@ -76,6 +76,64 @@ bool App::animShownPose(const Entity& e, const ModelEntry& model, std::vector<Jo
     return clip != nullptr;
 }
 
+void App::addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model) {
+    // Not in a reflection probe's picture (m_fullDetail)
+    if (!m_showAnim || m_fullDetail || e.id != m_anim.entity || m_anim.holdModel.empty()) return;
+    const i32 joint = jointNamed(model.skeleton, m_anim.holdJoint, m_anim.holdIndex);
+    if (joint < 0) return;
+    std::vector<Mat4> matrices;
+    jointMatrices(model.skeleton, m_pose, matrices);
+    const Transform w = worldTransform(m_scene, e);
+    const JointPlace at = jointPlace(matrices[static_cast<size_t>(joint)], w.position, w.rotation, w.scale);
+    const ModelEntry& held = m_assets.model(m_anim.holdModel);
+    if (!held.ok) return;
+    InstanceData inst;
+    inst.position = at.position;
+    inst.rotation = at.rotation;
+    inst.scale = w.scale;
+    if (held.skinned()) {
+        std::vector<JointPose> rest;
+        std::vector<BoneMatrix> palette;
+        restPose(held.skeleton, rest);
+        skinPalette(held.skeleton, rest, palette);
+        list.addSkinned(held.mesh, inst, palette.data(), static_cast<u32>(palette.size()));
+    } else {
+        list.add(held.mesh, inst);
+    }
+}
+
+void App::drawAnimHold(const ModelEntry& model) {
+    if (!ImGui::CollapsingHeader(tr("Hold a model at a joint"))) return;
+    const std::vector<Skeleton::Joint>& joints = model.skeleton.joints;
+    const i32 picked = jointNamed(model.skeleton, m_anim.holdJoint, m_anim.holdIndex);
+    form::label(tr("Joint"));
+    if (ImGui::BeginCombo("##holdJoint", picked >= 0 ? m_anim.holdJoint.c_str() : tr("(none)"), ImGuiComboFlags_HeightLarge)) {
+        if (ImGui::Selectable(tr("(none)"), picked < 0)) m_anim.holdJoint.clear(), m_anim.holdIndex = -1;
+        for (i32 j = 0; j < static_cast<i32>(joints.size()); ++j) {
+            ImGui::PushID(j);
+            if (ImGui::Selectable(joints[static_cast<size_t>(j)].name.c_str(), j == picked)) m_anim.holdJoint = joints[static_cast<size_t>(j)].name, m_anim.holdIndex = j;
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    form::label(tr("Model"));
+    if (ImGui::BeginCombo("##holdModel", m_anim.holdModel.empty() ? tr("(none)") : m_anim.holdModel.c_str(), ImGuiComboFlags_HeightLarge)) {
+        static char search[64];
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##search", tr("Search"), search, sizeof(search));
+        if (ImGui::Selectable(tr("(none)"), m_anim.holdModel.empty())) m_anim.holdModel.clear();
+        for (const std::string& file : m_assets.modelFiles())
+            if (lower(file).find(lower(search)) != std::string::npos && ImGui::Selectable(file.c_str(), file == m_anim.holdModel)) m_anim.holdModel = file;
+        ImGui::EndCombo();
+    }
+    if (!m_anim.holdModel.empty()) {
+        const ModelEntry& held = m_assets.model(m_anim.holdModel);
+        if (!held.ok) ImGui::TextColored(mkkit::danger(), "%s", held.error.c_str());
+    }
+    ImGui::TextDisabled("%s", tr("A preview only: the engine has no attach points, so nothing is saved."));
+}
+
 // The joints of the posed character in the view, with their names: the places to attach things to
 void App::drawAnimJoints(const Entity& e, const ModelEntry& model) {
     std::vector<JointPose> pose;
@@ -89,12 +147,13 @@ void App::drawAnimJoints(const Entity& e, const ModelEntry& model) {
     std::vector<ImVec2> at(matrices.size());
     std::vector<bool> seen(matrices.size());
     int hovered = -1;
+    const int held = jointNamed(model.skeleton, m_anim.holdJoint, m_anim.holdIndex); // marked also with the joints off
     float nearest = 8.0f * form::dpi();
     Vec3 hoveredAt{};
     for (size_t j = 0; j < matrices.size(); ++j) {
         const Vec3 local{matrices[j].m[3][0], matrices[j].m[3][1], -matrices[j].m[3][2]}; // glTF to MealKit: z flipped
-        const Vec3 world = w.position + rotate(w.rotation, {local.x * w.scale.x, local.y * w.scale.y, local.z * w.scale.z});
-        seen[j] = project(world, at[j].x, at[j].y);
+        const Vec3 world = jointPlace(matrices[j], w.position, w.rotation, w.scale).position;
+        seen[j] = (m_anim.joints || static_cast<int>(j) == held) && project(world, at[j].x, at[j].y);
         const float d = std::hypot(at[j].x - mouse.x, at[j].y - mouse.y);
         if (seen[j] && d < nearest) nearest = d, hovered = static_cast<int>(j), hoveredAt = local;
     }
@@ -107,7 +166,8 @@ void App::drawAnimJoints(const Entity& e, const ModelEntry& model) {
         if (!seen[j]) continue;
         draw.AddCircleFilled(at[j], 3.5f * form::dpi(), color);
         draw.AddCircle(at[j], 4.5f * form::dpi(), dark);
-        if (all && static_cast<int>(j) != hovered) {
+        if (static_cast<int>(j) == held) draw.AddCircle(at[j], 8.0f * form::dpi(), color, 0, 2.0f * form::dpi());
+        if ((all || static_cast<int>(j) == held) && static_cast<int>(j) != hovered) {
             const ImVec2 place(at[j].x + 6.0f * form::dpi(), at[j].y - ImGui::GetFontSize() * 0.5f);
             draw.AddText(ImVec2(place.x + 1.0f, place.y + 1.0f), dark, model.skeleton.joints[j].name.c_str());
             draw.AddText(place, IM_COL32_WHITE, model.skeleton.joints[j].name.c_str());
@@ -296,9 +356,10 @@ void App::drawAnimation() {
     if (ImGui::RadioButton(tr("State preview"), m_anim.states)) m_anim.states = m_anim.playing = true;
     ImGui::SameLine();
     ImGui::Checkbox(tr("Joints"), &m_anim.joints);
+    drawAnimHold(*model);
     if (m_anim.states) {
         drawAnimStates(*model);
-        if (m_anim.joints) drawAnimJoints(*e, *model);
+        if (m_anim.joints || !m_anim.holdJoint.empty()) drawAnimJoints(*e, *model);
         ImGui::End();
         return;
     }
@@ -428,7 +489,7 @@ void App::drawAnimation() {
             if (writeAnimFile(before.path, changed)) m_animUndo.push_back(before);
         }
     }
-    if (m_anim.joints) drawAnimJoints(*e, *model);
+    if (m_anim.joints || !m_anim.holdJoint.empty()) drawAnimJoints(*e, *model);
     ImGui::End();
 }
 

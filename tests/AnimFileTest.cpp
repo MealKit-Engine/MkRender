@@ -51,6 +51,36 @@ int main() {
     CHECK(cutsceneSetEvent(late, 1, 3.0f, "Bang").find("event 3 Bang\r\n") != std::string::npos);
     CHECK(cutsceneSet(cut, "blendOut", "1").find("\r\nblendOut 1\r\n") != std::string::npos);
     CHECK(cutsceneSet(cut, "clip", "fly").find("blendOut 0.6\r\nclip fly\r\nevent 0 Start") != std::string::npos);
+    // A model held at a joint: z flipped like the palette, the object's transform on top, the joint's scale left out
+    {
+        const auto near = [](mkrender::Vec3 a, mkrender::Vec3 b) { return mkrender::length(a - b) < 1e-5f; };
+        const float h = std::sqrt(0.5f);
+        JointPose pose;
+        pose.translation = {1, 2, 3};
+        pose.rotation = {h, 0, 0, h}; // 90 degrees about glTF x: y to +z
+        pose.scale = {0.01f, 0.01f, 0.01f};
+        const mkrender::Quat turn{0, h, 0, h}; // the object, 90 degrees about y: z to x, x to -z
+        JointPlace at = jointPlace(composeTrs(pose), {10, 0, 0}, {}, {1, 1, 1});
+        CHECK(near(at.position, {11, 2, -3}));
+        CHECK(near(rotate(at.rotation, {0, 1, 0}), {0, 0, -1}) && near(rotate(at.rotation, {1, 0, 0}), {1, 0, 0}));
+        at = jointPlace(composeTrs(pose), {10, 0, 0}, turn, {2, 2, 2});
+        CHECK(near(at.position, {4, 4, -2}));
+        CHECK(near(rotate(at.rotation, {0, 1, 0}), {-1, 0, 0}) && near(rotate(at.rotation, {1, 0, 0}), {0, 0, -1}));
+        // Half turns (the other branches of the matrix to quaternion step)
+        for (const mkrender::Quat q : {mkrender::Quat{1, 0, 0, 0}, mkrender::Quat{0, 1, 0, 0}, mkrender::Quat{0, 0, 1, 0}}) {
+            JointPose half;
+            half.rotation = q;
+            const mkrender::Quat got = jointPlace(composeTrs(half), {}, {}, {1, 1, 1}).rotation;
+            const mkrender::Quat flipped{-q.x, -q.y, q.z, q.w}; // S·R·S
+            for (const mkrender::Vec3 v : {mkrender::Vec3{1, 0, 0}, mkrender::Vec3{0, 1, 0}, mkrender::Vec3{0, 0, 1}})
+                CHECK(near(rotate(got, v), rotate(flipped, v)));
+        }
+        Skeleton skeleton;
+        skeleton.joints.resize(3);
+        skeleton.joints[0].name = "hand", skeleton.joints[1].name = "arm", skeleton.joints[2].name = "hand";
+        CHECK(jointNamed(skeleton, "hand", 2) == 2 && jointNamed(skeleton, "hand", 1) == 0);
+        CHECK(jointNamed(skeleton, "arm", -1) == 1 && jointNamed(skeleton, "leg", 9) == -1);
+    }
     if (!g_failed) std::printf("anim file tests passed\n");
     // The state preview's blend weights, as the engine's (AnimStates.cpp weightsOf)
     {

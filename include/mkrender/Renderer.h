@@ -824,8 +824,9 @@ public:
     // scene draws no pages, a moving camera draws the newly seen ones, a moving caster the pages it touches and left. The sun turning, any material change (and, with
     // wind or vertex shader materials, every frame) or the camera moving 50 m along the light redraws all. Pages come from the CPU's view of the frustum and the
     // instances' bounding spheres, not from the visible pixels. The cascades are still drawn and are used where there is no page (volumetric fog and lit
-    // particles read only them), so this costs more than cascades alone when pages change; lower ShadowSettings::size to pay for it. Hard edges only (sunSoftness,
-    // smoothFilter and cascadeBlend don't apply to the pages). Off while ShadowSettings::enabled is off, at quality level 0 and on WebGPU
+    // particles read only them), so this costs more than cascades alone when pages change; lower ShadowSettings::size to pay for it. With sunSoftness the
+    // edges are sharp at the contact and widen with the distance to the blocker: up to 12 texels from the pages, wider ones from the cascades (smoothFilter and
+    // cascadeBlend don't apply to the pages). Off while ShadowSettings::enabled is off, at quality level 0 and on WebGPU
     void setVirtualShadows(const VirtualShadowSettings& settings);
     VirtualShadowStats virtualShadowStats() const;
     // Opt-in (off by default, no cost when off): depth of field (shaders/Dof.hlsl). Two fullscreen draws at the end of the main view's scene (a circle of confusion from the

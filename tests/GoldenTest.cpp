@@ -754,6 +754,7 @@ constexpr Shot kShots[] = {
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
     {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
     {.name = "virtual_shadows", .lighting = LightingModel::Pbr, .sprites = false, .vsm = true},
+    {.name = "virtual_shadows_soft", .lighting = LightingModel::Pbr, .sprites = false, .sunSoft = true, .vsm = true},
     {.name = "sun_shadow_cascades", .lighting = LightingModel::Pbr, .sprites = false, .cascades = 4}, // 4 cascades, blended, 6×6 filter
     lookShot("view_overdraw_particles", 1, DebugView::Overdraw),
     {.name = "water_sheet", .lighting = LightingModel::Pbr, .sprites = false, .water = true, .waterCase = 5, .sky = 1},

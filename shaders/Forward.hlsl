@@ -1140,8 +1140,10 @@ float3 pointLights(FrameConstants f, uint2 lights, float2 fragXY, float3 worldPo
 // Sun shadow (0 = shade, 1 = lit). Cascade chosen by distance along camera forward; pushed 1.5 texels along the normal to prevent self-shadow acne.
 // Filtered read: four Gathers (4×4 texels) compared with bilinear weights and averaged, or nine with a tent weight (ShadowSettings::smoothFilter)
 // (reversed-Z: closer to the light = larger depth)
-float cascadeShadow(FrameConstants f, uint c, float3 worldPos, float3 n)
+// penumbra: with soft edges, the width of the soft edge here in meters (0 = no blocker found, or hard edges)
+float cascadeShadow(FrameConstants f, uint c, float3 worldPos, float3 n, out float penumbra)
 {
+    penumbra = 0.0;
     float texelWorld = c == 0 ? f.shadowSplits.z : c == 1 ? f.shadowSplits.w : c == 2 ? f.shadowFar.z : f.shadowFar.w;
     bool smoothed = f.shadowFilter.y > 0.0;
     float3 p = worldPos + n * (texelWorld * (smoothed && asfloat(f.shadow.w) <= 0.0 ? 2.0 : 1.5));
@@ -1180,7 +1182,8 @@ float cascadeShadow(FrameConstants f, uint c, float3 worldPos, float3 n)
         }
         if (count < 0.5)
             return 1.0;
-        float radius = clamp(sumD / count * tanSun / texelWorld, 1.0, 8.0);
+        penumbra = sumD / count * tanSun;
+        float radius = clamp(penumbra / texelWorld, 1.0, 8.0);
         float2 margin = (radius + 1.5) / size;
         if (any(uv < margin) || any(uv > 1.0 - margin))
             return 1.0;
@@ -1220,6 +1223,12 @@ float cascadeShadow(FrameConstants f, uint c, float3 worldPos, float3 n)
     return lit * 0.25;
 }
 
+float cascadeShadow(FrameConstants f, uint c, float3 worldPos, float3 n)
+{
+    float penumbra;
+    return cascadeShadow(f, c, worldPos, n, penumbra);
+}
+
 // Where cascade c ends, along camera forward
 float cascadeEnd(FrameConstants f, uint c)
 {
@@ -1238,10 +1247,30 @@ uint cascadeFor(FrameConstants f, float viewDepth)
 }
 
 #ifndef MKRHI_BACKEND_WEBGPU
-// Virtual sun shadow (Renderer::setVirtualShadows, table layout: VirtualShadows.h): the finest level for this depth, else a coarser one that has a
-// page here. -1: none has, the cascades answer
-float virtualShadow(FrameConstants f, float3 worldPos, float3 n, float viewDepth)
+// One bilinear tap of the virtual sun map at a place given in pages (light space x and y / page size). -1: no page there
+float virtualTap(ByteAddressBuffer b, uint table, uint l, int2 origin, float2 at, float receiver)
 {
+    float2 page = floor(at);
+    int2 cell = int2(page) - origin;
+    if (any(cell < 0) || any(cell >= 16))
+        return -1.0;
+    uint texture = b.Load(table + 144 + (l * 256 + uint(cell.y) * 16 + uint(cell.x)) * 4); // 144 = the 6 level headers end
+    if (texture == kNoTexture)
+        return -1.0;
+    float2 local = at - page;
+    float2 t = 4.0 + float2(local.x, 1.0 - local.y) * 504.0 - 0.5; // the page's border: 4 of 512 texels
+    float2 base = floor(t), w = t - base;
+    float4 s = mkShadowGather(texture, (base + 1.0) / 512.0, receiver);
+    return lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y);
+}
+
+// Virtual sun shadow (Renderer::setVirtualShadows, table layout: VirtualShadows.h): the finest level for this depth, else a coarser one that has a
+// page here. -1: none has, the cascades answer. penumbra (meters) widens the filter up to kPagedSoftTexels; soft: how much of the answer
+// should come from the cascades instead because the edge is wider than that
+static const float kPagedSoftTexels = 12.0;
+float virtualShadow(FrameConstants f, float3 worldPos, float3 n, float viewDepth, float penumbra, out float soft)
+{
+    soft = 0.0;
     ByteAddressBuffer b = mkBuffer(pc.ring);
     uint table = asuint(f.shadowFilter.z), levels = asuint(f.shadowFilter.w);
     float4 right = loadFloat4(b, table), up = loadFloat4(b, table + 16), forward = loadFloat4(b, table + 32);
@@ -1252,28 +1281,36 @@ float virtualShadow(FrameConstants f, float3 worldPos, float3 n, float viewDepth
     {
         uint4 level = b.Load4(table + 48 + l * 16); // origin x, y (int), page size, texel size (m)
         float pageWorld = asfloat(level.z), texelWorld = asfloat(level.w);
-        float3 p = worldPos + n * (texelWorld * 1.5);
+        float radius = clamp(penumbra / texelWorld, 1.0, kPagedSoftTexels);
+        float3 p = worldPos + n * (texelWorld * (1.0 + 0.5 * radius));
         float2 at = float2(dot(p, right.xyz), dot(p, up.xyz)) / pageWorld;
-        float2 page = floor(at);
-        int2 cell = int2(page) - int2(level.xy);
-        if (any(cell < 0) || any(cell >= 16))
-            continue;
-        uint texture = b.Load(table + 144 + (l * 256 + uint(cell.y) * 16 + uint(cell.x)) * 4); // 144 = the 6 level headers end
-        if (texture == kNoTexture)
-            continue;
-        float2 local = at - page;
-        float2 uv = (4.0 + float2(local.x, 1.0 - local.y) * 504.0) / 512.0; // the page's border: 4 of 512 texels
-        float2 texel = uv * 512.0 - 0.5;
         float receiver = (up.w - dot(p, forward.xyz)) / forward.w + (0.005 + texelWorld * 0.5) / forward.w;
-        float lit = 0.0;
-        [unroll] for (uint i = 0; i < 4; ++i)
+        float2 texel = 1.0 / 504.0; // in pages
+        float lit = 0.0, taps = 0.0;
+        if (virtualTap(b, table, l, int2(level.xy), at, receiver) < 0.0)
+            continue;
+        if (radius <= 1.5)
         {
-            float2 t = texel + float2((i & 1u) ? 1.0 : -1.0, (i & 2u) ? 1.0 : -1.0);
-            float2 base = floor(t), w = t - base;
-            float4 s = mkShadowGather(texture, (base + 1.0) / 512.0, receiver);
-            lit += lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y);
+            [unroll] for (uint i = 0; i < 4; ++i)
+            {
+                float s = virtualTap(b, table, l, int2(level.xy), at + float2((i & 1u) ? 1.0 : -1.0, (i & 2u) ? -1.0 : 1.0) * texel, receiver);
+                if (s >= 0.0)
+                    lit += s, taps += 1.0;
+            }
         }
-        return lit * 0.25;
+        else
+        {
+            float angle = frac(sin(dot(floor(at * 504.0), float2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+            for (uint i = 0; i < 12; ++i)
+            {
+                float a = angle + float(i) * 2.3999632, r = sqrt((float(i) + 0.5) / 12.0) * radius;
+                float s = virtualTap(b, table, l, int2(level.xy), at + float2(cos(a), sin(a)) * r * texel, receiver);
+                if (s >= 0.0)
+                    lit += s, taps += 1.0;
+            }
+        }
+        soft = smoothstep(kPagedSoftTexels * 0.6, kPagedSoftTexels * 1.2, penumbra / texelWorld);
+        return taps > 0.0 ? lit / taps : -1.0;
     }
     return -1.0;
 }
@@ -1290,9 +1327,12 @@ float sunShadow(FrameConstants f, float3 worldPos, float3 n)
 #ifndef MKRHI_BACKEND_WEBGPU
     if (asuint(f.shadowFilter.w) != 0u)
     {
-        float paged = virtualShadow(f, worldPos, n, viewDepth);
+        float penumbra = 0.0, soft = 0.0, wide = 1.0;
+        if (asfloat(f.shadow.w) > 0.0) // soft edges: the cascades know how far away the blocker is, and draw the wide ones
+            wide = cascadeShadow(f, cascadeFor(f, viewDepth), worldPos, n, penumbra);
+        float paged = virtualShadow(f, worldPos, n, viewDepth, penumbra, soft);
         if (paged >= 0.0)
-            return lerp(1.0, paged, fade);
+            return lerp(1.0, lerp(paged, wide, soft), fade);
     }
 #endif
     uint c = cascadeFor(f, viewDepth);

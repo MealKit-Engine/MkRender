@@ -376,6 +376,21 @@ struct ShadowSettings {
 inline constexpr u32 kMaxShadowCascades = 4;
 inline constexpr u32 kMaxLocalShadowSlots = 24;
 
+// Virtual sun shadows (Renderer::setVirtualShadows): sharp sun shadows from a large virtual map of which only a few pages exist
+struct VirtualShadowSettings {
+    bool enabled = false;
+    f32 texel = 0.006f; // meters per shadow texel of the finest level; level l has texel × 2^l
+    u32 levels = 4;     // 1..6 clipmap levels: the last reaches ShadowSettings::distance, each one before half as far
+    u32 pages = 64;     // most pages kept, 1..256 (512² each: 1 MB of video memory a page). Pages once made stay until shutdown
+};
+// Of the last view drawn with virtual shadows
+struct VirtualShadowStats {
+    u32 needed = 0;   // pages the view wants
+    u32 drawn = 0;    // of them drawn this frame (the rest came from the cache)
+    u32 missing = 0;  // wanted but the pool was full
+    u32 resident = 0; // pages made so far
+};
+
 // Post-processing (shaders/Post.hlsl): the host fills in its scene environment's values.
 // View values, unrelated to determinism. The scene is drawn in HDR (linear) and one uber pass tone maps it to the back buffer
 struct PostParams {
@@ -566,6 +581,18 @@ using mkrhi::queryGpu;
 
 // GPU passes: sections that split frame GPU time for measurement (per-pass GPU budgets).
 // Passes not yet present (shadow/post/VFX) start being measured by the renderer when those features arrive (0 until then)
+// One static mesh's instances for Renderer::cullOnGpu (DrawList::submit)
+struct GpuCullMesh {
+    MeshId mesh;
+    const InstanceData* instances;
+    u32 count;
+};
+// What the last GPU culling pass did: instances tested, drawn (inside the frustum and not hidden), meshes drawn indirectly, instances inside
+// the frustum (inside - drawn = hidden behind other things)
+struct GpuCullStats {
+    u32 tested = 0, drawn = 0, meshes = 0, inside = 0;
+};
+
 enum class GpuPass : u8 { Opaque, Shadow, Post, Vfx, Ui, LightCull, Count };
 inline constexpr u32 kGpuPassCount = static_cast<u32>(GpuPass::Count);
 const char* gpuPassName(GpuPass pass); // "opaque", "shadow", ... (reports/logs, English)
@@ -685,6 +712,25 @@ public:
     const Mat4& viewProj() const; // of the view being drawn (occlusion culling)
     void addCulled(u32 count); // for stats (DrawList::submit)
 
+    // Opt-in (off by default, nothing changes while off): the main view's static instances are culled by compute passes, which write a compacted
+    // instance list and the arguments of one indirect draw per mesh; the picture is the CPU path's. occlusion: instances hidden behind what is
+    // drawn are left out too (two rounds a frame against a depth pyramid, shaders/GpuCull.hlsl), without `occluder` boxes and without popping.
+    // Still drawn the CPU way: skinned, translucent and water meshes, meshes with a surface shader, everything while a view mode is on, the planar
+    // reflection, offscreen views and shadows. Every instance of a GPU culled mesh is uploaded each frame (64 bytes, +12 with point lights or
+    // probes), so more of the upload ring is used; RenderStats::instances counts them all. Pays off with many instances or much hidden; a small
+    // open scene gets slower. Shader hot reload does not rebuild the culled path's pipelines. Not on WebGPU
+    void setGpuCulling(bool enabled, bool occlusion = true);
+    bool gpuOcclusionCulling() const; // on and supported
+    bool gpuCullingSupported() const;
+    // Waits for the GPU and reads the last culling pass's counts back (tests, statistics overlays that accept the stall): outside a frame only
+    GpuCullStats gpuCullStats();
+    // For DrawList::submit: whether the mesh's instances may go to the GPU now, the culling pass itself (before the first draw of the view;
+    // false = didn't run, draw them as usual; meshes in ascending MeshId), then each mesh's draw
+    bool gpuCulls(MeshId mesh) const;
+    bool cullOnGpu(const GpuCullMesh* meshes, u32 count);
+    void drawGpuCulled(MeshId mesh);
+    void finishGpuCulling(); // after the last solid static mesh: the second round of occlusion culling (nothing without it)
+
     // Uploads a sky HDRI environment to the GPU and returns an index (FrameParams::environment). Not deleted: the user (ModelCache) reuses the index for the same HDRI
     u32 createEnvironment(const EnvironmentData& data);
     // Uploads a reflection probe cube (render::ProbeMap: RGB9E5, per face from mip 0) and returns an index (ReflectionProbe::id). Not deleted
@@ -756,6 +802,16 @@ public:
     void setScreenSpaceReflections(bool enabled, f32 intensity = 1.0f, f32 maxDistance = 20.0f, f32 maxRoughness = 0.6f);
     bool screenSpaceReflectionsSupported() const; // same condition as softParticlesSupported()
 
+    // Screen space traced global illumination (default off, shaders/Ssgi.hlsl): one bounce of indirect diffuse light per pixel, traced against the depth buffer. This is NOT
+    // hardware ray tracing: only surfaces on screen can bounce light; a ray that leaves the screen or finds nothing takes the ambient light the surface had anyway (the probe
+    // volume of setProbeGi where set, else the sky). The opaque meshes are drawn three more times (normal, albedo, ambient), then raysPerPixel (1-4) marches of 20 steps up to
+    // radius meters, a temporal accumulation and three edge aware blurs, all fullscreen at full resolution. intensity 0..4. Skinned meshes get it too (not the ones with a surface shader). With Toon or
+    // Unlit lighting it does nothing. Surface shaders' own albedo is not seen (the material's is used). Moving lights and objects trail by about ten frames; particles and
+    // transparent surfaces in front of an opaque one get its light too. Main view only; skipped while dynamic resolution scales the scene or a view mode is on. Quality
+    // Medium and Low switch it off. Not on WebGPU. Takes effect from the next frame
+    void setScreenSpaceGi(bool enabled, f32 intensity = 1.0f, f32 radius = 4.0f, u32 raysPerPixel = 2);
+    bool screenSpaceGiSupported() const;
+
     // Shadow cache (default off): the shadow passes skip an atlas (the sun cascades, the local light tiles) when a hash of everything they would draw is the same as the frame
     // that filled it: every instance and bone palette of the draw list, the material table, the wind (only when a wind material exists) and the atlas's light space matrices.
     // The result is the same picture as without it. It helps a still camera or still scene (the sun atlas) and local lights with a moving camera (the tiles don't follow the
@@ -763,6 +819,16 @@ public:
     // instance memory per frame (about 0.1 ms per 10000 instances). A mesh replaced in place under the same id isn't noticed until something else changes
     void setShadowCache(bool enabled);
     u32 shadowCacheHits() const; // atlas draws skipped since the renderer was made
+    // Opt-in (off by default, no cost when off): virtual sun shadows. The sun's map is a clipmap of levels cut into 512² pages in a grid fixed in light space; a page
+    // is made only where the view's frustum (up to ShadowSettings::distance) has something to receive a shadow, and is kept until what is inside it changes: a still
+    // scene draws no pages, a moving camera draws the newly seen ones, a moving caster the pages it touches and left. The sun turning, any material change (and, with
+    // wind or vertex shader materials, every frame) or the camera moving 50 m along the light redraws all. Pages come from the CPU's view of the frustum and the
+    // instances' bounding spheres, not from the visible pixels. The cascades are still drawn and are used where there is no page (volumetric fog and lit
+    // particles read only them), so this costs more than cascades alone when pages change; lower ShadowSettings::size to pay for it. With sunSoftness the
+    // edges are sharp at the contact and widen with the distance to the blocker: up to 12 texels from the pages, wider ones from the cascades (smoothFilter and
+    // cascadeBlend don't apply to the pages). Off while ShadowSettings::enabled is off, at quality level 0 and on WebGPU
+    void setVirtualShadows(const VirtualShadowSettings& settings);
+    VirtualShadowStats virtualShadowStats() const;
     // Opt-in (off by default, no cost when off): depth of field (shaders/Dof.hlsl). Two fullscreen draws at the end of the main view's scene (a circle of confusion from the
     // depth, then a 16 tap disc gather), before bloom, so highlights bloom after being blurred. focusDistance (meters) is sharp; blur grows behind it up to maxBlurPx pixels
     // (at infinity) and in front of it up to the same; sharpZone (0..0.9) widens the sharp zone as a fraction of maxBlurPx. Pixels with no blur around cost two reads.

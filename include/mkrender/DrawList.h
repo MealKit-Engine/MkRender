@@ -14,6 +14,7 @@ struct CullScratch {
     std::vector<std::vector<InstanceData>> visible;
     std::vector<u8> inside;   // one flag per instance, all buckets back to back
     std::vector<size_t> first; // first flag of each bucket (+ total at the end)
+    std::vector<u8> skip;      // buckets another path culls (Renderer::cullOnGpu): left empty here. Shorter than the buckets = none
 };
 
 // Frustum culling of the first meshCount buckets on the host's workers (RendererDesc::parallelFor; serial without one).
@@ -27,7 +28,7 @@ void cullInstances(const Renderer& renderer, const std::vector<std::vector<Insta
     size_t total = 0;
     for (size_t mesh = 0; mesh < meshCount; ++mesh) {
         out.first[mesh] = total;
-        total += buckets[mesh].size();
+        total += mesh < out.skip.size() && out.skip[mesh] ? 0 : buckets[mesh].size();
     }
     out.first[meshCount] = total;
     out.inside.resize(total);
@@ -52,7 +53,8 @@ void cullInstances(const Renderer& renderer, const std::vector<std::vector<Insta
         std::vector<InstanceData>& visible = out.visible[mesh];
         visible.clear();
         const auto& bucket = buckets[mesh];
-        for (size_t k = 0; k < bucket.size(); ++k)
+        const size_t tested = out.first[mesh + 1] - out.first[mesh];
+        for (size_t k = 0; k < tested; ++k)
             if (out.inside[out.first[mesh] + k]) visible.push_back(bucket[k]);
     }
 }
@@ -156,7 +158,9 @@ public:
         }
         const Frustum& frustum = renderer.frustum();
         const OcclusionBuffer* occlusion = buildOcclusion(renderer);
+        cullOnGpu(renderer); // setGpuCulling: fills m_cull.skip with the buckets the GPU culls
         cullInstances(renderer, m_buckets, m_buckets.size(), frustum, [&](size_t mesh) { return renderer.meshBounds(static_cast<MeshId>(mesh)); }, m_cull, occlusion);
+        const bool gpuUsed = !m_cull.skip.empty();
         // Front to back so early depth rejects hidden pixels (overdraw is the main pixel cost on integrated graphics):
         // buckets by their nearest visible instance, alpha clip buckets last (discard turns off early depth),
         // and instances inside small buckets by distance too (large ones like scatter grass stay in add order)
@@ -165,6 +169,13 @@ public:
         m_order.clear();
         for (size_t mesh = 0; mesh < m_buckets.size(); ++mesh) {
             auto& visible = m_cull.visible[mesh];
+            if (gpuUsed && mesh < m_cull.skip.size() && m_cull.skip[mesh]) {
+                const bool clip = renderer.meshAlphaClip(static_cast<MeshId>(mesh));
+                f32 nearest = lengthSq(m_buckets[mesh][0].position - eye);
+                for (const InstanceData& inst : m_buckets[mesh]) nearest = std::min(nearest, lengthSq(inst.position - eye));
+                m_order.push_back({clip ? 1u : 0u, nearest, static_cast<u32>(mesh)});
+                continue;
+            }
             renderer.addCulled(static_cast<u32>(m_buckets[mesh].size() - visible.size()));
             if (visible.empty()) continue;
             const auto dist2 = [&](const InstanceData& inst) { return lengthSq(inst.position - eye); };
@@ -187,7 +198,13 @@ public:
             return a.mesh < b.mesh;
         });
         size_t translucent = 0; // the first translucent bucket in m_order (rank 2)
-        for (; translucent < m_order.size() && m_order[translucent].rank < 2; ++translucent) drawBucket(renderer, m_order[translucent].mesh);
+        for (; translucent < m_order.size() && m_order[translucent].rank < 2; ++translucent) {
+            const u32 mesh = m_order[translucent].mesh;
+            if (mesh < m_cull.skip.size() && m_cull.skip[mesh]) renderer.drawGpuCulled(static_cast<MeshId>(mesh));
+            else drawBucket(renderer, mesh);
+        }
+        if (gpuUsed) renderer.finishGpuCulling();
+        m_cull.skip.clear();
         if (probeFace) return; // the probe faces see the static scene: no skinned meshes, sprites, particles or screen space passes
         submitSkinned(renderer, frustum, occlusion);
         renderer.drawAmbientOcclusion(); // no-op while off
@@ -216,6 +233,28 @@ private:
         for (size_t mesh = 0; mesh < m_buckets.size(); ++mesh)
             if (!m_cull.visible[mesh].empty() && !renderer.meshBlend(static_cast<MeshId>(mesh))) drawBucket(renderer, static_cast<u32>(mesh));
         submitSkinned(renderer, frustum);
+    }
+    // Hands the static buckets the renderer takes to its culling pass and marks them in m_cull.skip. Small buckets go front to back like
+    // the CPU path's: the pass keeps their order
+    void cullOnGpu(Renderer& renderer) const {
+        m_cull.skip.assign(m_buckets.size(), 0);
+        m_gpuMeshes.clear();
+        m_gpuSorted.resize(std::max(m_gpuSorted.size(), m_buckets.size()));
+        const Vec3 eye = renderer.cameraPos();
+        for (size_t mesh = 0; mesh < m_buckets.size(); ++mesh) {
+            const auto& bucket = m_buckets[mesh];
+            if (bucket.empty() || !renderer.gpuCulls(static_cast<MeshId>(mesh))) continue;
+            const InstanceData* instances = bucket.data();
+            if (bucket.size() <= kSortedBucketMax && !renderer.gpuOcclusionCulling()) { // occlusion: the flags of last frame go by the order
+                std::vector<InstanceData>& sorted = m_gpuSorted[mesh];
+                sorted = bucket;
+                std::sort(sorted.begin(), sorted.end(), [&](const InstanceData& a, const InstanceData& b) { return lengthSq(a.position - eye) < lengthSq(b.position - eye); });
+                instances = sorted.data();
+            }
+            m_gpuMeshes.push_back({static_cast<MeshId>(mesh), instances, static_cast<u32>(bucket.size())});
+            m_cull.skip[mesh] = 1;
+        }
+        if (m_gpuMeshes.empty() || !renderer.cullOnGpu(m_gpuMeshes.data(), static_cast<u32>(m_gpuMeshes.size()))) m_cull.skip.clear();
     }
     void submitSkinned(Renderer& renderer, const Frustum& frustum, const OcclusionBuffer* occlusion = nullptr) const {
         for (const SkinnedItem& item : m_skinned) {
@@ -285,6 +324,8 @@ private:
     std::vector<InstanceData> m_occluders;
     mutable OcclusionBuffer m_occlusion;
     mutable CullScratch m_cull; // submit's culling buffers (reused between frames)
+    mutable std::vector<GpuCullMesh> m_gpuMeshes;              // submit's buckets for the GPU culling pass
+    mutable std::vector<std::vector<InstanceData>> m_gpuSorted; // and the sorted copies of the small ones
     struct Order {
         u32 rank;  // 0 opaque, 1 alpha clip, 2 translucent
         f32 dist2; // nearest visible instance

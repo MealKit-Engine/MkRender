@@ -50,6 +50,6 @@ The user asked for MkRender to reach a commercial engine's level in three stages
 
 ### Stage 3: Unreal level
 - [ ] **Editor**: subgraphs in the material graph (RD6); large worlds that load by area, edited as one; texture streaming and recovery from a lost device (RD12).
-- [ ] **Graphics**: virtual shadow maps, ray-traced global illumination, GPU-driven geometry.
+- [ ] **Graphics**: virtual shadow maps (done: soft edges included, 0.57.0), traced global illumination (done in screen space, 0.57.0; light from outside the picture still needs a probe volume, hardware ray tracing is not used), GPU-driven geometry (done: view and occlusion culling of static instances with indirect draws, 0.57.0; not covered: skinned meshes, shadows, automatic detail levels). All opt-in, tried on Linux with a software Vulkan driver only.
 - Reached when: a world of at least 4 km by 4 km can be edited and played while it streams, within a fixed memory budget, and the lines above are done.
 

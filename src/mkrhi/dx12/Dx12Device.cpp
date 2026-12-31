@@ -152,7 +152,8 @@ D3D12_RESOURCE_STATES toD3d(TextureState s) {
 D3D12_RESOURCE_STATES toD3d(BufferState s) {
     return s == BufferState::UnorderedAccess ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
                                              : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
-                                                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                                                   D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+                                                   D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT; // drawIndexedIndirect (read states combine)
 }
 
 DXGI_FORMAT toDxgi(Format f) {
@@ -283,6 +284,13 @@ void Device::Impl::createRootSignature() {
     if (FAILED(D3D12SerializeVersionedRootSignature(&rs, &blob, &error)))
         MKRHI_FATAL("Root signature: %s", error ? static_cast<const char*>(error->GetBufferPointer()) : "unknown error");
     HR(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSignature)));
+    D3D12_INDIRECT_ARGUMENT_DESC argument{};
+    argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    D3D12_COMMAND_SIGNATURE_DESC signature{};
+    signature.ByteStride = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+    signature.NumArgumentDescs = 1;
+    signature.pArgumentDescs = &argument;
+    HR(device->CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&drawIndexedSignature)));
 }
 
 HRESULT Device::Impl::createResource(const D3D12_HEAP_PROPERTIES& heap, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state,
@@ -1579,6 +1587,11 @@ void CommandList::setIndexBuffer(Buffer buffer) {
 
 void CommandList::drawIndexed(u32 indexCount, u32 instanceCount) {
     m_device->impl()->list->DrawIndexedInstanced(indexCount, instanceCount, 0, 0, 0);
+}
+
+void CommandList::drawIndexedIndirect(Buffer args, u64 offset) {
+    Device::Impl* m = m_device->impl();
+    m->list->ExecuteIndirect(m->drawIndexedSignature.Get(), 1, m->buffers[args.id - 1].resource.Get(), offset, nullptr, 0);
 }
 
 void CommandList::draw(u32 vertexCount, u32 instanceCount) {

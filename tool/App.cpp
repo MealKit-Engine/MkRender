@@ -208,6 +208,7 @@ bool App::loadScenePath(const std::string& path) {
     m_externalChange = false;
     m_warnings = warnings;
     m_selected = 0;
+    m_pinned.clear();
     m_selectionHistory.clear();
     m_autosaveAt = m_time + m_autosaveMinutes * 60.0;
     loadViewState();
@@ -241,6 +242,7 @@ void App::newScene() {
     m_edit.reset();
     m_warnings.clear();
     m_selected = 0;
+    m_pinned.clear();
     m_selectionHistory.clear();
     m_hidden.clear();
     m_locked.clear();

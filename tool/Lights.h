@@ -3,6 +3,7 @@
 #include "SceneFile.h"
 
 #include <mkrender/PostArea.h>
+#include <mkrender/WaterSurface.h>
 
 #include <functional>
 
@@ -18,6 +19,9 @@ bool isAreaLight(const Entity& e); // areaWidth and areaHeight above 0: a glowin
 
 // A post_area object -> the renderer's area, the same as the engine's render::addPostAreas
 PostArea postAreaOf(const Scene& scene, const Entity& e);
+
+// A water object -> its drawn surface, the same as the engine's render::waterSheets. false: nothing to draw (its `surface` is off, no size)
+bool waterSheetOf(const Scene& scene, const Entity& e, WaterSheet& out);
 
 // A decal object -> the renderer's decal, the same as the engine's render::addSceneDecals. picture: a premultiplied picture's texture index (0: none).
 // false: nothing to draw from eye (no picture, no opacity, no size, too far). order: its `order` field, lower ones are drawn first

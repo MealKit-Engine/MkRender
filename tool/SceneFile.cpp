@@ -664,13 +664,22 @@ std::vector<KindInfo> builtinKindList() {
     decal.fields = {field("image", "string", "", "Picture (PNG relative to assets)"), field("tint", "color", "#FFFFFF", "Tint"),
                     field("opacity", "float", "1", "Opacity (0..1)"), field("order", "int", "0", "Order (where decals overlap the higher one is on top)"),
                     field("fadeDistance", "float", "0", "Fades out at this distance from the camera (m, 0: never)")};
+    KindInfo water = k(kKindWater, "Water volume", false, true, false); // engine scene::WaterFields
+    water.fields = {field("buoyancy", "float", "1.5", "Lift compared with weight (above 1 floats, below 1 sinks)"), field("linearDrag", "float", "0.5", "Water drag on moving"),
+                    field("angularDrag", "float", "0.05", "Water drag on turning"), field("flow", "vec3", "0 0 0", "Current: velocity of the water (m/s, x and z)"),
+                    field("surface", "bool", "false", "Draw the water surface (off: put a model with a water material there)", "group=Look"),
+                    field("shallowColor", "color", "#599995", "Color of shallow water"), field("deepColor", "color", "#193F4B", "Color of deep water"),
+                    field("clearness", "float", "2", "How far you see into it (m)"), field("waveHeight", "float", "0.12", "Wave height (m)"),
+                    field("waveLength", "float", "9", "Length of the longest waves (m)"), field("foamWidth", "float", "0.6", "Foam where the water is shallower than this (m, 0: none)"),
+                    field("caustics", "float", "0.5", "Moving sunlight on the ground under water (0..1)"), field("wetBand", "float", "0.2", "Wet look of the shore up to this height (m)"),
+                    field("mirror", "bool", "false", "Mirrors the scene (draws the scene once more, one water at a time)")};
     return {k(kKindSolid, "Solid box", false, false, false),       k(kKindDecoration, "Decoration (no collision)", false, false, true),
             k(kKindSpawn, "Spawn point", true, false, false),      k(kKindProbe, "Reflection probe", false, true, true),
             light,                                                k(kKindReverb, "Reverb zone", false, true, true),
             k(kKindCamera, "Virtual camera", true, false, true),   k(kKindTerrain, "Terrain", false, false, false),
             k(kKindScatter, "Scatter layer", false, false, true),  k(kKindSprite, "Sprite", false, false, true),
             k(kKindTilemap, "Tilemap", false, false, false),       k(kKindPath, "Path", true, false, false),
-            k(kKindWater, "Water volume", false, true, false),     postArea,
+            water,                                                postArea,
             k(kKindOccluder, "Occluder", false, true, true),      giVolume,
             decal};
 }

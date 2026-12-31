@@ -416,7 +416,10 @@ Entity App::makeEntity(const std::string& kind, const Vec3* at) {
     if (kind == kKindGiVolume) e.scale = {24, 6, 24};
     if (kind == kKindOccluder) e.scale = {6, 3, 0.3f};
     if (kind == kKindDecal) e.scale = {2, 1, 2}; // lies on the ground: half a meter up and down
-    if (kind == kKindWater) e.scale = {8, 2, 8};
+    if (kind == kKindWater) {
+        e.scale = {8, 2, 8};
+        e.setField("surface", "true"); // off by default for scenes from before, which have a model there
+    }
     if (kind == kKindTerrain) e.scale = {64, 8, 64};
     return e;
 }
@@ -1242,6 +1245,8 @@ FrameParams App::frameParams(bool areas) const {
         std::vector<PostArea> sorted = m_postAreas;
         applyPostAreas(p, sorted);
     }
+    m_waterSurfaces.apply(0, m_waterSheets, p); // after the areas: under water its fog wins
+    if (!m_gameLook) p.planarReflection = false;
     if (areas && m_gameLook) applyGiVolumes(p, m_giVolumes);
     if (!m_showFog || !m_gameLook) p.fogDensity = p.heightFogDensity = 0.0f; // after the post areas, which can set both
     return p;

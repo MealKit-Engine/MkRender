@@ -504,6 +504,7 @@ void App::addScene(DrawList& list) {
     m_postAreas.clear();
     m_giVolumes.clear();
     m_waters.clear();
+    m_waterSheets.clear();
     const Vec3 eye = cameraEye();
     const bool lodColors = m_debugView == DebugView::Lod;
     std::vector<std::pair<int, Decal>> decals;
@@ -634,7 +635,9 @@ void App::addScene(DrawList& list) {
             area.min = w.position - half;
             area.max = w.position + half;
             parseVec3(e.field("flow"), area.flow);
-            if (m_waters.size() < kMaxWaterAreas) m_waters.push_back(area);
+            WaterSheet sheet;
+            if (waterSheetOf(m_scene, e, sheet)) m_waterSheets.push_back(sheet);
+            else if (m_waters.size() < kMaxWaterAreas) m_waters.push_back(area);
         }
         if (isMarker(e) || isArea(e) || e.is(kKindScatter) || e.is(kKindSprite) || e.is(kKindTilemap)) continue;
         // Collision only (a solid box with no model and alpha 0): the game doesn't draw it, and drawn here it was a filled wall in the
@@ -682,6 +685,7 @@ void App::addScene(DrawList& list) {
     }
     std::stable_sort(decals.begin(), decals.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& [order, decal] : decals) list.addDecal(decal);
+    m_waterSurfaces.draw(*m_renderer, m_waterSheets, list);
     m_renderer->setDecals(!decals.empty()); // keeps the scene depth, so only when there is something to draw
 }
 

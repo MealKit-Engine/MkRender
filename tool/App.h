@@ -23,6 +23,7 @@
 
 #include <memory>
 #include <mkrender/PostArea.h>
+#include <mkrender/WaterSurface.h>
 
 #include "mkrender/DrawList.h"
 #include "mkrender/Renderer.h"
@@ -803,6 +804,8 @@ private:
     // The mesh of a model at a place as the game picks it (LOD, too small to draw); kNoMesh: not drawn. lod: the level
     MeshId modelMesh(const ModelEntry& model, Vec3 at, Vec3 scale, bool keep, u32& lod) const;
     std::vector<WaterArea> m_waters; // the scene's water boxes: their current moves the sheets inside
+    std::vector<WaterSheet> m_waterSheets; // the ones with a drawn surface
+    WaterSurfaces m_waterSurfaces;
     // View modes (the engine editor's: lit, wireframe, normals, LOD, overdraw, material features). The scene view only;
     // thumbnails, look dev, probe bakes and the grading capture always draw lit. A pill at the viewport's top left picks one
     DebugView m_debugView = DebugView::None;

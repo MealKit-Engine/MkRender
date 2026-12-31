@@ -66,6 +66,30 @@ void testGpu() {
 }
 
 // mkbake: values the engine's tests check too, plus the file round trips the engine and the scene editor share
+// The procedural sky's math (no GPU): its colors at different sun heights
+void testSky() {
+    using namespace mkrender;
+    const ProceduralSky sky{.enabled = true};
+    const Vec3 sunColor{1.0f, 0.95f, 0.85f}, ground{0.2f, 0.17f, 0.14f};
+    const Vec3 noon{0.0f, 0.7f, 0.7f}, low{0.0f, 0.03f, 1.0f}, night{0.0f, -0.6f, 0.8f};
+    const auto at = [&](Vec3 sun, Vec3 d) { return proceduralSkyColor(sky, sun, sunColor, ground, d); };
+    const Vec3 zenith = at(noon, {0, 1, 0});
+    check(zenith.z > zenith.y && zenith.y > zenith.x && zenith.z > 0.2f && zenith.z < 1.0f, "sky: a blue zenith at noon");
+    const Vec3 dusk = at(low, {0.0f, 0.02f, 1.0f});
+    check(dusk.x > dusk.z * 3.0f && dusk.x > 0.3f, "sky: a red horizon toward a low sun");
+    const Vec3 dark = at(night, {0, 1, 0});
+    check(dark.x + dark.y + dark.z < 0.02f && dark.z > 0.0f, "sky: dark at night, not black");
+    const Vec3 below = at(noon, {0.0f, -1.0f, 0.0f});
+    check(std::abs(below.x - ground.x) < 1e-4f && std::abs(below.z - ground.z) < 1e-4f, "sky: the ground color below the horizon");
+    bool finite = true;
+    for (int sun = -20; sun <= 20; ++sun)
+        for (int view = -20; view <= 20; ++view) {
+            const Vec3 c = at({0.0f, static_cast<f32>(sun) / 20.0f, 0.5f}, {0.0f, static_cast<f32>(view) / 20.0f, 0.5f});
+            finite = finite && std::isfinite(c.x + c.y + c.z) && c.x >= 0.0f && c.y >= 0.0f && c.z >= 0.0f;
+        }
+    check(finite, "sky: finite and never negative");
+}
+
 void testBake() {
     using namespace mkrender;
     f32 back[3];
@@ -207,6 +231,7 @@ void testPixelInspect() {
 int main() {
     testFormats();
     testGpu();
+    testSky();
     testBake();
     testTerrain();
 #if MKRENDER_TESTS_RENDERER

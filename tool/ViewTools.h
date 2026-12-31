@@ -23,6 +23,16 @@ f32 restDistance(Vec3 lo, Vec3 hi, const Transform& at, Vec3 normal);
 // Where a ray meets the plane through `point`; false: beside it or behind the start
 bool rayPlane(Vec3 eye, Vec3 dir, Vec3 point, Vec3 normal, Vec3& out);
 
+// ---- What a virtual camera shows when the game starts, the way the engine's camera brain places it (module-camera
+// Brain::evaluate), without player input, walls or blending. A camera with no follow target follows the player: the first
+// spawn point stands in for it (fromSpawn)
+struct CameraView {
+    Vec3 eye, forward{0, 0, 1};
+    f32 fov = 60.0f; // vertical, degrees; 60 is the engine's default player setting for cameras with fov 0
+    bool fromSpawn = false;
+};
+CameraView cameraView(const Scene& scene, const Entity& camera);
+
 // ---- Top, front and side views: straight on, without perspective, sharing one center and zoom
 struct SideAxes {
     const char* name; // English, shown through tr()

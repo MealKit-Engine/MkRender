@@ -81,10 +81,53 @@ void testSideViews() {
 
 } // namespace
 
+// Where a virtual camera stands at the start of the game, as module-camera's brain places it
+void testCameraView() {
+    Scene s;
+    Entity& cam = s.add("virtual_camera", "Cam");
+    cam.position = {0, 5, -10};
+    const u32 camId = cam.id;
+    const auto view = [&](const char* key, const char* value) {
+        s.find(camId)->setField(key, value);
+        return cameraView(s, *s.find(camId));
+    };
+    // Fixed without targets: its own place and rotation
+    CameraView v = view("body", "Fixed");
+    CHECK(isNear(v.eye, {0, 5, -10}) && isNear(v.forward, {0, 0, 1}) && !v.fromSpawn && v.fov == 60.0f);
+    CHECK(view("fov", "40").fov == 40.0f);
+    s.add("spawn", "Start").position = {2, 0, 3};
+    // Fixed aimed at a named object doesn't involve the player
+    s.add("solid", "Mark").position = {0, 5, 0};
+    v = view("lookAt", "Mark");
+    CHECK(!v.fromSpawn && isNear(v.forward, {0, 0, 1}));
+    view("lookAt", "");
+    // ThirdPerson behind the player, who starts at the spawn point: yaw 0, level, 10 m
+    view("yaw", "0");
+    view("pitch", "0");
+    view("distance", "10");
+    v = view("body", "ThirdPerson");
+    CHECK(v.fromSpawn && isNear(v.eye, {2, 0.8f, 13}) && isNear(v.forward, {0, 0, -1}));
+    v = view("body", "FirstPerson");
+    CHECK(isNear(v.eye, {2, 0.8f, 3}));
+    // A named target wins over the spawn point, and the distance stays between the zoom limits
+    s.add("solid", "Tower").position = {0, 0, 20};
+    view("follow", "Tower");
+    view("maxDistance", "8");
+    v = view("body", "ThirdPerson");
+    CHECK(!v.fromSpawn && isNear(v.eye, {0, 0.8f, 28}));
+    // Rail: the point of the path nearest to the target
+    Entity& rail = s.add("path", "Rail");
+    rail.setField("points", "-10 0 0; 10 0 0");
+    view("rail", "Rail");
+    v = view("body", "Rail");
+    CHECK(isNear(v.eye, {0, 0, 0}) && isNear(v.forward, normalize(Vec3{0, 0.8f, 20})));
+}
+
 int main() {
     testClipboard();
     testSurface();
     testSideViews();
+    testCameraView();
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
     return g_failures ? 1 : 0;
 }

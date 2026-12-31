@@ -815,10 +815,10 @@ void App::drawOverlay() {
         if (isHidden(e)) continue;
         const Transform w = worldTransform(m_scene, e);
         const bool selected = isSelected(e.id);
-        if (e.is(kKindCamera) && (m_showMarkers || selected)) { // frustum: looks along +z of the object
+        if (e.is(kKindCamera) && (iconShown(e) || selected)) { // frustum: looks along +z of the object
             f32 fov = 0.0f;
             parseFloat(e.field("fov"), fov);
-            if (fov <= 0.0f) fov = 50.0f;
+            if (fov <= 0.0f) fov = 60.0f; // the engine's default player setting
             const f32 len = 2.0f, hy = std::tan(fov * kDeg * 0.5f) * len, hx = hy * 16.0f / 9.0f;
             const Vec3 corners[4] = {{-hx, -hy, len}, {hx, -hy, len}, {hx, hy, len}, {-hx, hy, len}};
             ImVec2 sc[4];
@@ -835,7 +835,7 @@ void App::drawOverlay() {
         if (isArea(e)) {
             const KindInfo* kindInfo = findKind(e.kind);
             const bool game = !kindInfo || kindInfo->game;
-            if (m_showMarkers || selected)
+            if (iconShown(e) || selected)
                 boxLines(w, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f},
                          selected ? selectedColor : game ? IM_COL32(255, 150, 220, 150) : IM_COL32(120, 200, 255, 160), selected ? 2.0f : 1.0f);
             f32 x, y;
@@ -843,7 +843,7 @@ void App::drawOverlay() {
             continue;
         }
         if (e.is(kKindPath)) { // the polyline through the points (and back to the first when closed); handles come from drawPathHandles
-            if (!m_showMarkers && !selected) continue;
+            if (!iconShown(e) && !selected) continue;
             const std::vector<Vec3> local = parsePathPoints(e.field("points"));
             const bool closed = e.field("closed") == "true" && local.size() >= 3;
             const ImU32 color = selected ? selectedColor : IM_COL32(120, 230, 160, 200);
@@ -870,7 +870,7 @@ void App::drawOverlay() {
             continue;
         }
         if (isMarker(e) || e.is(kKindScatter) || (e.is(kKindSprite) && spriteSheet(e).image.empty())) {
-            if (!m_showMarkers && !selected) continue;
+            if (!iconShown(e) && !selected) continue;
             f32 x, y;
             if (!project(w.position, x, y)) continue;
             ImU32 color = IM_COL32(200, 200, 200, 230);
@@ -946,6 +946,7 @@ void App::drawViewportMenu() {
     }
     if (ImGui::MenuItem(tr("Grid"), "G", &m_showGrid)) savePrefs();
     if (ImGui::MenuItem(tr("Markers and areas"), nullptr, &m_showMarkers)) savePrefs();
+    drawIconKindMenu();
     ImGui::EndPopup();
 }
 

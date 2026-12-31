@@ -550,13 +550,13 @@ u32 App::pickSide(const SideAxes& axes, const SideView& view, f32 mx, f32 my) {
     u32 best = 0;
     f32 nearest = 1e30f;
     for (const Entity& e : m_scene.entities) {
-        if (isHidden(e) || isLocked(e)) continue;
+        if (isHidden(e) || isLocked(e) || (m_hiddenIcons.count(e.kind) && !isSelected(e.id))) continue;
         f32 d = -1.0f;
         if (isMarker(e) || e.is(kKindScatter)) {
             f32 x, y;
             const Vec3 at = worldTransform(m_scene, e).position;
             view.project(axes, at, x, y);
-            if (m_showMarkers && std::hypot(x - mx, y - my) < 10.0f) d = 0.0f; // drawn over everything
+            if (iconShown(e) && std::hypot(x - mx, y - my) < 10.0f) d = 0.0f; // drawn over everything
         } else {
             d = rayEntity(e, eye, axes.forward, true);
         }
@@ -665,7 +665,7 @@ void App::drawSideViews() {
                 const bool selected = isSelected(e.id);
                 Vec3 lo, hi;
                 const bool shape = worldBox(e, lo, hi);
-                if (!selected && (shape || !m_showMarkers)) continue;
+                if (!selected && (shape || !iconShown(e))) continue;
                 f32 x0, y0, x1, y1;
                 view.project(axes, lo, x0, y0);
                 view.project(axes, hi, x1, y1);
@@ -678,6 +678,51 @@ void App::drawSideViews() {
         }
         ImGui::SetCursorScreenPos(start);
         ImGui::Dummy(area);
+    }
+    ImGui::End();
+}
+
+void App::prepareCameraPreview() {
+    m_camWanted = false;
+    const Entity* e = m_selected ? m_scene.find(m_selected) : nullptr;
+    if (m_shot || !m_showCameraPreview || !e || !e->is(kKindCamera)) {
+        m_camDrawn = false;
+        return;
+    }
+    const CameraView view = cameraView(m_scene, *e);
+    m_camFromSpawn = view.fromSpawn;
+    m_camList.clear();
+    fillScene(m_camList, false, true);
+    FrameParams& frame = m_camFrame;
+    frame = frameParams(false);
+    frame.viewport = {0.0f, 0.0f, static_cast<f32>(kCameraPreviewWidth), static_cast<f32>(kCameraPreviewHeight)};
+    const Vec3 up = std::fabs(view.forward.y) > 0.999f ? Vec3{0, 0, 1} : Vec3{0, 1, 0};
+    frame.viewProj = lookAtLH(view.eye, view.eye + view.forward, up) *
+                     perspectiveReversedZ(view.fov * 3.14159265f / 180.0f, static_cast<f32>(kCameraPreviewWidth) / kCameraPreviewHeight, 0.05f, 2000.0f);
+    frame.cameraPos = view.eye;
+    frame.cameraForward = view.forward;
+    frame.debugView = DebugView::None; // the game's picture whatever the view mode shows
+    m_camWanted = true;
+}
+
+void App::drawCameraPreview() {
+    const Entity* e = m_selected ? m_scene.find(m_selected) : nullptr;
+    if (!m_showCameraPreview || !e || !e->is(kKindCamera) || !m_camDrawn || m_uiW < 360.0f || m_uiH < 260.0f) return;
+    const mkrhi::Texture texture = m_renderer->renderTargetTexture(m_camTarget);
+    if (!texture) return;
+    const f32 width = std::min(360.0f, m_uiW * 0.4f);
+    ImGui::SetNextWindowPos({m_uiX + 10.0f, m_uiY + m_uiH - 10.0f}, ImGuiCond_Always, {0.0f, 1.0f});
+    if (ImGui::Begin("##cameraPreview", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
+        ImGui::TextUnformatted(e->name.c_str());
+        ImGui::SameLine(width - ImGui::GetFrameHeight() + ImGui::GetStyle().WindowPadding.x);
+        if (ImGui::SmallButton("x")) m_showCameraPreview = false, savePrefs();
+        ImGui::SetItemTooltip("%s", tr("Close. View > Camera preview brings it back"));
+        ImGui::Image(ImTextureRef(static_cast<ImTextureID>(mkrhi::imguiTextureId(m_renderer->device(), texture))), {width, width * 9.0f / 16.0f});
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+        ImGui::TextDisabled("%s", m_camFromSpawn ? tr("At the start, with the player at the first spawn point") : tr("At the start of the game"));
+        ImGui::PopTextWrapPos();
     }
     ImGui::End();
 }

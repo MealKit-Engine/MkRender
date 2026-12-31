@@ -637,6 +637,8 @@ struct Shot {
     u32 cascades = 0;             // 3D: ShadowSettings::cascades with blending and the smooth filter (0 = the default 2 without them)
     u32 sky = 0;                  // 3D: FrameParams::proceduralSky on, the camera raised to see it: 1 = a high sun, 2 = a low sun ahead
     bool physical = false;        // 3D: Renderer::setPhysicalShading(true), the metal with a clear coat
+    int upscale = 0;              // 3D: drawn at 60% resolution: 1 = bilinear, 2 = edge (with TAA), 3 = temporal
+    int probeBlend = 0;           // 3D: a red and a blue reflection probe, overlapping: 1 = one per object, 2 = blended
 };
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
     Shot s{name, LightingModel::Pbr, false, view};
@@ -698,6 +700,11 @@ constexpr Shot kShots[] = {
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"skin_mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, 2},
     {"skin_mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, 2},
+    {.name = "upscale_bilinear", .lighting = LightingModel::Pbr, .sprites = false, .upscale = 1}, // lit_pbr from 60% of the pixels
+    {.name = "upscale_edge", .lighting = LightingModel::Pbr, .sprites = false, .upscale = 2},
+    {.name = "upscale_temporal", .lighting = LightingModel::Pbr, .sprites = false, .upscale = 3},
+    {.name = "probes_nearest", .lighting = LightingModel::Pbr, .sprites = false, .probeBlend = 1},
+    {.name = "probes_blended", .lighting = LightingModel::Pbr, .sprites = false, .probeBlend = 2},
     {.name = "pbr_physical", .lighting = LightingModel::Pbr, .sprites = false, .physical = true}, // lit_pbr shaded physically, one material with a clear coat
     {.name = "skin_offsets", .lighting = LightingModel::Pbr, .sprites = false, .movers = 4}, // vertex offsets (faces, cloth): shape, light and shadow
     {.name = "skin_offsets_blur", .lighting = LightingModel::Pbr, .sprites = false, .mblur = true, .movers = 3},
@@ -1160,6 +1167,15 @@ int main(int argc, char** argv) {
     DrawList list;
     std::vector<PointLight> lights;
     if (renderer.beginFrame(FrameParams{})) renderer.endFrame(); // makes the scene target the *Supported questions below look at
+    // Two flat colored probe cubes (RGB9E5), their boxes overlapping in the middle of the scene
+    ReflectionProbe probes[2];
+    for (u32 p = 0; p < 2; ++p) {
+        const u32 value = (p ? 256u << 18 : 256u) | (16u << 27); // blue, red at brightness 1
+        const std::vector<u32> texels(6 * (8 * 8 + 4 * 4 + 2 * 2 + 1), value);
+        probes[p].id = renderer.createProbe(8, 4, texels.data());
+        probes[p].position = {p ? 4.0f : -1.0f, 1.0f, 0.0f}; // the metal ball (x 1.6) is in both, nearer the blue one
+        probes[p].halfExtents = {4.0f, 5.0f, 8.0f};
+    }
     for (const Shot& shot : kShots) {
         if (!only.empty() && std::find(only.begin(), only.end(), shot.name) == only.end()) continue;
         if (shot.soft && !renderer.softParticlesSupported()) {
@@ -1223,6 +1239,9 @@ int main(int argc, char** argv) {
         renderer.setContactShadows(shot.contact, 0.8f, 1.0f);
         renderer.setHatching(shot.hatch);
         renderer.setPhysicalShading(shot.physical);
+        renderer.setRenderScale(shot.upscale ? 0.6f : 1.0f);
+        renderer.setUpscaler(shot.upscale == 2 ? Upscaler::Edge : shot.upscale == 3 ? Upscaler::Temporal : Upscaler::Bilinear);
+        renderer.setProbeBlend(shot.probeBlend == 2 ? 1.5f : 0.0f);
         { // the physical shot puts a clear coat on the metal, the others have it plain
             MaterialData metal;
             metal.baseColor[0] = 0.95f, metal.baseColor[1] = 0.75f, metal.baseColor[2] = 0.35f;
@@ -1234,6 +1253,10 @@ int main(int argc, char** argv) {
                 metal.clearcoat = 1.0f;
                 metal.clearcoatRoughness = 0.05f;
             }
+            if (shot.probeBlend) { // a white mirror shows what the probes hold
+                metal.baseColor[0] = metal.baseColor[1] = metal.baseColor[2] = 0.95f;
+                metal.roughness = 0.05f;
+            }
             renderer.updateMaterial(ids.metalMaterial, metal);
         }
         renderer.setMaterialSurface(ids.roughMaterial, std::strcmp(shot.name, "surface") == 0 ? stripes : std::strcmp(shot.name, "surface_vertex") == 0 ? waves : 0);
@@ -1243,7 +1266,7 @@ int main(int argc, char** argv) {
         shadows.cascades = shot.cascades ? shot.cascades : 2;
         shadows.cascadeBlend = shot.cascades ? 0.2f : 0.0f;
         shadows.smoothFilter = shot.cascades != 0;
-        renderer.setTaa(shot.taa);
+        renderer.setTaa(shot.taa || shot.upscale == 2);
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
         renderer.setScreenSpaceReflections(shot.ssr);
@@ -1269,7 +1292,9 @@ int main(int argc, char** argv) {
             pumpMessages(window);
             list.clear();
             fill(list, ids, shot, frame);
-            if (!renderer.beginFrame(frameFor(shot, lights))) continue;
+            FrameParams params = frameFor(shot, lights);
+            if (shot.probeBlend) params.probes = probes, params.probeCount = 2;
+            if (!renderer.beginFrame(params)) continue;
             list.submit(renderer);
             renderer.beginOverlay();
             renderer.drawUi(ui.data(), static_cast<u32>(ui.size()));

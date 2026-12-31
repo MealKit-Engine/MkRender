@@ -662,6 +662,7 @@ void App::drawAddMenu(const Vec3* at) {
         }
         if (ImGui::MenuItem(k.label.c_str())) addEntity(k.name, at);
         if (k.name == kKindPointLight && ImGui::MenuItem(tr("Spot light"))) addSpotLight(at);
+        if (k.name == kKindPointLight && ImGui::MenuItem(tr("Area light"))) addAreaLight(at);
     }
     drawBlockoutMenu(at);
     if (!anyGame) return;

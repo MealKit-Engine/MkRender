@@ -13,7 +13,8 @@ namespace mkrender::tool {
 // A point_light object -> the renderer's light, the same as the engine's render::addSceneLights. cookie: a picture's texture index (0: none).
 // false: it gives no light (no intensity or range)
 bool lightOf(const Scene& scene, const Entity& e, PointLight& out, const std::function<u32(const std::string& image)>& cookie = {});
-bool isSpot(const Entity& e); // spotAngle above 0
+bool isSpot(const Entity& e); // spotAngle above 0 and no rectangle
+bool isAreaLight(const Entity& e); // areaWidth and areaHeight above 0: a glowing rectangle
 
 // A post_area object -> the renderer's area, the same as the engine's render::addPostAreas
 PostArea postAreaOf(const Scene& scene, const Entity& e);

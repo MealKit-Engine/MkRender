@@ -8,6 +8,7 @@
 #include "ProjectLook.h"
 #include "CoeditLink.h"
 #include "ComposeFile.h"
+#include "Measure.h"
 #include "SceneEdit.h"
 #include "SceneFile.h"
 #include "SceneFilter.h"
@@ -764,6 +765,33 @@ private:
     bool m_quitConfirmed = false;
     std::string m_pending;
     mkkit::FileDialog m_sceneDialog, m_projectDialog, m_saveDialog;
+
+    // ---- Measuring and capture (AppCapture.cpp, Measure.h)
+    GpuHistory m_gpuHistory;
+    bool m_gpuPaused = false;
+    bool m_gpuSeriesOff[GpuHistory::kSeries] = {};
+    u32 m_gpuSkip = 10; // frames not recorded: at the start (pipelines are built) and after a capture (its times come late)
+    void recordGpuTimes();
+    void drawGpuGraph(); // in the Stats window
+    struct CaptureRun {
+        bool active = false, turntable = false;
+        u32 index = 0, count = 1, viewWidth = 0, viewHeight = 0;
+        PictureSize size;
+        std::string target;             // the PNG, or the turntable's folder
+        Vec3 center;                    // turntable: what is circled, and from where
+        Orbit orbit;
+        Vec3 pivot;                     // the camera as it was
+        f32 yaw = 0.0f, pitch = 0.0f, distance = 0.0f;
+    } m_capture;
+    bool m_showCapture = false;
+    int m_captureWidth = 0, m_captureFrames = 36; // width 0: twice the view's, set when the window first shows
+    u32 pictureMaxScale() const;
+    const char* captureWhyNot() const; // nullptr: pictures can be taken
+    void startCapture(bool turntable);
+    void endCapture();
+    bool prepareCapture(); // fill(): true when this frame is a picture (camera set, no selection highlight)
+    void takePicture(const Image& image);
+    void drawCaptureWindow();
 };
 
 } // namespace mkrender::tool

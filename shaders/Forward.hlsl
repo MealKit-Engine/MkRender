@@ -43,7 +43,7 @@ struct Instance // 64 bytes (render::InstanceData)
     uint prevRotation; // 10:10:10 snorm xyz (render::packRotation)
 };
 
-struct FrameConstants // 880 bytes (Renderer.cpp FrameConstants)
+struct FrameConstants // 896 bytes (Renderer.cpp FrameConstants)
 {
     float4x4 viewProj;
     float4 cameraPos;
@@ -57,7 +57,7 @@ struct FrameConstants // 880 bytes (Renderer.cpp FrameConstants)
     float4 wind;        // xy = horizontal direction (world xz), z = strength, w = view time (seconds)
     uint4 style;        // x = toon ramp texture (bindless), y = hatch spacing in pixels (float bits), z = hatch strength (0 = off), w = hatch threshold
     float4x4 invViewProj; // skybox: screen → world
-    uint4 env;          // x = sky cube, y = reflection cube (g_cubes), z = reflection mip count, w = present
+    uint4 env;          // x = sky cube, y = reflection cube (g_cubes), z = reflection mip count, w = present (1 sky HDRI, 2 procedural sky)
     float4 envParams;   // x = intensity, y = cos(rotation), z = sin(rotation)
     float4 sh[9];       // ambient SH (rgb)
     uint4 probes;       // y = reflection probe count (the CPU picks one per instance: the per-instance picks)
@@ -79,6 +79,7 @@ struct FrameConstants // 880 bytes (Renderer.cpp FrameConstants)
     float4 waterView;     // the view's viewport in scene target pixels x, y, width, height
     uint4 water2;         // x = planar reflection texture (bindless index + 1, 0 = none)
     float4 waterPlane;    // x = mirror height, y = 1 in the mirrored pass (pixels below the height are dropped)
+    float4 sky;           // procedural sky: x = haze, y = cos(sun disk radius) (2 = no disk), z = disk brightness, w = intensity
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
@@ -163,6 +164,7 @@ FrameConstants loadFrame()
     f.waterView = loadFloat4(b, o + 832);
     f.water2 = b.Load4(o + 848);
     f.waterPlane = loadFloat4(b, o + 864);
+    f.sky = loadFloat4(b, o + 880);
     return f;
 }
 
@@ -552,7 +554,43 @@ float3 evalSh(FrameConstants f, float3 n)
     return max(c, 0.0);
 }
 
-// Ambient: SH of the HDRI, or a sky/ground hemisphere gradient without one
+// ---- Procedural sky: the same math as src/mkrender/Sky.cpp (which gives its SH), change both together
+float skyAirMass(float y)
+{
+    float h = max(y, 0.0);
+    return 1.0 / (h + 0.025 * exp(-11.0 * h));
+}
+
+// The sky's light from a unit direction, without the sun disk
+float3 skyRadiance(FrameConstants f, float3 d)
+{
+    float3 sun = f.sunDir.xyz;
+    float day = smoothstep(-0.12, 0.08, sun.y), intensity = f.sky.w;
+    float mie = 0.025 * f.sky.x;
+    float c = clamp(dot(d, sun), -1.0, 1.0);
+    float phaseR = 3.0 / (16.0 * 3.14159265) * (1.0 + c * c);
+    float phaseM = (1.0 - 0.76 * 0.76) / (4.0 * 3.14159265 * pow(1.0 + 0.76 * 0.76 - 2.0 * 0.76 * c, 1.5));
+    float mv = skyAirMass(d.y), ms = skyAirMass(sun.y);
+    float3 rayleigh = float3(0.046, 0.108, 0.264);
+    float3 tau = rayleigh + mie * 1.1;
+    float3 path = abs(mv - ms) < 0.01 ? mv * tau * exp(-tau * ms) : (exp(-tau * ms) - exp(-tau * mv)) * mv / (mv - ms);
+    float3 above = f.sunColor.rgb * 30.0 * path * (rayleigh * phaseR + mie * phaseM) / tau * day * intensity + float3(0.002, 0.003, 0.006) * intensity;
+    if (d.y >= 0.0)
+        return above;
+    return lerp(above, f.groundColor.rgb * (max(day, 0.02) * intensity), smoothstep(0.0, 0.03, -d.y));
+}
+
+// The sun's disk, dimmed and reddened by the air in front of it; only above the horizon
+float3 skySunDisk(FrameConstants f, float3 d)
+{
+    float inside = smoothstep(f.sky.y - (1.0 - f.sky.y) * 0.15, f.sky.y + (1.0 - f.sky.y) * 0.15, dot(d, f.sunDir.xyz));
+    if (f.sky.y > 1.0 || inside <= 0.0 || d.y < 0.0)
+        return float3(0.0, 0.0, 0.0);
+    float3 tau = float3(0.046, 0.108, 0.264) + 0.025 * f.sky.x * 1.1;
+    return f.sunColor.rgb * exp(-tau * skyAirMass(f.sunDir.y)) * (f.sky.z * f.sky.w * inside);
+}
+
+// Ambient: SH of the HDRI or the procedural sky, or a sky/ground hemisphere gradient without either
 float3 ambientLight(FrameConstants f, float3 n)
 {
     if (f.env.w != 0)
@@ -619,6 +657,8 @@ float3 reflection(FrameConstants f, float3 r, float roughness, uint probe)
         float probeMips = float(max((probe - 1) >> 24, 1u) - 1);
         return mkSampleCubeLevel(cube, g_linearClamp, r, roughness * probeMips).rgb;
     }
+    if (f.env.w == 2) // procedural sky: sharp where smooth, toward the light on a surface facing that way where rough (the sun's highlight is the sun light's)
+        return lerp(skyRadiance(f, r), evalSh(f, r), saturate(roughness * 1.5));
     float mips = float(max(f.env.z, 1u) - 1);
     return mkSampleCubeLevel(f.env.y, g_linearClamp, envDirection(f, r), roughness * mips).rgb * f.envParams.x;
 }
@@ -1809,7 +1849,7 @@ void PSShadow(VSOutput input)
 }
 
 // Skybox: one fullscreen triangle (no vertex buffer). Drawn before 3D without depth; 3D covers it. Doesn't get fog
-// Without a sky HDRI it's a gradient of the scene's fog and sky colors
+// Without a sky HDRI it's the procedural sky, or a gradient of the scene's fog and sky colors
 struct SkyOutput
 {
     float4 position : SV_Position;
@@ -1831,7 +1871,9 @@ float4 PSSky(SkyOutput input) : SV_Target
     float4 world = mul(float4(input.clip, 1.0, 1.0), frame.invViewProj); // near plane (reversed-Z)
     float3 d = normalize(world.xyz / world.w - frame.cameraPos.xyz);
     float3 color;
-    if (frame.env.w != 0)
+    if (frame.env.w == 2)
+        color = skyRadiance(frame, d) + skySunDisk(frame, d);
+    else if (frame.env.w != 0)
         color = mkSampleCubeLevel(frame.env.x, g_linearClamp, envDirection(frame, d), 0).rgb * frame.envParams.x;
     else // no HDRI: fog color at the horizon (where fogged 3D meets it) up to the sky color overhead
         color = lerp(frame.fogColor.rgb, frame.skyColor.rgb, sqrt(saturate(d.y)));

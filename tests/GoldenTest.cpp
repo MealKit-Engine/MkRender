@@ -632,6 +632,7 @@ struct Shot {
     bool uiBlur = false;          // uiBlurQuads
     u32 looks = 0;                // 3D: 1 = particles with a look (ParticleLook), 2 = the plain ones drawn as looks (the same picture as lit_pbr),
                                   // 3 = two emitters of GPU particles that hit the floor and the boxes, 4 = 1 in fog
+    u32 sky = 0;                  // 3D: FrameParams::proceduralSky on, the camera raised to see it: 1 = a high sun, 2 = a low sun ahead
 };
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
     Shot s{name, LightingModel::Pbr, false, view};
@@ -705,6 +706,8 @@ constexpr Shot kShots[] = {
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
     {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
     lookShot("view_overdraw_particles", 1, DebugView::Overdraw),
+    {.name = "sky_day", .lighting = LightingModel::Pbr, .sprites = false, .sky = 1}, // the procedural sky lights the scene
+    {.name = "sky_sunset", .lighting = LightingModel::Pbr, .sprites = false, .sky = 2},
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
     {"view_roughness", LightingModel::Pbr, false, DebugView::Roughness},
@@ -728,7 +731,7 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
     } else {
         static u32 mblurCalls = 0;
         const f32 sway = shot.mblur && !shot.movers && (mblurCalls++ & 1u) ? 0.35f : 0.0f; // the camera steps 0.35 m sideways every other frame (motion blur needs motion)
-        const Vec3 eye{3.8f + sway, 3.2f, -5.2f}, target{0, 0.4f, 0};
+        const Vec3 eye{3.8f + sway, 3.2f, -5.2f}, target{0, shot.sky ? 2.2f : 0.4f, 0};
         f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(50.0f * kPi / 180.0f, aspect, 0.1f, 200.0f);
         f.cameraPos = eye;
         f.cameraForward = normalize(target - eye);
@@ -742,6 +745,10 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
             lights.push_back({{rnd() * 24.0f - 12.0f, 0.2f + rnd() * 2.3f, rnd() * 24.0f - 12.0f}, 0.8f + rnd() * 1.0f, {rnd() * 0.9f, rnd() * 0.9f, rnd() * 0.9f}});
         f.lights = lights.data();
         f.lightCount = static_cast<u32>(lights.size());
+    }
+    if (shot.sky) {
+        f.proceduralSky.enabled = true;
+        f.sunDirection = shot.sky == 1 ? Vec3{0.4f, 0.8f, -0.3f} : Vec3{-0.36f, 0.07f, 0.93f}; // 2: just inside the left of the view
     }
     if (shot.shafts) f.sunDirection = normalize(Vec3{-1.5f, 3.9f, 8.0f} - Vec3{3.8f, 3.2f, -5.2f}); // right behind the top of the pillar fill() adds
     if (shot.spot) {

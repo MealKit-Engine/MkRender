@@ -419,6 +419,8 @@ if(MKRENDER_DXC)
         include/mkrender/Renderer.h
         include/mkrender/DrawList.h
         src/mkrender/Renderer.cpp
+        src/mkrender/Sky.h
+        src/mkrender/Sky.cpp
         ${mkrender_shader_headers})
     target_include_directories(mkrender PUBLIC include PRIVATE src ${MKRENDER_SHADER_OUT})
     target_link_libraries(mkrender PUBLIC mkrhi)

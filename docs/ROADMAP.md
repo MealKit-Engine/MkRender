@@ -29,6 +29,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 - [ ] **RD6. Materials and assets**: subgraphs, a material library (done: the Material Library window lists every named material of the models and sets objects' `material` field, 0.53.0; material instances with their own base color, metallic, roughness and emissive, 0.55.0; compiled, not tested); import settings per texture and model; tags in the asset browser (references: engine ROADMAP CON2).
 - [ ] **RD7. Animation view**: attach points saved with a model or clip (row first: the engine has no format for them; the window previews a model held at a joint without saving); several skins per model and more than 64 joints. Morph targets are the engine's G20.
 - [ ] **RD8. Baking**: lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
+  - 2026-12-31: ambient occlusion baking stays in Blender for now (the coordinator's pick, can change later). No baking in MkRender and no lightmaps.
 - [ ] **RD9. Blockout** (decided): the blockout boxes exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).
 - [ ] **RD10. Large scenes and teams**: scenes made of sub-scenes (done: merging two people's changes, `--merge`; a view of what differs between two versions, Compare Versions, 0.56.0).
 - [ ] **RD11. Measuring and capture**: a shader cost view, a RenderDoc capture button, a turntable as one video file (it writes pictures now).
@@ -45,7 +46,7 @@ The user asked for MkRender to reach a commercial engine's level in three stages
 - 2026-12-31: the level was made by hand and is kept as samples/level with the picture test mkrender_level_picture. All but the navmesh could be made in MkRender alone: baking it needs the game's built Release (MkEditor, Scene > Bake Navigation Mesh).
 
 ### Stage 2: Unity level
-- [ ] **Editor**: scenes made of sub-scenes (RD10); pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8, row first).
+- [ ] **Editor**: scenes made of sub-scenes (RD10); pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8: not now, AO stays in Blender).
 - [x] **Graphics**: area lights, global illumination (probe volumes, one box at a time), occlusion culling (occluder boxes placed by hand). All placed as scene objects; compiled, final tests still to run.
 - Reached when: two people's edits to one scene merge without editing the file by hand; a scene of 10,000 objects holds 60 frames a second in the view on a mid-range graphics card (measured on Windows); and the lines above are done.
 

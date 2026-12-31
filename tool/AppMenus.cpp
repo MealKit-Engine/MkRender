@@ -140,6 +140,9 @@ void App::buildCommands(const std::string& userDir) {
              m_measured = 0;
          },
          .section = trn("View")},
+        {.name = trn("Collision boxes"),
+         .run = [this] { m_showCollision = !m_showCollision; },
+         .section = trn("View")},
         {.name = trn("Markers and areas"),
          .run = [this] {
              m_showMarkers = !m_showMarkers;
@@ -436,6 +439,7 @@ void App::drawMenu() {
             ImGui::SetItemTooltip("%s", tr("While N is held and an object is dragged: its up axis turns to the surface"));
             c.menuItem("Measure", m_measuring);
             c.menuItem("Markers and areas", m_showMarkers);
+            c.menuItem("Collision boxes", m_showCollision);
             drawIconKindMenu();
             c.menuItem("Camera preview", m_showCameraPreview);
             c.menuItem("Grid", m_showGrid);
@@ -562,6 +566,44 @@ void App::drawSaveDialog() {
     }
 }
 
+void App::addBlockout(std::vector<Entity> boxes) {
+    const size_t before = m_scene.entities.size();
+    endEditStep(); // one undo step of their own
+    createGroup(std::move(boxes));
+    endEditStep();
+    m_selection.clear();
+    for (size_t i = before; i < m_scene.entities.size(); ++i) m_selection.push_back(m_scene.entities[i].id);
+    m_selected = m_selection.empty() ? 0 : m_selection.back();
+}
+
+void App::drawBlockoutMenu(const Vec3* at) {
+    const float width = 140.0f * form::dpi();
+    const Vec3 where = at ? *at : Vec3{m_pivot.x, 0.0f, m_pivot.z};
+    if (ImGui::BeginMenu(tr("Stairs"))) {
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragInt(tr("Steps"), &m_stairs.steps, 0.1f, 1, 100);
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Width"), &m_stairs.width, 0.05f, 0.1f, 100.0f, "%.2f m");
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Step height"), &m_stairs.rise, 0.005f, 0.02f, 2.0f, "%.2f m");
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Step depth"), &m_stairs.run, 0.01f, 0.02f, 5.0f, "%.2f m");
+        if (ImGui::MenuItem(tr("Add the stairs"))) addBlockout(blockoutStairs(where, m_stairs));
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("Room"))) {
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Width"), &m_room.width, 0.1f, 1.0f, 200.0f, "%.2f m");
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Depth"), &m_room.depth, 0.1f, 1.0f, 200.0f, "%.2f m");
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Height"), &m_room.height, 0.05f, 0.5f, 50.0f, "%.2f m");
+        ImGui::Checkbox(tr("Doorway"), &m_room.door);
+        if (ImGui::MenuItem(tr("Add the room"))) addBlockout(blockoutRoom(where, m_room));
+        ImGui::EndMenu();
+    }
+}
+
 void App::drawAddMenu(const Vec3* at) {
     bool anyGame = false;
     for (const KindInfo& k : kinds()) {
@@ -572,6 +614,7 @@ void App::drawAddMenu(const Vec3* at) {
         if (ImGui::MenuItem(k.label.c_str())) addEntity(k.name, at);
         if (k.name == kKindPointLight && ImGui::MenuItem(tr("Spot light"))) addSpotLight(at);
     }
+    drawBlockoutMenu(at);
     if (!anyGame) return;
     ImGui::Separator();
     ImGui::TextDisabled(tr("Game"));

@@ -632,6 +632,7 @@ struct Shot {
     bool uiBlur = false;          // uiBlurQuads
     u32 looks = 0;                // 3D: 1 = particles with a look (ParticleLook), 2 = the plain ones drawn as looks (the same picture as lit_pbr),
                                   // 3 = two emitters of GPU particles that hit the floor and the boxes, 4 = 1 in fog
+    u32 cascades = 0;             // 3D: ShadowSettings::cascades with blending and the smooth filter (0 = the default 2 without them)
     u32 sky = 0;                  // 3D: FrameParams::proceduralSky on, the camera raised to see it: 1 = a high sun, 2 = a low sun ahead
 };
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
@@ -705,6 +706,7 @@ constexpr Shot kShots[] = {
     {"subsurface", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 2},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
     {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
+    {.name = "sun_shadow_cascades", .lighting = LightingModel::Pbr, .sprites = false, .cascades = 4}, // 4 cascades, blended, 6×6 filter
     lookShot("view_overdraw_particles", 1, DebugView::Overdraw),
     {.name = "sky_day", .lighting = LightingModel::Pbr, .sprites = false, .sky = 1}, // the procedural sky lights the scene
     {.name = "sky_sunset", .lighting = LightingModel::Pbr, .sprites = false, .sky = 2},
@@ -1220,6 +1222,9 @@ int main(int argc, char** argv) {
         ShadowSettings shadows = renderer.shadows();
         shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;
         shadows.sunSoftness = shot.sunSoft ? 1.5f : 0.0f;
+        shadows.cascades = shot.cascades ? shot.cascades : 2;
+        shadows.cascadeBlend = shot.cascades ? 0.2f : 0.0f;
+        shadows.smoothFilter = shot.cascades != 0;
         renderer.setTaa(shot.taa);
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
@@ -1460,6 +1465,18 @@ int main(int argc, char** argv) {
             }
             const bool ok = differ >= 100 && differ < captured.image.rgba.size() / 16;
             std::printf("%s sun_shadow_soft: %zu pixels differ from lit_pbr (expected 100 up to a sixteenth of the image)\n", ok ? "OK  " : "FAIL", differ);
+            failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "sun_shadow_cascades") == 0 && !litPbr.rgba.empty()) {
+            // The same scene as lit_pbr: shadow edges move, the rest stays
+            size_t differ = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < litPbr.rgba.size(); i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                differ += std::abs(a - b) > 6 ? 1 : 0;
+            }
+            const bool ok = differ >= 100 && differ < captured.image.rgba.size() / 16;
+            std::printf("%s sun_shadow_cascades: %zu pixels differ from lit_pbr (expected 100 up to a sixteenth of the image)\n", ok ? "OK  " : "FAIL", differ);
             failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "lit_pbr") == 0) litPbr = captured.image;
@@ -1943,6 +1960,64 @@ int main(int argc, char** argv) {
             check(differing(sdr, after) == 0, "and so is the window afterwards, pixels apart", static_cast<f64>(differing(sdr, after)));
         }
         writePng(outDir / "hdr_codes.png", codes), writePng(outDir / "hdr_sdr.png", sdr);
+    }
+    if ((only.empty() || std::find(only.begin(), only.end(), "exposure") != only.end()) && renderer.autoExposureSupported()) {
+        // Automatic exposure, without reference images: what it does to the picture's mean level
+        Shot plain{.name = "exposure", .lighting = LightingModel::Pbr, .sprites = false};
+        const CaptureFn keep = [](const Image& image, void* user) { *static_cast<Image*>(user) = image; };
+        renderer.setLightingModel(LightingModel::Pbr);
+        f32 time = 0.0f;
+        // frames of the usual scene with the lights times `light`, `step` seconds apart; the mean green level of the last one
+        auto draw = [&](bool automatic, f32 light, int frames, f32 step, bool fresh = false) {
+            Image picture;
+            if (fresh) { // a frame without it: the next one starts at its target
+                list.clear();
+                fill(list, ids, plain);
+                if (renderer.beginFrame(frameFor(plain, lights))) {
+                    list.submit(renderer);
+                    renderer.endFrame();
+                }
+            }
+            for (int frame = 0; frame < frames; ++frame) {
+                pumpMessages(window);
+                list.clear();
+                fill(list, ids, plain);
+                if (frame == frames - 1) renderer.requestCapture(keep, &picture);
+                FrameParams f = frameFor(plain, lights);
+                f.sunColor = f.sunColor * light, f.skyColor = f.skyColor * light, f.groundColor = f.groundColor * light, f.fogColor = f.fogColor * light;
+                f.lightCount = 0;
+                f.post.autoExposure = automatic;
+                f.post.autoExposureMin = -6.0f, f.post.autoExposureMax = 6.0f;
+                f.time = time += step;
+                if (!renderer.beginFrame(f)) continue;
+                list.submit(renderer);
+                renderer.endFrame();
+            }
+            renderer.waitIdle();
+            f64 sum = 0.0;
+            for (size_t i = 1; i < picture.rgba.size(); i += 4) sum += picture.rgba[i];
+            if (!picture.rgba.empty()) writePng(outDir / (std::string("exposure_") + (automatic ? "auto_" : "manual_") + std::to_string(static_cast<int>(light * 10.0f)) + ".png"), picture);
+            return picture.rgba.empty() ? -1.0 : sum / static_cast<f64>(picture.rgba.size() / 4);
+        };
+        auto check = [&](bool ok, const char* what, f64 got, f64 want) {
+            std::printf("%s exposure: %s (%.2f, %.2f)\n", ok ? "OK  " : "FAIL", what, got, want);
+            failures += ok ? 0 : 1;
+        };
+        const f64 usual = draw(false, 1.0f, 2, 0.1f), dim = draw(false, 0.1f, 2, 0.1f), strong = draw(false, 8.0f, 2, 0.1f);
+        const f64 autoUsual = draw(true, 1.0f, 3, 0.1f, true), autoDim = draw(true, 0.1f, 3, 0.1f, true), autoStrong = draw(true, 8.0f, 3, 0.1f, true);
+        check(autoDim > dim + 20.0, "a dim scene is brightened, level with and without", autoDim, dim);
+        check(autoStrong < strong - 20.0, "a bright one darkened", autoStrong, strong);
+        check(std::abs(autoDim - autoStrong) < 12.0 && std::abs(autoDim - autoUsual) < 12.0, "and both end up like the usual one", autoDim, autoStrong);
+        // Over time: from the bright scene's exposure into the dim one
+        draw(true, 8.0f, 3, 0.1f, true);
+        const f64 first = draw(true, 0.1f, 1, 0.1f), later = draw(true, 0.1f, 10, 0.1f), settled = draw(true, 0.1f, 8, 1.0f);
+        check(first < later - 3.0 && later < settled - 3.0, "going into the dark it takes a while: just in, a second later", first, later);
+        check(std::abs(settled - autoDim) < 3.0, "and settles where it would have started", settled, autoDim);
+        draw(true, 8.0f, 3, 0.1f, true);
+        const f64 frozen = draw(true, 0.1f, 6, 0.0f);
+        check(frozen < first + 1.0, "it holds while the time stands still", frozen, first);
+        const f64 off = draw(false, 1.0f, 2, 0.1f);
+        check(std::abs(off - usual) < 0.5, "off again, the picture is the usual one", off, usual);
     }
     renderer.shutdown();
     destroyWindow(window);

@@ -59,6 +59,9 @@
 #include "g_PostVS.h"
 #include "g_SsaoAoPS.h"
 #include "g_SsaoBlurPS.h"
+#ifndef MKRHI_BACKEND_WEBGPU
+#include "g_AutoExposureCS.h"
+#endif
 #include "g_DofCocPS.h"
 #include "g_FogApplyPS.h"
 #include "g_ProbeGiCS.h"
@@ -108,7 +111,7 @@ struct FrameConstants {
     f32 sh[9][4];        // ambient SH (rgb, 0)
     u32 probes[4];       // 0, reflection probe count, 0, 0 (the CPU picks a probe per instance: drawInstances)
     u32 lights[4];       // point light table ring offset, count, local shadow table ring offset, local shadow atlas texture (bindless, 0 = none) (light table: 64 bytes per light: position xyz, range, color rgb, cookie texture, direction xyz, cone, shadow slot, 3 spare; shadow table: 96 bytes per tile)
-    f32 shadowViewProj[kMaxShadowCascades][16]; // per cascade world → shadow clip (row-major)
+    f32 shadowViewProj[2][16]; // cascades 0 and 1: world → shadow clip (row-major); 2 and 3 are at the end (shadowViewProjFar)
     f32 shadowForward[4]; // camera forward direction xyz (cascade selection: forward distance), 0
     f32 shadowSplits[4];  // cascade 0 end distance, last cascade end distance, world size of cascade 0/1 texels (normal offset)
     u32 shadow[4];        // shadow map texture (bindless), cascade count (0 = no shadows), size of one cascade, tan of the sun's angular radius (float bits, 0 = plain filter)
@@ -125,9 +128,13 @@ struct FrameConstants {
     f32 waterView[4];     // the view's viewport in scene target pixels x, y, width, height (water refraction)
     u32 water2[4];        // planar reflection texture (bindless index + 1, 0 = none), 0, 0, 0
     f32 waterPlane[4];    // planar reflection: mirror height, 1 in the mirrored pass (pixels below the height are dropped), 0, 0
-    f32 sky[4];           // procedural sky: haze, cos(sun disk radius) (2 = no disk), disk brightness, intensity
+    // Appended so that the offsets above stay
+    f32 shadowViewProjFar[2][16]; // cascades 2 and 3
+    f32 shadowFar[4];             // cascade 1 and 2 end distances (3 and 4 cascades), world size of a cascade 2/3 texel
+    f32 shadowFilter[4];          // cascade blend fraction, smooth filter (1), 0, 0
+    f32 sky[4];                   // procedural sky: haze, cos(sun disk radius) (2 = no disk), disk brightness, intensity
 };
-static_assert(sizeof(FrameConstants) == 896);
+static_assert(sizeof(FrameConstants) == 1056 && offsetof(FrameConstants, sky) == 1040 && offsetof(FrameConstants, shadowViewProjFar) == 880 && offsetof(FrameConstants, shadowFar) == 1008);
 static_assert(offsetof(FrameConstants, lights) == 480 && offsetof(FrameConstants, depthParams) == 672); // GpuParticles.hlsl reads them by offset
 
 // Push constants of shaders/LightCull.hlsl (CullPush)
@@ -354,6 +361,16 @@ struct ContactPush {
     f32 params[4] = {}; // ray length, strength, thickness
 };
 static_assert(sizeof(ContactPush) == 48);
+
+// shaders/AutoExposure.hlsl AutoExposurePush
+struct AutoExposurePush {
+    u32 source = 0, outBuffer = 0, offset = 0, reset = 0;
+    f32 region[4] = {};
+    f32 minEv = 0.0f, maxEv = 0.0f, blendBright = 0.0f, blendDark = 0.0f, low = 0.0f, high = 0.0f, pad = 0.0f;
+};
+static_assert(sizeof(AutoExposurePush) <= mkrhi::Device::kPushConstantBytes);
+constexpr u32 kPostAutoExposure = 32u;     // Post.hlsl
+constexpr u32 kAutoExposureBytes = 16;     // per view in autoExposureBuffer
 
 // shaders/Taa.hlsl TaaPush (push constants, 64 bytes)
 struct TaaPush {
@@ -705,7 +722,7 @@ struct Renderer::Impl {
     void dispatchLightCull();
     std::vector<u8> instancePicks;         // drawInstances work buffer (kInstancePickBytes per instance)
 
-    // Sun shadows: one depth atlas with the cascades side by side (cascade i at x = i × size)
+    // Sun shadows: one depth atlas, two cascades per row (cascade i at x = (i % 2) × size, y = (i / 2) × size)
     ShadowSettings shadowSettings;
     mkrhi::RenderTarget shadowTarget;
     u32 shadowTargetSize = 0, shadowTargetCascades = 0;
@@ -798,6 +815,13 @@ struct Renderer::Impl {
         PostChain chain;
     };
     std::vector<Offscreen> offscreen; // by RenderTarget::id
+    // Automatic exposure (PostParams::autoExposure): each view's value lives in the buffer, written by a compute pass, read by the uber pass
+    mkrhi::Pipeline autoExposureCs;
+    mkrhi::Buffer autoExposureBuffer;
+    u64 exposureFrame[kMaxViews] = {}; // frameSerial the view was last metered in (another one than the previous frame: start over)
+    f32 exposureTime[kMaxViews] = {};  // FrameParams::time then
+    bool autoExposureOn = false;       // runPost: the main chain's view being sent to post has a value
+    void meterExposure(const PostParams& post, const f32 rect[4], f32 scale);
     mkrhi::Pipeline bloomDown, bloomUp, uber;
     mkrhi::PipelineDesc bloomDownDesc, bloomUpDesc, uberDesc;
     PostOptions postOptions;
@@ -1222,6 +1246,9 @@ bool Renderer::init(const RendererDesc& desc) {
     deviceDesc.pipelineCache = desc.pipelineCache;
     if (!m->device.init(deviceDesc)) return false;
     m->cullPipeline = m->device.createComputePipeline({{g_LightCullCS, sizeof(g_LightCullCS)}}); // empty where compute is not available
+#ifndef MKRHI_BACKEND_WEBGPU // its three storage buffer slots are taken (light clusters, probe volume)
+    m->autoExposureCs = m->device.createComputePipeline({{g_AutoExposureCS, sizeof(g_AutoExposureCS)}});
+#endif
 
     // Style presets: all three lighting models + the outline pipeline are built here (once during loading, so no unseen combination appears during play)
     mkrhi::PipelineDesc forward;
@@ -1493,6 +1520,8 @@ void Renderer::setShadows(const ShadowSettings& shadows) {
     if (!m) return;
     m->shadowSettings = shadows;
     m->shadowSettings.cascades = std::clamp<u32>(shadows.cascades, 1, kMaxShadowCascades);
+    m->shadowSettings.cascadeBlend = std::clamp(shadows.cascadeBlend, 0.0f, 0.5f);
+    m->shadowSettings.splitLambda = std::clamp(shadows.splitLambda, 0.0f, 1.0f);
     m->shadowSettings.size = std::clamp<u32>(shadows.size, 512, 4096);
     m->shadowSettings.distance = std::max(shadows.distance, 1.0f);
 }
@@ -1953,6 +1982,8 @@ void Renderer::Impl::applyQuality() {
     ssaoGtaoOn = false;
     shadowSettings.sunSoftness = 0.0f;
     if (quality == 0) {
+        shadowSettings.cascadeBlend = 0.0f;
+        shadowSettings.smoothFilter = false;
         taa = ssao = contact = shafts = false;
         shadowSettings.localSlots = 0;
         shadowSettings.size = std::max<u32>(512, shadowSettings.size / 2);
@@ -1982,6 +2013,8 @@ void Renderer::setProbeGi(bool enabled, Vec3 center, Vec3 halfExtent, u32 probes
     m->giBlend = std::clamp(blend, 0.02f, 1.0f);
     if (m->giOn && !m->inFrame) m->ensureGi();
 }
+
+bool Renderer::autoExposureSupported() const { return m && m->autoExposureCs; }
 
 bool Renderer::probeGiSupported() const { return softParticlesSupported() && m && m->giCs; }
 
@@ -2149,7 +2182,7 @@ void Renderer::Impl::computeCascades(const FrameParams& p, FrameConstants& fc) {
     if (!s.enabled || !viewNeedsShadow || !shadowPipeline) return;
     const u32 cascades = s.cascades, size = s.size;
     if (!shadowTarget || shadowTargetSize != size || shadowTargetCascades != cascades) {
-        shadowTarget = device.createDepthTarget(size * cascades, size);
+        shadowTarget = device.createDepthTarget(size * std::min(cascades, 2u), size * ((cascades + 1) / 2));
         sunShadowKey = 0;
         shadowTargetSize = size;
         shadowTargetCascades = cascades;
@@ -2164,14 +2197,24 @@ void Renderer::Impl::computeCascades(const FrameParams& p, FrameConstants& fc) {
         const Vec3 d = normalize(transformPoint(inv, {corners[i][0], corners[i][1], 1.0f}) - eye);
         rays[i] = d * (1.0f / std::max(dot(d, ahead), 1e-3f)); // movement per unit of forward distance
     }
-    const f32 splits[kMaxShadowCascades + 1] = {0.0f, cascades == 1 ? s.distance : s.distance * 0.25f, s.distance};
+    f32 splits[kMaxShadowCascades + 1] = {0.0f, cascades == 1 ? s.distance : s.distance * 0.25f, s.distance};
+    if (cascades > 2) { // between even and logarithmic (from 1 m)
+        for (u32 i = 1; i < cascades; ++i) {
+            const f32 t = static_cast<f32>(i) / static_cast<f32>(cascades);
+            const f32 even = s.distance * t, logarithmic = std::pow(s.distance, t);
+            splits[i] = even + (logarithmic - even) * s.splitLambda;
+        }
+        splits[cascades] = s.distance;
+    }
     const Vec3 toSun = normalize(p.sunDirection);
     const Vec3 up = std::abs(toSun.y) > 0.99f ? Vec3{0, 0, 1} : Vec3{0, 1, 0};
     const Mat4 lightView = lookAtLH({}, toSun * -1.0f, up); // looks along the light direction from the origin (position decided by the ortho box)
     for (u32 c = 0; c < cascades; ++c) {
         Vec3 points[8];
+        // With blending, a cascade is also read in the last part of the one before: its box starts there
+        const f32 start = c == 0 ? splits[0] : splits[c] - (splits[c] - splits[c - 1]) * s.cascadeBlend;
         for (u32 i = 0; i < 4; ++i) {
-            points[i] = eye + rays[i] * std::max(splits[c], 0.1f);
+            points[i] = eye + rays[i] * std::max(start, 0.1f);
             points[4 + i] = eye + rays[i] * splits[c + 1];
         }
         Vec3 center{};
@@ -2193,13 +2236,16 @@ void Renderer::Impl::computeCascades(const FrameParams& p, FrameConstants& fc) {
         ortho.m[3][2] = zFar / (zFar - zNear);
         ortho.m[3][3] = 1.0f;
         shadowViewProj[c] = lightView * ortho;
-        std::memcpy(fc.shadowViewProj[c], &shadowViewProj[c].m[0][0], sizeof(fc.shadowViewProj[c]));
-        fc.shadowSplits[2 + c] = texel;
+        std::memcpy(c < 2 ? fc.shadowViewProj[c] : fc.shadowViewProjFar[c - 2], &shadowViewProj[c].m[0][0], sizeof(fc.shadowViewProj[0]));
+        (c < 2 ? fc.shadowSplits[2 + c] : fc.shadowFar[c]) = texel;
     }
     const f32 fwd[4] = {ahead.x, ahead.y, ahead.z, 0.0f};
     std::memcpy(fc.shadowForward, fwd, sizeof(fwd));
     fc.shadowSplits[0] = splits[1];
     fc.shadowSplits[1] = s.distance;
+    if (cascades > 2) fc.shadowFar[0] = splits[2], fc.shadowFar[1] = splits[3];
+    fc.shadowFilter[0] = s.cascadeBlend;
+    fc.shadowFilter[1] = s.smoothFilter ? 1.0f : 0.0f;
     fc.shadow[0] = device.textureIndex(device.renderTargetTexture(shadowTarget));
     fc.shadow[1] = cascades;
     fc.shadow[2] = size;
@@ -2399,7 +2445,7 @@ void Renderer::drawShadows(const DrawList& list) {
         cmd.setPipeline(m->shadowPipeline);
         const f32 size = static_cast<f32>(m->shadowTargetSize);
         for (u32 c = 0; c < m->shadowCascades; ++c) {
-            cmd.setViewport(size * static_cast<f32>(c), 0.0f, size, size);
+            cmd.setViewport(size * static_cast<f32>(c % 2), size * static_cast<f32>(c / 2), size, size);
             drawCasters(Frustum::fromViewProj(m->shadowViewProj[c]), m->shadowFrameOffsets[c]);
         }
         cmd.endTarget(m->shadowTarget);
@@ -2745,6 +2791,9 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         std::memcpy(fc.shadowSplits, mainShadowFc.shadowSplits, sizeof(fc.shadowSplits));
         std::memcpy(fc.shadow, mainShadowFc.shadow, sizeof(fc.shadow));
         std::memcpy(fc.shadowOrigin, mainShadowFc.shadowOrigin, sizeof(fc.shadowOrigin));
+        std::memcpy(fc.shadowViewProjFar, mainShadowFc.shadowViewProjFar, sizeof(fc.shadowViewProjFar));
+        std::memcpy(fc.shadowFar, mainShadowFc.shadowFar, sizeof(fc.shadowFar));
+        std::memcpy(fc.shadowFilter, mainShadowFc.shadowFilter, sizeof(fc.shadowFilter));
     }
     fc.materials[0] = static_cast<u32>(materialOffset);
     fc.materials[1] = static_cast<u32>(materials.size());
@@ -2983,8 +3032,9 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     const f32 effects[4] = {postOptions.filmGrain ? std::clamp(post.grain, 0.0f, 1.0f) : 0.0f,
                             postOptions.chromaticAberration ? std::clamp(post.chromaticAberration, 0.0f, 0.1f) : 0.0f,
                             std::fmod(time, 64.0f), std::clamp(resolution.sharpness, 0.0f, 1.0f)};
+    const bool metered = &chain == &mainChain && autoExposureOn && post.autoExposure && tone;
     const u32 flags = (tone ? kPostToneMap | kPostDither | (postOptions.antiAliasing ? kPostFxaa : 0u) | (post.punchy ? kPostPunchy : 0u) : 0u) |
-                      (sharpen ? kPostSharpen : 0u);
+                      (sharpen ? kPostSharpen : 0u) | (metered ? kPostAutoExposure : 0u);
     const u32 postTextures[4] = {bloomReady ? device.textureIndex(device.renderTargetTexture(chain.bloom[0])) : kNoTexture,
                              tone && (lut != 0 || postOptions.colorBlind != ColorBlindMode::Off) ? device.textureIndex(luts[lut].texture)
                                                                                                  : kNoTexture,
@@ -2992,6 +3042,10 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     const f32 bloomColor[4] = {post.bloomTint.x, post.bloomTint.y, post.bloomTint.z, std::max(post.bloomThreshold, 0.0f)};
     const f32 sceneSize[4] = {w, h, scale / w, scale / h};
     if (!output && tone && hdrFrame()) pc.display[0] = std::max(hdrPeak() / hdr.paperWhite, 1.0f);
+    if (metered) {
+        pc.display[1] = static_cast<f32>(device.bufferIndex(autoExposureBuffer));
+        pc.display[2] = static_cast<f32>(view * kAutoExposureBytes);
+    }
     chain.exposureScale = exposure[0];
     chain.sampleScale = scale;
     std::memcpy(pc.exposure, exposure, sizeof(exposure));
@@ -3068,6 +3122,39 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     stats.drawCalls += 1;
     if (output) cmd.endTarget(output);
     if (timed) endPass();
+}
+
+// Before the post pass of a main view: moves its exposure toward the scene's (compute, outside the render passes)
+void Renderer::Impl::meterExposure(const PostParams& post, const f32 rect[4], f32 scale) {
+    autoExposureOn = false;
+    if (!post.autoExposure || !post.toneMapping || !autoExposureCs) return;
+    if (!autoExposureBuffer) autoExposureBuffer = device.createStorageBuffer(static_cast<u64>(kMaxViews) * kAutoExposureBytes);
+    if (!autoExposureBuffer) return;
+    mkrhi::CommandList& cmd = device.cmd();
+    const bool reset = exposureFrame[view] == 0 || exposureFrame[view] + 1 != frameSerial;
+    const f32 dt = reset || photoFrame ? 0.0f : std::clamp(sceneParams.time - exposureTime[view], 0.0f, 1.0f);
+    exposureFrame[view] = frameSerial;
+    exposureTime[view] = sceneParams.time;
+    const f32 w = static_cast<f32>(mainChain.width), h = static_cast<f32>(mainChain.height);
+    AutoExposurePush push;
+    push.source = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
+    push.outBuffer = device.storageBufferIndex(autoExposureBuffer);
+    push.offset = view * kAutoExposureBytes;
+    push.reset = reset ? 1u : 0u;
+    push.region[0] = rect[0] * scale / w, push.region[1] = rect[1] * scale / h;
+    push.region[2] = (rect[0] + std::max(1.0f, rect[2] * scale)) / w, push.region[3] = (rect[1] + std::max(1.0f, rect[3] * scale)) / h;
+    push.minEv = std::min(post.autoExposureMin, post.autoExposureMax);
+    push.maxEv = post.autoExposureMax;
+    push.blendBright = 1.0f - std::exp(-std::max(post.autoExposureSpeedBright, 0.0f) * dt);
+    push.blendDark = 1.0f - std::exp(-std::max(post.autoExposureSpeedDark, 0.0f) * dt);
+    push.low = std::clamp(post.autoExposureLow, 0.0f, 0.99f);
+    push.high = std::clamp(post.autoExposureHigh, push.low, 1.0f);
+    cmd.bufferBarrier(autoExposureBuffer, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+    cmd.setPipeline(autoExposureCs);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.dispatch(1, 1, 1);
+    cmd.bufferBarrier(autoExposureBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+    autoExposureOn = true;
 }
 
 void Renderer::Impl::resolveScene() {
@@ -3289,6 +3376,7 @@ void Renderer::Impl::resolveScene() {
     }
     PostParams post = sceneParams.post;
     if (debugView != DebugView::None) post.toneMapping = false; // view modes keep colors as is
+    meterExposure(post, sceneViewport, sceneScale);
     if (photoFrame && photoTarget) {
         const f32 rect[4] = {sceneViewport[0] * sceneScale, sceneViewport[1] * sceneScale, sceneViewport[2] * sceneScale, sceneViewport[3] * sceneScale};
         runPost(mainChain, post, rect, photoTarget, false, sceneParams.time, 1.0f);

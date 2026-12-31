@@ -828,6 +828,9 @@ Saved in MkRender's user folder, under captures = MkRender 사용자 폴더의 c
 Saved in the project's art/captures folder = 프로젝트의 art/captures 폴더에 저장해요
 
 # Terrain and foliage tools
+Hole = 구멍 뚫기
+Cuts a hole through the ground, for caves and tunnels; Shift fills it again = 동굴이나 터널용으로 땅에 구멍을 뚫어요. Shift는 다시 메우기
+Left drag cuts a hole (Shift fills it); Ctrl+Z undoes a stroke = 왼쪽 드래그로 구멍을 뚫어요(Shift는 메우기). Ctrl+Z로 한 획을 되돌려요
 Erode = 침식
 Rain wears slopes into gullies and leaves the soil lower down = 빗물이 비탈에 골을 파고 흙을 아래에 쌓아요
 Stamp = 도장 찍기
@@ -894,3 +897,7 @@ Add capsule = 캡슐 추가
 Undo collision change = 충돌 변경 되돌리기
 Show collision shapes = 충돌 모양 보기
 %s stayed where it was: there is one at the new place already = 새 위치에 이미 파일이 있어 %s 파일은 그대로 두었어요
+(the model's own) = (모델 그대로)
+Material name = 머티리얼 이름
+%s has no named materials = %s에는 이름 있는 머티리얼이 없어요
+A material of any model replaces the model's materials, in the view and in the game = 다른 모델의 머티리얼 하나로 이 모델의 머티리얼을 바꿔요. 뷰와 게임에 똑같이 보여요

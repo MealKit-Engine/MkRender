@@ -645,7 +645,12 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
             if (!data->nodes[i].parent) loader.node(&data->nodes[i]);
     }
     if (out.mesh.indices.empty()) out.mesh = out.pieces; // it stands as all its pieces together
+    // Materials no mesh uses go along too, after the used ones: another model can take them (the object's `material` field)
+    for (cgltf_size i = 0; i < data->materials_count; ++i)
+        if (std::find(loader.materials.begin(), loader.materials.end(), &data->materials[i]) == loader.materials.end())
+            loader.materials.push_back(&data->materials[i]);
     for (const cgltf_material* m : loader.materials) {
+        out.gltfNames.push_back(m && m->name ? m->name : "");
         MaterialData md;
         std::string name = "(default)";
         if (m) {

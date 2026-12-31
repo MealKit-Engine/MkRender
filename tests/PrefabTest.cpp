@@ -297,6 +297,17 @@ void testWriteFindings() {
     CHECK(!writeFindings(project, lamp, writePrefab(self.entities)).empty()); // it would hold itself
     CHECK(mkcontract::writeFile(project + "/build/editor/kinds.txt", "@format object-kinds 1\nkind solid\nkind decoration\nkind point_light\n"));
     CHECK(has(scene, with(good, "kind solid", "kind sloid"), "sloid", false));
+    // The `material` field: "<model file>.glb#<name>" on any kind, and its file has to be there
+    std::string name;
+    CHECK(materialFile("models/paint.glb#red #2", &name) == "models/paint.glb" && name == "red #2" && materialFile("wood").empty());
+    Scene painted = s;
+    painted.entities.back().setField("material", "models/box.glb#red");
+    painted.entities.back().setField("anim", "idle");
+    CHECK(!has(scene, writeScene(painted), "material", false) && !has(scene, writeScene(painted), "has no field anim", false));
+    painted.entities.back().setField("material", "models/none.glb#red");
+    CHECK(has(scene, writeScene(painted), "models/none.glb", false));
+    painted.entities.back().setField("material", "red");
+    CHECK(has(scene, writeScene(painted), "<material name>", false));
     std::filesystem::remove_all(project, ec);
 }
 

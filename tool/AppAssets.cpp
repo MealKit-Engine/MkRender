@@ -284,7 +284,7 @@ void App::findUses(const std::string& path) {
     m_selection.clear();
     for (const Entity& e : m_scene.entities) {
         bool used = e.model == path || e.prefab.file == path;
-        for (const auto& [key, value] : e.fields) used |= value == path;
+        for (const auto& [key, value] : e.fields) used |= value == path || materialFile(value) == path;
         if (used) m_selection.push_back(e.id);
     }
     m_selected = m_selection.empty() ? 0 : m_selection.back();

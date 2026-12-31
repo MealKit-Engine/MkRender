@@ -512,6 +512,7 @@ private:
     // Distance to e's surface, -1 if missed: a model's triangles, terrain heights, the box of everything else. posed: a skinned model
     // as its animation shows it now, else its box
     f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false, Vec3* normal = nullptr); // normal: of the surface, towards the eye
+    void drawMaterialPicker(Entity& e, const std::string& model); // the Inspector's `material` rows
     const std::vector<BoneMatrix>& posePalette(const Entity& e, const ModelEntry& model); // the skin as drawn now
     bool raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance, Vec3* normal = nullptr); // nearest solid surface (not markers, areas, scatter, sprites)
 
@@ -794,7 +795,7 @@ private:
     bool m_brushOn = false;
     int m_brush = 0; // TerrainBrush, or kBrushPaintLayer
     static constexpr int kBrushPaintLayer = 5;
-    static constexpr int kBrushErode = 6, kBrushStamp = 7; // editor only, not TerrainBrush values
+    static constexpr int kBrushErode = 6, kBrushStamp = 7, kBrushHole = 8; // editor only, not TerrainBrush values
     StampShape m_stampShape = StampShape::Hill;
     f32 m_stampHeight = 2.0f;
     u64 m_erodeSeed = 1;

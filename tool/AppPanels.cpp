@@ -188,6 +188,47 @@ mkkit::Property fieldProperty(const std::string& kind, const std::string& key, c
 
 } // namespace
 
+// The `material` field (view only): a material of any model file of the project replaces the model's materials
+void App::drawMaterialPicker(Entity& e, const std::string& model) {
+    if (findKindField(e.kind, "material")) return; // a game field of the same name
+    const std::string material = e.field("material");
+    std::string name;
+    const std::string file = materialFile(material, &name);
+    // The first material of a file that has a name, "" without one
+    const auto firstName = [this](const std::string& from) {
+        for (const std::string& n : m_assets.model(from).materialNames)
+            if (!n.empty()) return n;
+        return std::string();
+    };
+    form::label(tr("Material"));
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##material", material.empty() ? tr("(the model's own)") : file.empty() ? material.c_str() : file.c_str(), ImGuiComboFlags_HeightLarge)) {
+        static char search[64];
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##search", tr("Search"), search, sizeof(search));
+        if (ImGui::Selectable(tr("(the model's own)"), material.empty())) e.setField("material", "");
+        const std::string s = lower(search);
+        for (const std::string& m : m_assets.modelFiles())
+            if ((s.empty() || lower(m).find(s) != std::string::npos) && ImGui::Selectable(m.c_str(), m == file)) {
+                const std::string first = firstName(m);
+                if (first.empty()) say(trn("%s has no named materials"), m.c_str());
+                else e.setField("material", m + "#" + first);
+            }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("%s", tr("A material of any model replaces the model's materials, in the view and in the game"));
+    if (file.empty()) return;
+    form::label(tr("Material name"));
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##materialName", name.c_str())) {
+        for (const std::string& n : m_assets.model(file).materialNames)
+            if (!n.empty() && ImGui::Selectable(n.c_str(), n == name)) e.setField("material", file + "#" + n);
+        ImGui::EndCombo();
+    }
+    if (const std::string problem = m_assets.materialError(model, e.field("material")); !problem.empty()) ImGui::TextColored(mkkit::danger(), "%s", problem.c_str());
+}
+
 void App::drawFields(Entity& e) {
     int remove = -1;
     const float removeWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
@@ -435,8 +476,10 @@ void App::drawInspector() {
                     else ImGui::TextColored(mkkit::danger(), "%s", m.error.c_str());
                     for (const std::string& w : m.warnings) ImGui::TextDisabled("%s", w.c_str());
                     if (m.ok) drawCollisionSettings(e.model, m);
+                    drawMaterialPicker(e, e.model);
                 }
             }
+            if (e.is(kKindScatter) && !e.field("model").empty()) drawMaterialPicker(e, e.field("model"));
             f32 c[4];
             colorToFloats(e.color, c);
             row(tr("Color"));

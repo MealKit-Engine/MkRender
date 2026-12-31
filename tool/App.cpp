@@ -1281,14 +1281,14 @@ void App::swapBrushEdit(BrushEdit& edit) {
     }
 }
 
-void App::drawBrushOutline(const Heightmap* map, Vec3 center, Vec3 size, u32 color) {
+void App::drawBrushOutline(const Heightmap* map, Vec3 center, Vec3 size, u32 color) { // over holes too
     ImVec2 points[48];
     int count = 0;
     for (int i = 0; i < 48; ++i) {
         const f32 a = static_cast<f32>(i) * (6.2831853f / 48.0f);
         Vec3 p = m_brushPoint + Vec3{std::cos(a) * m_brushRadius, 0.0f, std::sin(a) * m_brushRadius};
         f32 y = p.y;
-        if (map && terrainHeightAt(*map, center, size, p.x, p.z, &y)) p.y = y;
+        if (map && terrainHeightAt(*map, center, size, p.x, p.z, &y, true)) p.y = y;
         f32 x, sy;
         if (project(p, x, sy)) points[count++] = {x, sy};
     }
@@ -1316,7 +1316,8 @@ bool App::brushInput(bool free) {
     if (painting && splatPath.empty()) return false; // the inspector makes the file first
     if (free) {
         f32 t = -1.0f;
-        if (terrain) t = raycastTerrain(*map, w.position, w.scale, eye, dir, 1e5f);
+        // The hole brush points at holes too, to fill them
+        if (terrain) t = raycastTerrain(*map, w.position, w.scale, eye, dir, 1e5f, m_brush == kBrushHole);
         else if (!raySurface(eye, dir, e.id, t)) t = -1.0f;
         if (t >= 0.0f) {
             m_brushHit = true;
@@ -1340,6 +1341,8 @@ bool App::brushInput(bool free) {
         }
     }
     if (!m_brushStroke && mouseClicked && m_brushHit && !io.KeyAlt) {
+        // A session's ops carry heights only (MealKit-Contract "Co-edit ops")
+        if (terrain && m_brush == kBrushHole && coeditBlocks("The hole brush")) return true;
         m_brushStroke = true;
         m_brushAcc = 0.0f;
         m_strokeBefore = {};
@@ -1508,6 +1511,7 @@ void App::drawBrushInspector(Entity& e) {
     }
     checkbox(tr("Brush (B)"), &m_brushOn);
     ImGui::SetItemTooltip("%s", terrain ? (m_brush == kBrushPaintLayer ? tr("Left drag paints the layer (Shift paints layer 1 back); slopes and low ground add rock and wet mud by themselves")
+                                           : m_brush == kBrushHole ? tr("Left drag cuts a hole (Shift fills it); Ctrl+Z undoes a stroke")
                                                                       : tr("Left drag paints; Flatten keeps the height under the stroke start; Ctrl+Z undoes a stroke"))
                                         : tr("Left drag paints onto terrain and floors (Shift erases); density and sizes are fields below"));
     if (!terrain) {
@@ -1538,8 +1542,9 @@ void App::drawBrushInspector(Entity& e) {
             {kIconNoise, tr("Noise"), tr("Adds small random bumps")},
             {kIconPaint, tr("Paint layer"), tr("Paints one of the material layers; Shift paints layer 1 back")},
             {kIconErode, tr("Erode"), tr("Rain wears slopes into gullies and leaves the soil lower down")},
-            {kIconStamp, tr("Stamp"), tr("A click adds a whole shape; Shift turns it upside down")}};
-        for (int i = 0; i < 8; ++i) {
+            {kIconStamp, tr("Stamp"), tr("A click adds a whole shape; Shift turns it upside down")},
+            {kIconHole, tr("Hole"), tr("Cuts a hole through the ground, for caves and tunnels; Shift fills it again")}};
+        for (int i = 0; i < 9; ++i) {
             if (i) form::sameLineIfFits(ImGui::GetFrameHeight());
             if (iconButton(brushes[i].glyph, brushes[i].name, brushes[i].about, m_brush == i)) m_brush = i;
         }
@@ -1575,7 +1580,7 @@ void App::drawBrushInspector(Entity& e) {
     }
     row(tr("Radius (m)"));
     form::slider("##bradius", &m_brushRadius, 0.5f, 64.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
-    if (!(terrain && m_brush == kBrushStamp)) {
+    if (!(terrain && (m_brush == kBrushStamp || m_brush == kBrushHole))) {
         row(tr("Strength"));
         form::slider("##bstrength", &m_brushStrength, 0.01f, 1.0f, "%.2f");
     }

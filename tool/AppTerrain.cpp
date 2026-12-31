@@ -7,6 +7,7 @@ using namespace detail;
 
 SampleRect App::terrainBrushStep(Heightmap& map, const Transform& w, f32 dt) {
     if (m_brush == kBrushStamp) return {}; // placed once, when the stroke starts
+    if (m_brush == kBrushHole) return paintHoles(map, w.position, w.scale, m_brushPoint, m_brushRadius, ImGui::GetIO().KeyShift);
     if (m_brush == kBrushErode)
         return erodeBrush(map, w.position, w.scale, m_brushPoint, m_brushRadius,
                           erosionDroplets(map, w.scale, m_brushRadius, m_brushStrength, dt), m_erodeSeed);

@@ -558,7 +558,9 @@ void App::addScene(DrawList& list) {
         if (e.is(kKindScatter)) {
             const std::string model = e.field("model"), file = e.field("file");
             if (model.empty() || file.empty()) continue;
-            const ModelEntry& m = m_assets.model(model);
+            const std::string material = e.field("material");
+            const ModelEntry& m = m_assets.model(model, material);
+            if (const std::string problem = m_assets.materialError(model, material); !problem.empty()) reportProblem("Scatter " + e.name + ": " + problem);
             const ScatterEntry& sc = m_assets.scatter(file);
             if (!m.ok || !sc.error.empty()) {
                 const std::string problem = !m.ok ? model + ": " + m.error : sc.error;
@@ -623,7 +625,9 @@ void App::addScene(DrawList& list) {
         }
         MeshId mesh = m_assets.box();
         if (!e.model.empty()) {
-            const ModelEntry& m = m_assets.model(e.model);
+            const std::string material = e.field("material");
+            const ModelEntry& m = m_assets.model(e.model, material);
+            if (const std::string problem = m_assets.materialError(e.model, material); !problem.empty()) reportProblem("Object " + e.name + ": " + problem);
             if (m.ok && m.skinned()) {
                 const std::vector<BoneMatrix>& palette = posePalette(e, m);
                 inst.position = w.position;

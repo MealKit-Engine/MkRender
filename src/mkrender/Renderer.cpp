@@ -18,6 +18,11 @@
 #include "g_ForwardDebugPS.h"
 #endif
 #include "g_LightCullCS.h"
+#ifndef MKRHI_BACKEND_WEBGPU
+#include "g_ForwardCulledVS.h"
+#include "g_GpuCullCS.h"
+#include "g_OutlineCulledVS.h"
+#endif
 #include "g_ForwardMagicPS.h"
 #include "g_ForwardPbrPS.h"
 #include "g_ForwardToonPS.h"
@@ -140,6 +145,24 @@ struct FrameConstants {
 };
 static_assert(sizeof(FrameConstants) == 1056 && offsetof(FrameConstants, sky) == 1040 && offsetof(FrameConstants, shadowViewProjFar) == 880 && offsetof(FrameConstants, shadowFar) == 1008);
 static_assert(offsetof(FrameConstants, lights) == 480 && offsetof(FrameConstants, depthParams) == 672); // GpuParticles.hlsl reads them by offset
+
+// shaders/GpuCull.hlsl: push constants, a mesh's record and the frustum
+struct GpuCullPush {
+    u32 ring, mesh, planes, outBuffer, pass;
+};
+struct GpuCullRecord {
+    f32 bounds[4];
+    f32 margin;
+    u32 count, instances, picks;
+    u32 args, flags, blocks, outInstances;
+    u32 outPicks, indexCount, pad[2];
+};
+static_assert(sizeof(GpuCullRecord) == 64);
+struct GpuCullPlanes {
+    u32 count, pad[3];
+    f32 planes[6][4];
+};
+constexpr u32 kGpuCullArgsBytes = 5 * sizeof(u32);
 
 // Push constants of shaders/LightCull.hlsl (CullPush)
 struct CullPush {
@@ -749,6 +772,22 @@ struct Renderer::Impl {
     bool ensureClusterBuffer(u64 bytes);
     void dispatchLightCull();
     std::vector<u8> instancePicks;         // drawInstances work buffer (kInstancePickBytes per instance)
+
+    // GPU culling (setGpuCulling, shaders/GpuCull.hlsl): one storage buffer holds the draw arguments, the pass's work and the compacted
+    // instances and picks. The pipelines are made at the first setGpuCulling(true)
+    bool gpuCulling = false;
+    mkrhi::Pipeline gpuCullCs, forwardCulled[kLightingModelCount], forwardCulledTwo[kLightingModelCount], outlineCulled;
+    mkrhi::Buffer gpuCullBuffer;
+    u64 gpuCullBytes = 0;
+    struct GpuCulledMesh {
+        MeshId mesh;
+        const InstanceData* instances; // the caller's list, valid through DrawList::submit
+        GpuCullRecord record;
+    };
+    std::vector<GpuCulledMesh> gpuCulled; // the last culling pass's meshes
+    bool buildGpuCulling();
+    bool buildPicks(const GpuMesh& mesh, const InstanceData* instances, u32 count);
+    void noteVelocity(MeshId mesh, const InstanceData* instances, u32 count, u32 paletteOffset);
 
     // Sun shadows: one depth atlas, two cascades per row (cascade i at x = (i % 2) × size, y = (i / 2) × size)
     ShadowSettings shadowSettings;
@@ -1863,6 +1902,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
     if (m && m->giOn) m->ensureGi(); // outside a frame: the buffer and the face targets wait for the GPU
     if (!m || !m->mainChain.scene || !m->device.beginFrame()) return false;
     m->giList = nullptr;
+    m->gpuCulled.clear();
     m->overlayBegun = false;
     m->lastViews = m->view + 1;
     m->view = 0;
@@ -3649,16 +3689,8 @@ void Renderer::drawSkinned(MeshId meshId, const InstanceData& instance, const Bo
     m->prevPaletteOffset = m->vertexOffsets = ~0u;
 }
 
-void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 count, u32 paletteOffset) {
-    const u64 bytes = static_cast<u64>(count) * sizeof(InstanceData);
-    u64 offset = 0;
-    u8* cpu = device.allocUpload(bytes, kRingAlignment, &offset);
-    if (!cpu) {
-        warnOverflow(bytes);
-        return;
-    }
-    std::memcpy(cpu, instances, bytes);
-
+// The instances that move on their own, for the velocity pass of TAA and motion blur
+void Renderer::Impl::noteVelocity(MeshId meshId, const InstanceData* instances, u32 count, u32 paletteOffset) {
     const GpuMesh& mesh = meshes[meshId];
     const bool skinVelocity = mesh.skinned && prevPaletteOffset != ~0u; // a character with last frame's palette: its own motion, drawn with the skin velocity shader
     if ((taa || motionBlur) && !inOffscreen && !sceneResolved && ((!mesh.skinned && !mesh.blend) || skinVelocity) && velocityDraws.size() < kMaxVelocityDraws) {
@@ -3676,10 +3708,13 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
             }
         }
     }
+}
+
+// instancePicks for these instances. false: the frame has neither point lights nor probes, so the shaders read none
+bool Renderer::Impl::buildPicks(const GpuMesh& mesh, const InstanceData* instances, u32 count) {
     const f32 boundsScale = mesh.skinned ? DrawList::kSkinnedBoundsScale : 1.0f; // light selection (animation margin)
     // Per instance (Forward.hlsl transformVertex): the point lights and the reflection probe, picked here rather than in the vertex
     // shader (a loop over the probe table there doesn't compile on Adreno 6xx Vulkan 1.1 drivers)
-    u64 lightOffset = 0;
     if (!frameLights.empty() || !frameProbes.empty()) {
         instancePicks.assign(static_cast<size_t>(count) * kInstancePickBytes, 0xFF);
         // Reflection probe: the nearest one whose box holds the instance position, cube + 1 (0 = the sky reflection)
@@ -3731,6 +3766,23 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
             for (u32 k = 0; k < picked; ++k) instancePicks[static_cast<size_t>(i) * kInstancePickBytes + k] = static_cast<u8>(best[k].light);
         }
     }
+    return !frameLights.empty() || !frameProbes.empty();
+}
+
+void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 count, u32 paletteOffset) {
+    const u64 bytes = static_cast<u64>(count) * sizeof(InstanceData);
+    u64 offset = 0;
+    u8* cpu = device.allocUpload(bytes, kRingAlignment, &offset);
+    if (!cpu) {
+        warnOverflow(bytes);
+        return;
+    }
+    std::memcpy(cpu, instances, bytes);
+
+    const GpuMesh& mesh = meshes[meshId];
+    noteVelocity(meshId, instances, count, paletteOffset);
+    u64 lightOffset = 0;
+    buildPicks(mesh, instances, count);
     if (!frameLights.empty() || !frameProbes.empty()) {
         if (u8* dst = device.allocUpload(instancePicks.size(), kRingAlignment, &lightOffset)) {
             std::memcpy(dst, instancePicks.data(), instancePicks.size());
@@ -3800,6 +3852,179 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
     } else if (mesh.skinned || magicDrawn || twoSided || surfaceDrawn) {
         cmd.setPipeline(scenePipeline());
     }
+}
+
+bool Renderer::Impl::buildGpuCulling() {
+#ifdef MKRHI_BACKEND_WEBGPU
+    return false;
+#else
+    if (gpuCullCs) return true;
+    gpuCullCs = device.createComputePipeline({{g_GpuCullCS, sizeof(g_GpuCullCS)}});
+    if (!gpuCullCs) return false;
+    for (u32 i = 0; i < kLightingModelCount; ++i) {
+        mkrhi::PipelineDesc d = forwardDesc[i];
+        d.vs = {g_ForwardCulledVS, sizeof(g_ForwardCulledVS)};
+        forwardCulled[i] = device.createPipeline(d);
+        d.cullBack = false;
+        forwardCulledTwo[i] = device.createPipeline(d);
+    }
+    mkrhi::PipelineDesc d = outlineDesc;
+    d.vs = {g_OutlineCulledVS, sizeof(g_OutlineCulledVS)};
+    outlineCulled = device.createPipeline(d);
+    return true;
+#endif
+}
+
+void Renderer::setGpuCulling(bool enabled) {
+    if (m) m->gpuCulling = enabled && m->buildGpuCulling();
+}
+
+bool Renderer::gpuCullingSupported() const {
+#ifdef MKRHI_BACKEND_WEBGPU
+    return false; // its three storage buffers are taken (mkrhi createStorageBuffer)
+#else
+    return m && m->cullPipeline; // compute
+#endif
+}
+
+bool Renderer::gpuCulls(MeshId meshId) const {
+    if (!m || !m->gpuCulling || !m->inFrame || m->inOffscreen || m->sceneBound || m->debugView != DebugView::None || m->ssr || meshId >= m->meshes.size()) return false;
+    const GpuMesh& mesh = m->meshes[meshId];
+    if (mesh.skinned || mesh.blend || mesh.water) return false;
+    if (!m->surfaces.empty())
+        for (u16 i : mesh.materials)
+            if (m->materials[i].features >> 16) return false; // surface shaders have no vertex shader for the culled list
+    return true;
+}
+
+bool Renderer::cullOnGpu(const GpuCullMesh* meshes, u32 count) {
+    if (!m || !m->gpuCulling || !m->inFrame || m->inOffscreen || m->sceneBound || !count) return false;
+    const auto align16 = [](u64 v) { return (v + 15) & ~u64{15}; };
+    // Uploads the inputs and lays the output buffer out: arguments of every mesh first (gpuCullStats), then each mesh's ranges
+    m->gpuCulled.clear();
+    u64 size = align16(u64{count} * kGpuCullArgsBytes);
+    for (u32 i = 0; i < count; ++i) {
+        const GpuCullMesh& in = meshes[i];
+        const GpuMesh& mesh = m->meshes[in.mesh];
+        u64 instances = 0, picks = ~0u;
+        const u64 bytes = u64{in.count} * sizeof(InstanceData);
+        u8* cpu = m->device.allocUpload(bytes, kRingAlignment, &instances);
+        if (!cpu) {
+            m->warnOverflow(bytes);
+            return false;
+        }
+        std::memcpy(cpu, in.instances, bytes);
+        if (m->buildPicks(mesh, in.instances, in.count)) {
+            u8* dst = m->device.allocUpload(m->instancePicks.size(), kRingAlignment, &picks);
+            if (!dst) {
+                m->warnOverflow(m->instancePicks.size());
+                return false;
+            }
+            std::memcpy(dst, m->instancePicks.data(), m->instancePicks.size());
+        }
+        GpuCullRecord r{};
+        r.bounds[0] = mesh.bounds.center.x, r.bounds[1] = mesh.bounds.center.y, r.bounds[2] = mesh.bounds.center.z, r.bounds[3] = mesh.bounds.radius;
+        r.margin = mesh.bounds.margin;
+        r.count = in.count;
+        r.instances = static_cast<u32>(instances);
+        r.picks = static_cast<u32>(picks);
+        r.args = i * kGpuCullArgsBytes;
+        r.flags = static_cast<u32>(size);
+        size += align16(u64{in.count} * 4);
+        r.blocks = static_cast<u32>(size);
+        size += align16(u64{(in.count + 63) / 64} * 4);
+        r.outInstances = static_cast<u32>(size);
+        size += align16(bytes);
+        r.outPicks = static_cast<u32>(size);
+        size += align16(u64{in.count} * kInstancePickBytes);
+        r.indexCount = mesh.indexCount;
+        m->gpuCulled.push_back({in.mesh, in.instances, r});
+    }
+    GpuCullPlanes planes{};
+    planes.count = m->frustum.count;
+    std::memcpy(planes.planes, m->frustum.planes, sizeof(planes.planes));
+    u64 planesAt = 0, recordsAt = 0;
+    u8* planesCpu = m->device.allocUpload(sizeof(planes), kRingAlignment, &planesAt);
+    u8* recordsCpu = m->device.allocUpload(u64{count} * sizeof(GpuCullRecord), kRingAlignment, &recordsAt);
+    if (!planesCpu || !recordsCpu) {
+        m->warnOverflow(u64{count} * sizeof(GpuCullRecord));
+        m->gpuCulled.clear();
+        return false;
+    }
+    std::memcpy(planesCpu, &planes, sizeof(planes));
+    for (u32 i = 0; i < count; ++i) std::memcpy(recordsCpu + i * sizeof(GpuCullRecord), &m->gpuCulled[i].record, sizeof(GpuCullRecord));
+    if (!m->gpuCullBuffer || m->gpuCullBytes < size) {
+        const u64 grown = size + size / 2;
+        const mkrhi::Buffer fresh = m->device.createStorageBuffer(grown);
+        if (!fresh) {
+            m->gpuCulled.clear();
+            return false;
+        }
+        if (m->gpuCullBuffer) m->retiredClusterBuffers.push_back(m->gpuCullBuffer); // destroyed at the next beginFrame
+        m->gpuCullBuffer = fresh;
+        m->gpuCullBytes = grown;
+    }
+    mkrhi::CommandList& cmd = m->device.cmd();
+    m->endPass(); // the dispatches aren't part of the pass measured before (the shadows)
+    cmd.bufferBarrier(m->gpuCullBuffer, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+    cmd.setPipeline(m->gpuCullCs);
+    for (u32 pass = 0; pass < 4; ++pass) {
+        if (pass) cmd.uavBarrier();
+        for (u32 i = 0; i < count; ++i) {
+            const u32 blocks = (meshes[i].count + 63) / 64;
+            const GpuCullPush push{m->device.uploadBufferIndex(), static_cast<u32>(recordsAt + i * sizeof(GpuCullRecord)), static_cast<u32>(planesAt),
+                                   m->device.storageBufferIndex(m->gpuCullBuffer), pass};
+            cmd.pushConstants(&push, sizeof(push));
+            cmd.dispatch(pass == 1 ? (blocks + 63) / 64 : pass == 2 ? 1 : blocks, 1, 1);
+        }
+    }
+    cmd.bufferBarrier(m->gpuCullBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+    return true;
+}
+
+// drawMesh for a mesh of the culling pass: the same draws with the culled vertex shaders and indirect arguments
+void Renderer::drawGpuCulled(MeshId meshId) {
+    if (!m || !m->inFrame) return;
+    const auto culled = std::lower_bound(m->gpuCulled.begin(), m->gpuCulled.end(), meshId, // in mesh order (DrawList::submit)
+                                         [](const Impl::GpuCulledMesh& c, MeshId id) { return c.mesh < id; });
+    if (culled == m->gpuCulled.end() || culled->mesh != meshId) return;
+    m->ensureScene();
+    const GpuMesh& mesh = m->meshes[meshId];
+    const GpuCullRecord& r = culled->record;
+    m->noteVelocity(meshId, culled->instances, r.count, 0); // every moving instance: those outside the view cover no pixels
+    ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->frameOffset), r.outInstances, 0, r.outPicks};
+    push.paletteOffset = m->device.bufferIndex(m->gpuCullBuffer); // MK_GPU_CULLED reads there
+    push.highlight = m->highlight;
+    mesh.setBox(push);
+    mkrhi::CommandList& cmd = m->device.cmd();
+    const u32 lighting = static_cast<u32>(m->lighting);
+    cmd.setPipeline(mesh.doubleSided ? m->forwardCulledTwo[lighting] : m->forwardCulled[lighting]);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
+    cmd.setIndexBuffer(mesh.indexBuffer);
+    cmd.drawIndexedIndirect(m->gpuCullBuffer, r.args);
+    m->stats.drawCalls += 1;
+    m->stats.instances += r.count;
+    if (mesh.outline) {
+        cmd.setPipeline(m->outlineCulled);
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.drawIndexedIndirect(m->gpuCullBuffer, r.args);
+        m->stats.drawCalls += 1;
+    }
+    cmd.setPipeline(m->scenePipeline());
+}
+
+GpuCullStats Renderer::gpuCullStats() {
+    GpuCullStats stats;
+    if (!m || m->inFrame || m->gpuCulled.empty()) return stats;
+    std::vector<u32> args(m->gpuCulled.size() * 5);
+    if (!m->device.readBuffer(m->gpuCullBuffer, 0, args.data(), args.size() * sizeof(u32))) return stats;
+    for (size_t i = 0; i < m->gpuCulled.size(); ++i) {
+        stats.tested += m->gpuCulled[i].record.count;
+        stats.drawn += args[i * 5 + 1];
+        ++stats.meshes;
+    }
+    return stats;
 }
 
 void Renderer::drawParticles(const Particle* particles, u32 count) {

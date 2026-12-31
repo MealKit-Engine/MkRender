@@ -546,6 +546,17 @@ using mkrhi::queryGpu;
 
 // GPU passes: sections that split frame GPU time for measurement (per-pass GPU budgets).
 // Passes not yet present (shadow/post/VFX) start being measured by the renderer when those features arrive (0 until then)
+// One static mesh's instances for Renderer::cullOnGpu (DrawList::submit)
+struct GpuCullMesh {
+    MeshId mesh;
+    const InstanceData* instances;
+    u32 count;
+};
+// What the last GPU culling pass did: instances tested, instances inside the frustum (drawn), meshes drawn indirectly
+struct GpuCullStats {
+    u32 tested = 0, drawn = 0, meshes = 0;
+};
+
 enum class GpuPass : u8 { Opaque, Shadow, Post, Vfx, Ui, LightCull, Count };
 inline constexpr u32 kGpuPassCount = static_cast<u32>(GpuPass::Count);
 const char* gpuPassName(GpuPass pass); // "opaque", "shadow", ... (reports/logs, English)
@@ -664,6 +675,22 @@ public:
     const Frustum& frustum() const;
     const Mat4& viewProj() const; // of the view being drawn (occlusion culling)
     void addCulled(u32 count); // for stats (DrawList::submit)
+
+    // Opt-in (off by default, nothing changes while off): the main view's static instances are frustum culled by a compute pass, which writes
+    // a compacted instance list and the arguments of one indirect draw per mesh; the picture is the CPU path's. No occlusion culling on the GPU.
+    // Still drawn the CPU way: skinned, translucent and water meshes, meshes with a surface shader, and everything while a view mode or screen
+    // space reflections are on, the list has occluders, in the planar reflection and offscreen views. Every instance of a GPU culled mesh is
+    // uploaded each frame (64 bytes, +12 with point lights or probes), so more of the upload ring is used; RenderStats::instances counts them all.
+    // Shader hot reload does not rebuild the culled path's pipelines. Not on WebGPU
+    void setGpuCulling(bool enabled);
+    bool gpuCullingSupported() const;
+    // Waits for the GPU and reads the last culling pass's counts back (tests, statistics overlays that accept the stall): outside a frame only
+    GpuCullStats gpuCullStats();
+    // For DrawList::submit: whether the mesh's instances may go to the GPU now, the culling pass itself (before the first draw of the view;
+    // false = didn't run, draw them as usual; meshes in ascending MeshId), then each mesh's draw
+    bool gpuCulls(MeshId mesh) const;
+    bool cullOnGpu(const GpuCullMesh* meshes, u32 count);
+    void drawGpuCulled(MeshId mesh);
 
     // Uploads a sky HDRI environment to the GPU and returns an index (FrameParams::environment). Not deleted: the user (ModelCache) reuses the index for the same HDRI
     u32 createEnvironment(const EnvironmentData& data);

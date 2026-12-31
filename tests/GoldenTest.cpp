@@ -1121,6 +1121,96 @@ void destroyWindow(NativeWindow& window) {
 
 } // namespace
 
+namespace {
+
+// GPU culling (Renderer::setGpuCulling): every scene drawn the CPU way and then through the culling pass has to give the same pixels, and the
+// pass has to keep exactly the instances the CPU's frustum test keeps. A renderer of its own, so nothing the shots set lingers
+int checkGpuCulling(NativeWindow& window, const RendererDesc& desc) {
+    Renderer renderer;
+    if (!renderer.init(desc)) {
+        std::printf("FAIL gpu culling: init\n");
+        return 1;
+    }
+    if (!renderer.gpuCullingSupported()) {
+        std::printf("SKIP gpu culling: not on this backend\n");
+        renderer.shutdown();
+        return 0;
+    }
+    const SceneIds ids = makeScene(renderer);
+    int failures = 0;
+    DrawList list;
+    std::vector<PointLight> lights;
+    // Thousands of instances reaching far outside the view, in buckets larger than a block of the pass and larger than the sorted ones
+    const auto grid = [&ids](DrawList& l) {
+        const MeshId meshes[] = {ids.box, ids.ball, ids.toonBox, ids.quadTwo, ids.metalBall};
+        for (int z = 0; z < 40; ++z)
+            for (int x = 0; x < 40; ++x) {
+                const int k = z * 40 + x;
+                const f32 size = 0.3f + 0.05f * static_cast<f32>(k % 7);
+                l.add(meshes[(k * 7 + k / 40) % 5], {{static_cast<f32>(x - 20) * 1.1f, 0.3f + 0.1f * static_cast<f32>(k % 4), static_cast<f32>(z - 20) * 1.1f},
+                                                    rgba(90 + k % 160, 220 - k % 130, 120 + k % 90), axisAngle({0, 1, 0}, 0.1f * static_cast<f32>(k)),
+                                                    {size, size * (1.0f + 0.3f * static_cast<f32>(k % 3)), size}});
+            }
+    };
+    struct Case {
+        const char* name;
+        LightingModel lighting;
+        u32 extraLights;
+        bool big, moving, occluder; // the grid (else the usual scene); motion blur over moving instances; an occluder (the CPU path stays)
+    };
+    const Case cases[] = {{"usual scene", LightingModel::Pbr, 0, false, false, false}, {"grid", LightingModel::Pbr, 0, true, false, false},
+                          {"grid with 40 lights", LightingModel::Pbr, 40, true, false, false}, {"grid toon outlines", LightingModel::Toon, 0, true, false, false},
+                          {"moving instances, motion blur", LightingModel::Pbr, 0, false, true, false}, {"with an occluder", LightingModel::Pbr, 0, true, false, true}};
+    for (const Case& c : cases) {
+        const Shot shot{"gpu_culling", c.lighting, false, DebugView{}, false, false, false, false, false, c.extraLights};
+        renderer.setLightingModel(c.lighting);
+        renderer.setMotionBlur(c.moving, 1.0f, 20.0f);
+        Image images[2];
+        GpuCullStats stats[2];
+        size_t total = 0, inside = 0;
+        for (int gpu = 0; gpu < 2; ++gpu) {
+            renderer.setGpuCulling(gpu == 1);
+            for (int frame = 0; frame < 3; ++frame) {
+                pumpMessages(window);
+                list.clear();
+                if (c.big) grid(list);
+                else fill3d(list, ids, false);
+                if (c.moving) {
+                    InstanceData inst{{0.0f, 1.6f, 0.0f}, rgba(250, 210, 60), {}, {0.7f, 0.7f, 0.7f}};
+                    setPreviousTransform(inst, {-0.5f, 1.6f, 0.0f}, {});
+                    list.add(ids.box, inst);
+                }
+                if (c.occluder) list.addOccluder({{0.0f, -3.0f, 0.0f}, 0u, {}, {1, 1, 1}}); // in view, under everything: hides nothing that is drawn
+                if (!renderer.beginFrame(frameFor(shot, lights))) continue;
+                if (gpu && frame == 2) {
+                    CullScratch cpu;
+                    cullInstances(renderer, list.buckets(), list.buckets().size(), renderer.frustum(), [&](size_t mesh) { return renderer.meshBounds(static_cast<MeshId>(mesh)); }, cpu);
+                    for (size_t mesh = 0; mesh < list.buckets().size(); ++mesh) total += list.buckets()[mesh].size(), inside += cpu.visible[mesh].size();
+                }
+                list.submit(renderer);
+                renderer.beginOverlay();
+                if (frame == 2) renderer.requestCapture([](const Image& image, void* user) { *static_cast<Image*>(user) = image; }, &images[gpu]);
+                renderer.endFrame();
+            }
+            renderer.waitIdle();
+            stats[gpu] = renderer.gpuCullStats();
+        }
+        size_t off = 0;
+        for (size_t i = 0; i < images[0].rgba.size() && i < images[1].rgba.size(); ++i) off += images[0].rgba[i] != images[1].rgba[i] ? 1 : 0;
+        const bool same = !images[0].rgba.empty() && images[0].rgba.size() == images[1].rgba.size() && off == 0;
+        // The occluder case stays on the CPU: the pass must not have run
+        const bool counts = stats[0].meshes == 0 &&
+                            (c.occluder ? stats[1].meshes == 0 : stats[1].meshes > 0 && stats[1].tested == total && stats[1].drawn == inside && inside > 0 && (!c.big || inside < total));
+        std::printf("%s gpu culling, %s: %zu bytes differ from the CPU path; %u meshes, %u instances tested, %u drawn, %u culled (CPU: %zu of %zu inside)\n",
+                    same && counts ? "OK  " : "FAIL", c.name, off, stats[1].meshes, stats[1].tested, stats[1].drawn, stats[1].tested - stats[1].drawn, inside, total);
+        failures += same && counts ? 0 : 1;
+    }
+    renderer.shutdown();
+    return failures;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     const bool update = argc > 1 && std::strcmp(argv[1], "--update") == 0;
     const std::vector<std::string> only(argv + std::min(argc, update ? 2 : 1), argv + argc); // shot names: only these
@@ -2098,6 +2188,7 @@ int main(int argc, char** argv) {
         check(std::abs(off - usual) < 0.5, "off again, the picture is the usual one", off, usual);
     }
     renderer.shutdown();
+    if (only.empty() || std::find(only.begin(), only.end(), "gpu_culling") != only.end()) failures += checkGpuCulling(window, desc);
     destroyWindow(window);
     std::printf("%s: %d shots, %d failures%s\n", failures ? "FAIL" : "OK", static_cast<int>(sizeof(kShots) / sizeof(kShots[0])), failures,
                 failures && !update ? (" (images in " + outDir.string() + ")").c_str() : "");

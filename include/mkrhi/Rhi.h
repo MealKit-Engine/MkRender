@@ -279,6 +279,9 @@ public:
     void setIndexBuffer(Buffer buffer);
     void drawIndexed(u32 indexCount, u32 instanceCount);
     void draw(u32 vertexCount, u32 instanceCount);
+    // drawIndexed with its arguments read from a storage buffer (in the ShaderRead state) at offset (4-byte aligned): five u32, indexCount,
+    // instanceCount, firstIndex, vertexOffset, firstInstance. firstInstance must be 0 (not every device takes another value)
+    void drawIndexedIndirect(Buffer args, u64 offset);
     void textureBarrier(Texture texture, TextureState before, TextureState after);
     // Textures (textureIndex values; kNoTexture-like ~0u and pooled ones are skipped) the next draws and dispatches may read that a
     // WebGPU texture pool doesn't hold: render targets, storage textures, other formats and sizes. WebGPU binds at most two 2D

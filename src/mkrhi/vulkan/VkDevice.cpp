@@ -1159,7 +1159,8 @@ Buffer Device::createStorageBuffer(u64 bytes) {
     entry.bytes = bytes;
     VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bci.size = bytes;
-    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     VmaAllocationCreateInfo aci{};
     aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     VK(vmaCreateBuffer(m->allocator, &bci, &aci, &entry.buffer, &entry.allocation, nullptr));
@@ -2183,6 +2184,11 @@ void CommandList::setIndexBuffer(Buffer buffer) {
 
 void CommandList::drawIndexed(u32 indexCount, u32 instanceCount) {
     vkCmdDrawIndexed(m_device->impl()->current(), indexCount, instanceCount, 0, 0, 0);
+}
+
+void CommandList::drawIndexedIndirect(Buffer args, u64 offset) {
+    Device::Impl* m = m_device->impl();
+    vkCmdDrawIndexedIndirect(m->current(), m->buffers[args.id - 1].buffer, offset, 1, sizeof(VkDrawIndexedIndirectCommand));
 }
 
 void CommandList::draw(u32 vertexCount, u32 instanceCount) {

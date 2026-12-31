@@ -113,6 +113,7 @@ struct Device::Impl {
     u64 uploadLimit = 0;
 
     ComPtr<ID3D12RootSignature> rootSignature; // shared by all pipelines
+    ComPtr<ID3D12CommandSignature> drawIndexedSignature; // CommandList::drawIndexedIndirect
     struct BufferEntry {
         GpuResource resource;
         u64 bytes = 0;

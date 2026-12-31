@@ -25,7 +25,7 @@ Not covered yet and not scheduled: viewing the scene through a cutscene with no 
 What the scene editor and the renderer still lack next to the Unreal and Unity level editors, from a read of the code. **Only the lines marked "decided" are decided** (engine `docs/DECISIONS.md` 2026-12-25): pick the others before work starts. The rules for every line and the order between the tools are in the engine's `docs/ROADMAP.md` "Suite tools at commercial level"; "row first" means an engine `docs/DECISIONS.md` row decided with the user. Items of section 4 are not repeated.
 
 - [ ] **RD1 to RD4, leftovers**: decals and playing particles in the view (RD1; both come from the running game's events), a color LUT per area (RD4: two LUTs would have to be blended in the post pass).
-- [ ] **RD5. Terrain and foliage**: holes, more than 4 layers, terrain LOD in the tool; scatter aligned to the ground, several models per layer (alignment needs a scene format change). Meshes along a `path` are placed as separate objects (Place along path): one mesh bent along the curve is not covered.
+- [ ] **RD5. Terrain and foliage**: holes cut in a co-edit session (needs a MealKit-Contract op), more than 4 layers, terrain LOD in the tool; scatter aligned to the ground, several models per layer (alignment needs a scene format change). Meshes along a `path` are placed as separate objects (Place along path): one mesh bent along the curve is not covered.
 - [ ] **RD6. Materials and assets**: subgraphs, instances with their own parameters, a material library; import settings per texture and model; tags in the asset browser (references: engine ROADMAP CON2).
 - [ ] **RD7. Animation view**: attach points saved with a model or clip (row first: the engine has no format for them; the window previews a model held at a joint without saving); several skins per model and more than 64 joints. Morph targets are the engine's G20.
 - [ ] **RD8. Baking**: lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
@@ -39,7 +39,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 The user asked for MkRender to reach a commercial engine's level in three stages, in this order: Godot, then Unity, then Unreal. Work a stage through before starting the next. This picks the order of the lines above; lines marked "row first" still need their decision. Modeling, camera moves and animation keys stay in Blender (decided). The graphics lines are kept by the graphics work and are only listed here.
 
 ### Stage 1: Godot level
-- [ ] **Editor**: import settings (RD6); attach points saved (RD7, row first); terrain holes and more than 4 layers (RD5).
+- [ ] **Editor**: import settings (RD6); attach points saved (RD7, row first); more than 4 terrain layers (RD5); a New cutscene button and a project settings panel for the graphics settings (both needed hand-edited files when the sample level was made).
 - [x] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling (edge and temporal, 0.43.0), probe blending (0.43.0).
 - Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.
 

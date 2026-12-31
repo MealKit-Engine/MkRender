@@ -795,7 +795,7 @@ private:
     bool m_brushOn = false;
     int m_brush = 0; // TerrainBrush, or kBrushPaintLayer
     static constexpr int kBrushPaintLayer = 5;
-    static constexpr int kBrushErode = 6, kBrushStamp = 7; // editor only, not TerrainBrush values
+    static constexpr int kBrushErode = 6, kBrushStamp = 7, kBrushHole = 8; // editor only, not TerrainBrush values
     StampShape m_stampShape = StampShape::Hill;
     f32 m_stampHeight = 2.0f;
     u64 m_erodeSeed = 1;

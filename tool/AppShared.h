@@ -101,6 +101,7 @@ inline constexpr const char* kIconSmooth = "\xEF\xA3\xBA";  // blur
 inline constexpr const char* kIconNoise = "\xEE\x91\x99";   // data_scatter
 inline constexpr const char* kIconErode = "\xEF\xA2\x87"; // weather_rain
 inline constexpr const char* kIconStamp = "\xEF\x9A\xAD"; // shapes
+inline constexpr const char* kIconHole = "\xEE\x8C\xBD";  // circle_off
 inline constexpr const char* kIconPaint = "\xEF\x96\x92";   // paint_brush
 inline constexpr const char* kIconSnap = "\xEE\x9B\x84";    // grid_dots
 

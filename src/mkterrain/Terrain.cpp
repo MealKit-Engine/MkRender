@@ -96,7 +96,9 @@ Heightmap flatHeightmap(u32 size, u16 value) {
 
 bool decodeHeightmap(const u8* png, size_t bytes, Heightmap& out, std::string& error) {
     int w = 0, h = 0, channels = 0;
-    stbi_us* pixels = stbi_load_16_from_memory(png, static_cast<int>(bytes), &w, &h, &channels, 1);
+    // Gray + alpha carries the holes; every other kind is read as one channel
+    const bool alpha = stbi_info_from_memory(png, static_cast<int>(bytes), &w, &h, &channels) && channels == 2;
+    stbi_us* pixels = stbi_load_16_from_memory(png, static_cast<int>(bytes), &w, &h, &channels, alpha ? 2 : 1);
     if (!pixels) {
         error = std::string("not a readable PNG (") + stbi_failure_reason() + ")";
         return false;
@@ -109,17 +111,28 @@ bool decodeHeightmap(const u8* png, size_t bytes, Heightmap& out, std::string& e
     }
     out.size = static_cast<u32>(w);
     out.samples.resize(static_cast<size_t>(w) * w);
-    for (int row = 0; row < h; ++row) // image top row = +z edge
-        std::memcpy(&out.samples[static_cast<size_t>(h - 1 - row) * w], pixels + static_cast<size_t>(row) * w,
-                    sizeof(u16) * w);
+    out.holes.clear();
+    const size_t step = alpha ? 2 : 1;
+    bool anyHole = false;
+    std::vector<u8> holes(alpha ? out.samples.size() : 0);
+    for (int row = 0; row < h; ++row) { // image top row = +z edge
+        const size_t to = static_cast<size_t>(h - 1 - row) * w;
+        for (int x = 0; x < w; ++x) {
+            const stbi_us* p = pixels + (static_cast<size_t>(row) * w + x) * step;
+            out.samples[to + x] = p[0];
+            if (alpha && p[1] == 0) holes[to + x] = 1, anyHole = true;
+        }
+    }
+    if (anyHole) out.holes = std::move(holes);
     stbi_image_free(pixels);
     return true;
 }
 
 std::vector<u8> encodeHeightmap(const Heightmap& map) {
     const u32 n = map.size;
-    std::vector<u8> raw; // filter byte 0 + big-endian 16-bit samples per row
-    raw.reserve(static_cast<size_t>(n) * (n * 2 + 1));
+    const bool alpha = std::find(map.holes.begin(), map.holes.end(), u8{1}) != map.holes.end() && map.hasHoles();
+    std::vector<u8> raw; // filter byte 0 + big-endian 16-bit samples per row (with holes: sample, alpha)
+    raw.reserve(static_cast<size_t>(n) * (n * (alpha ? 4 : 2) + 1));
     for (u32 row = 0; row < n; ++row) {
         raw.push_back(0);
         const u32 z = n - 1 - row;
@@ -127,6 +140,7 @@ std::vector<u8> encodeHeightmap(const Heightmap& map) {
             const u16 s = map.at(x, z);
             raw.push_back(static_cast<u8>(s >> 8));
             raw.push_back(static_cast<u8>(s & 0xFF));
+            if (alpha) raw.insert(raw.end(), 2, map.hole(x, z) ? u8{0} : u8{0xFF});
         }
     }
     int zlen = 0;
@@ -135,7 +149,7 @@ std::vector<u8> encodeHeightmap(const Heightmap& map) {
     std::vector<u8> header;
     putU32(header, n);
     putU32(header, n);
-    header.insert(header.end(), {16, 0, 0, 0, 0}); // 16-bit, grayscale, deflate, adaptive filters, no interlace
+    header.insert(header.end(), {16, static_cast<u8>(alpha ? 4 : 0), 0, 0, 0}); // 16-bit, grayscale (+ alpha), deflate, adaptive filters, no interlace
     chunk(out, "IHDR", header.data(), header.size());
     chunk(out, "IDAT", zlib, static_cast<size_t>(zlen));
     chunk(out, "IEND", nullptr, 0);
@@ -143,7 +157,10 @@ std::vector<u8> encodeHeightmap(const Heightmap& map) {
     return out;
 }
 
-bool terrainHeightAt(const Heightmap& map, Vec3 center, Vec3 size, f32 x, f32 z, f32* y) {
+namespace {
+
+// The surface with the holes closed; solid: whether the triangle there exists
+bool surfaceAt(const Heightmap& map, Vec3 center, Vec3 size, f32 x, f32 z, f32* y, bool* solid) {
     if (!map.valid()) return false;
     const Grid g = gridOf(map, center, size);
     const f32 fx = (x - g.origin.x) / g.dx, fz = (z - g.origin.z) / g.dz;
@@ -156,10 +173,21 @@ bool terrainHeightAt(const Heightmap& map, Vec3 center, Vec3 size, f32 x, f32 z,
     // Same diagonal as Jolt's height field: (i, j) - (i + 1, j + 1)
     const f32 h = v >= u ? a + (c - d) * u + (d - a) * v : a + (b - a) * u + (c - b) * v;
     *y = g.origin.y + h;
+    *solid = !(map.hole(i, j) || map.hole(i + 1, j + 1) || (v >= u ? map.hole(i, j + 1) : map.hole(i + 1, j)));
     return true;
 }
 
-f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Vec3 dir, f32 maxDistance) {
+} // namespace
+
+bool terrainHeightAt(const Heightmap& map, Vec3 center, Vec3 size, f32 x, f32 z, f32* y, bool closed) {
+    f32 h = 0.0f;
+    bool solid = false;
+    if (!surfaceAt(map, center, size, x, z, &h, &solid) || !(solid || closed)) return false;
+    *y = h;
+    return true;
+}
+
+f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Vec3 dir, f32 maxDistance, bool closed) {
     if (!map.valid()) return -1.0f;
     const Vec3 lo = center - size * 0.5f, hi = center + size * 0.5f;
     f32 t0 = 0.0f, t1 = maxDistance; // clip to the box
@@ -177,26 +205,32 @@ f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Ve
     }
     const Grid g = gridOf(map, center, size);
     const f32 step = std::max(0.05f, std::min(g.dx, g.dz) * 0.5f);
+    const bool cut = map.hasHoles() && !closed;
+    bool solid = false;
     auto above = [&](f32 t, bool* inside) {
         const Vec3 p = origin + dir * t;
         f32 y = 0.0f;
-        *inside = terrainHeightAt(map, center, size, p.x, p.z, &y);
+        *inside = surfaceAt(map, center, size, p.x, p.z, &y, &solid);
+        solid = solid || closed;
         return p.y - y;
     };
     bool inside = false;
     f32 prevT = t0, prev = above(t0, &inside);
-    if (inside && prev <= 0.0f) return t0;
+    if (inside && solid && prev <= 0.0f) return t0;
     for (f32 t = t0 + step;; t += step) {
         const f32 tc = std::min(t, t1);
         const f32 cur = above(tc, &inside);
-        if (inside && cur <= 0.0f) { // bisect between prevT and tc
+        // With holes the ray can be under the ground without having hit it: only a crossing from above counts
+        if (inside && cur <= 0.0f && (!cut || prev > 0.0f)) { // bisect between prevT and tc
             f32 a = prevT, b = tc;
             for (int k = 0; k < 16; ++k) {
                 const f32 m = (a + b) * 0.5f;
                 bool in = false;
                 (above(m, &in) > 0.0f ? a : b) = m;
             }
-            return b;
+            bool in = false;
+            above(b, &in);
+            if (solid) return b;
         }
         prevT = tc;
         prev = cur;
@@ -327,7 +361,13 @@ void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod,
     out.indices.clear();
     out.skin.clear();
     if (!map.valid()) return;
-    const u32 cells = map.size - 1, step = 1u << std::min(lod, kTerrainLods - 1);
+    const u32 cells = map.size - 1;
+    u32 step = 1u << std::min(lod, kTerrainLods - 1);
+    bool holes = false; // in this chunk
+    if (map.hasHoles())
+        for (u32 z = cz * kTerrainChunkCells; z <= std::min((cz + 1) * kTerrainChunkCells, cells) && !holes; ++z)
+            for (u32 x = cx * kTerrainChunkCells; x <= std::min((cx + 1) * kTerrainChunkCells, cells); ++x) holes = holes || map.hole(x, z);
+    if (holes) step = 1;
     auto axis = [&](u32 c, std::vector<u32>& list) {
         const u32 a = c * kTerrainChunkCells, b = std::min(a + kTerrainChunkCells, cells);
         list.clear();
@@ -357,14 +397,19 @@ void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod,
     const u32 w = static_cast<u32>(xs.size());
     for (u32 z : zs)
         for (u32 x : xs) vertex(x, z, 0.0f);
+    // The two triangles of cell (i, j): the one along its -x/+z sides (a, d, c) and along its +x/-z sides (a, c, b)
+    auto left = [&](u32 i, u32 j) { return !holes || !(map.hole(xs[i], zs[j]) || map.hole(xs[i], zs[j + 1]) || map.hole(xs[i + 1], zs[j + 1])); };
+    auto right = [&](u32 i, u32 j) { return !holes || !(map.hole(xs[i], zs[j]) || map.hole(xs[i + 1], zs[j + 1]) || map.hole(xs[i + 1], zs[j])); };
     for (u32 j = 0; j + 1 < zs.size(); ++j)
         for (u32 i = 0; i + 1 < w; ++i) {
             const u32 a = j * w + i, b = a + 1, d = a + w, c = d + 1;
-            out.indices.insert(out.indices.end(), {a, d, c, a, c, b}); // front face clockwise from above (makeBox)
+            // front face clockwise from above (makeBox)
+            if (left(i, j)) out.indices.insert(out.indices.end(), {a, d, c});
+            if (right(i, j)) out.indices.insert(out.indices.end(), {a, c, b});
         }
     // Skirts: each edge copied downward, both windings (seen from either side)
     const f32 drop = g.height * 0.02f + std::max(g.dx, g.dz) * static_cast<f32>(step);
-    auto skirt = [&](auto index, u32 count) {
+    auto skirt = [&](auto index, u32 count, auto present) {
         const u32 base = static_cast<u32>(out.vertices.size());
         for (u32 k = 0; k < count; ++k) {
             Vertex v = out.vertices[index(k)];
@@ -372,15 +417,17 @@ void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod,
             out.vertices.push_back(v);
         }
         for (u32 k = 0; k + 1 < count; ++k) {
+            if (!present(k)) continue;
             const u32 a = index(k), b = index(k + 1), a2 = base + k, b2 = base + k + 1;
             out.indices.insert(out.indices.end(), {a, b, b2, a, b2, a2, a, b2, b, a, a2, b2});
         }
     };
     const u32 rows = static_cast<u32>(zs.size());
-    skirt([&](u32 k) { return k; }, w);
-    skirt([&](u32 k) { return (rows - 1) * w + k; }, w);
-    skirt([&](u32 k) { return k * w; }, rows);
-    skirt([&](u32 k) { return k * w + w - 1; }, rows);
+    skirt([&](u32 k) { return k; }, w, [&](u32 k) { return right(k, 0); });
+    skirt([&](u32 k) { return (rows - 1) * w + k; }, w, [&](u32 k) { return left(k, rows - 2); });
+    skirt([&](u32 k) { return k * w; }, rows, [&](u32 k) { return left(0, k); });
+    skirt([&](u32 k) { return k * w + w - 1; }, rows, [&](u32 k) { return right(w - 2, k); });
+    if (out.indices.empty()) out.indices = {0, 0, 0}; // all hole: the renderer takes no empty mesh
 }
 
 namespace {
@@ -457,6 +504,34 @@ SampleRect applyBrush(Heightmap& map, Vec3 center, Vec3 size, TerrainBrush brush
             touched = true;
         }
     if (touched) rect = {static_cast<u32>(x0), static_cast<u32>(z0), static_cast<u32>(x1), static_cast<u32>(z1), false};
+    return rect;
+}
+
+SampleRect paintHoles(Heightmap& map, Vec3 center, Vec3 size, Vec3 point, f32 radius, bool fill) {
+    SampleRect rect;
+    if (!map.valid() || radius <= 0.0f || (fill && !map.hasHoles())) return rect;
+    const Grid g = gridOf(map, center, size);
+    const i32 last = static_cast<i32>(map.size - 1);
+    const auto sample = [last](f32 at) { return static_cast<i32>(std::clamp(at, -1.0f, static_cast<f32>(last) + 1.0f)); };
+    const i32 x0 = std::max(sample(std::floor((point.x - radius - g.origin.x) / g.dx)), 0);
+    const i32 x1 = std::min(sample(std::ceil((point.x + radius - g.origin.x) / g.dx)), last);
+    const i32 z0 = std::max(sample(std::floor((point.z - radius - g.origin.z) / g.dz)), 0);
+    const i32 z1 = std::min(sample(std::ceil((point.z + radius - g.origin.z) / g.dz)), last);
+    // A brush smaller than a cell still takes the sample it is on
+    const i32 nx = sample(std::round((point.x - g.origin.x) / g.dx)), nz = sample(std::round((point.z - g.origin.z) / g.dz));
+    const u8 value = fill ? 0 : 1;
+    for (i32 z = z0; z <= z1; ++z)
+        for (i32 x = x0; x <= x1; ++x) {
+            const f32 px = g.origin.x + static_cast<f32>(x) * g.dx - point.x, pz = g.origin.z + static_cast<f32>(z) * g.dz - point.z;
+            if (px * px + pz * pz >= radius * radius && !(x == nx && z == nz)) continue;
+            if (map.hole(static_cast<u32>(x), static_cast<u32>(z)) == !fill) continue;
+            if (!map.hasHoles()) map.holes.assign(map.samples.size(), 0);
+            map.holes[static_cast<size_t>(z) * map.size + x] = value;
+            const u32 ux = static_cast<u32>(x), uz = static_cast<u32>(z);
+            if (rect.empty) rect = {ux, uz, ux, uz, false};
+            else rect = {std::min(rect.x0, ux), std::min(rect.z0, uz), std::max(rect.x1, ux), std::max(rect.z1, uz), false};
+        }
+    if (fill && std::find(map.holes.begin(), map.holes.end(), u8{1}) == map.holes.end()) map.holes.clear();
     return rect;
 }
 

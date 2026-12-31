@@ -110,9 +110,44 @@ void testScatterLimits() {
     CHECK(items[0].position.y == 5.0f && std::fabs(items[1].position.y - 4.5f) < 1e-5f);
 }
 
+// Holes (mkterrain): the hole brush, the PNG, height queries, rays and chunk meshes
+void testHoles() {
+    Heightmap map = flatHeightmap(65, 32768); // 1 m cells
+    const Vec3 size{64.0f, 16.0f, 64.0f};
+    const std::vector<u8> plain = encodeHeightmap(map);
+    CHECK(paintHoles(map, {}, size, {}, 2.5f, true).empty); // nothing to fill
+    const SampleRect rect = paintHoles(map, {}, size, {}, 2.5f, false);
+    CHECK(!rect.empty && map.hole(32, 32) && !map.hole(36, 32) && paintHoles(map, {}, size, {}, 2.5f, false).empty);
+
+    const std::vector<u8> png = encodeHeightmap(map);
+    Heightmap back;
+    std::string error;
+    CHECK(decodeHeightmap(png.data(), png.size(), back, error) && back.samples == map.samples && back.holes == map.holes);
+    CHECK(png[25] == 4 && plain[25] == 0); // gray + alpha only with holes
+
+    f32 y = 0.0f;
+    CHECK(!terrainHeightAt(map, {}, size, 0.2f, 0.1f, &y) && terrainHeightAt(map, {}, size, 0.2f, 0.1f, &y, true));
+    const Vec3 down{0.0f, -1.0f, 0.0f};
+    CHECK(raycastTerrain(map, {}, size, {0.2f, 20.0f, 0.1f}, down, 100.0f) < 0.0f);
+    CHECK(raycastTerrain(map, {}, size, {0.2f, 20.0f, 0.1f}, down, 100.0f, true) > 0.0f);
+    CHECK(raycastTerrain(map, {}, size, {10.0f, 20.0f, 10.0f}, down, 100.0f) > 0.0f);
+
+    MeshData near, far;
+    buildTerrainChunk(map, size, 0, 0, 0, near);
+    buildTerrainChunk(map, size, 0, 0, 2, far);
+    CHECK(near.indices == far.indices); // full detail at every LOD
+
+    // Filled again: the file is the one from before
+    CHECK(!paintHoles(map, {}, size, {}, 3.0f, true).empty && !map.hasHoles() && encodeHeightmap(map) == plain);
+    // A brush smaller than a cell takes the sample under it
+    paintHoles(map, {}, size, {5.2f, 0.0f, 5.2f}, 0.1f, false);
+    CHECK(map.hole(37, 37));
+}
+
 } // namespace
 
 int main() {
+    testHoles();
     testStamp();
     testErosion();
     testScatterLimits();

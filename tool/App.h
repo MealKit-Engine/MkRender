@@ -5,6 +5,7 @@
 
 #include "Assets.h"
 #include "MatGraphPanel.h"
+#include "NavMeshFile.h"
 #include "ProjectLook.h"
 #include "CoeditLink.h"
 #include "ComposeFile.h"
@@ -40,6 +41,8 @@
 #include <set>
 #include <string>
 #include <vector>
+
+struct SDL_Process; // <SDL3/SDL_process.h>
 
 // MkRender: scene editor for a MealKit project's .scene files, like MkUI for .ui and MkAudio for sounds.events.
 // Hierarchy (objects, parents, folders), a viewport drawn by mkrender (picking, ImGuizmo transforms, markers), an inspector
@@ -448,7 +451,19 @@ private:
     BlockoutRoom m_room;
     BlockoutRamp m_ramp;
     BlockoutCylinder m_cylinder;
-    bool m_showCollision = false; // the edges of what the game collides with: solid objects' boxes
+    bool m_showCollision = false; // the edges of what the game collides with: solid objects' boxes, or their model's hull
+    // Navigation mesh (AppNavMesh.cpp, NavMeshFile.h)
+    bool navBaking() const;
+    void bakeNavMesh();   // starts the project's <name>_headless --bake-navmesh
+    void pollNavBake();   // once a frame
+    void cancelNavBake(); // also at shutdown
+    void drawNavMesh(ImDrawList* dl);
+    bool m_showNavMesh = false;
+    SDL_Process* m_navProcess = nullptr;
+    std::string m_navOutput, m_navFile; // what the bake printed; the .navmesh that was read
+    std::filesystem::file_time_type m_navTime{};
+    NavMeshView m_navMesh;
+    bool m_navFound = false;
     void openSceneDialog();
     void openProjectDialog();
     void takePick(mkkit::ProjectPick pick); // from the start screen or the project menu

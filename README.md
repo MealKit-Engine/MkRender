@@ -100,6 +100,8 @@ A project's particle shader (`shaders/ParticleSurface.hlsli`, one function `surf
 
 **Icons by kind** ([View] > Icons by kind, also in the view's right-click menu): under "Markers and areas", turns the icons and lines of one kind (spawn points, cameras, probes, paths, ...) off and on. A switched-off kind can't be clicked in the view; a selected object is still drawn.
 
+**Navigation mesh and collision** ([View] menu): *Collision shapes* draws what the game collides with, a solid object's box or, with a model, the convex hull of that model (as the engine's samples and templates make it). *Navigation mesh* draws `assets/navmesh/<scene>.navmesh` over the scene. *Bake navmesh* writes it by running the project's `<name>_headless --bake-navmesh`, so it needs a built Release of the game and a saved scene; the status bar shows the bake and a click there cancels it.
+
 **Camera preview**: select a virtual camera and a small window in the view's corner shows what it sees when the game starts (its body kind, targets, distance, angles and fov, as the engine places it; without player input, walls or blending). A camera that follows the player is shown with the player at the first spawn point. [View] > Camera preview switches it off.
 
 **Asset folders**: the Assets panel groups files by folder; a folder folds away and stays folded. A search shows one flat list. Right-click a folder (or the empty part of the list) for **New folder**, and a folder for **Rename or move**; drag an asset onto a folder's name to move it there, with every place that names it changed.

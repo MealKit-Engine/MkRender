@@ -1,4 +1,5 @@
 #include "Assets.h"
+#include "CollisionShape.h"
 
 #include "Model.h"
 
@@ -241,6 +242,7 @@ const ModelEntry& Assets::model(const std::string& path) {
         materials.push_back(r.createMaterial(d));
     }
     entry.pick = PickMesh(data.mesh, data.materials);
+    entry.hull = hullEdges(collisionHullPoints(data.mesh));
     for (MeshData* mesh : {&data.mesh, &data.pieces})
         for (Vertex& v : mesh->vertices) v.material = static_cast<u16>(v.material < materials.size() ? materials[v.material] : 0);
     for (const MeshData& lod : makeLods(data.mesh)) entry.lods.push_back(r.createMesh(lod));

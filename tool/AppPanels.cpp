@@ -832,8 +832,22 @@ void App::drawOverlay() {
     };
     const ImU32 selectedColor = IM_COL32(255, 200, 60, 255);
     if (m_showCollision)
-        for (const Entity& e : m_scene.entities)
-            if (e.is(kKindSolid) && !isHidden(e)) boxLines(worldTransform(m_scene, e), {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, IM_COL32(90, 230, 120, 190), 1.0f);
+        for (const Entity& e : m_scene.entities) {
+            if (!e.is(kKindSolid) || isHidden(e)) continue;
+            const Transform w = worldTransform(m_scene, e);
+            const ImU32 color = IM_COL32(90, 230, 120, 190);
+            const ModelEntry* model = e.model.empty() ? nullptr : &m_assets.model(e.model);
+            if (!model || !model->ok) { // the game makes a box of the object's size
+                boxLines(w, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, color, 1.0f);
+                continue;
+            }
+            const auto place = [&](Vec3 p) { return w.position + rotate(w.rotation, {p.x * w.scale.x, p.y * w.scale.y, p.z * w.scale.z}); };
+            for (size_t i = 0; i + 1 < model->hull.size(); i += 2) {
+                f32 ax, ay, bx, by;
+                if (project(place(model->hull[i]), ax, ay) && project(place(model->hull[i + 1]), bx, by)) dl->AddLine({ax, ay}, {bx, by}, color, 1.0f);
+            }
+        }
+    if (m_showNavMesh) drawNavMesh(dl);
     if (m_showGrid) { // lines on y = 0 around the pivot, every grid step, brighter every 10
         const f32 step = std::max(m_gridStep, 0.01f) * (m_distance > 400.0f * m_gridStep ? 10.0f : 1.0f);
         const int half = 40;

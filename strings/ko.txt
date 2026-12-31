@@ -775,7 +775,21 @@ Cylinder = 원기둥
 Diameter = 지름
 Sides = 면 수
 Add the cylinder = 원기둥 추가
-Collision boxes = 충돌 상자
+Collision shapes = 충돌 모양
+Navigation mesh = 내비게이션 메시
+Bake navmesh = 내비메시 굽기
+Cancel navmesh bake = 내비메시 굽기 취소
+Save the scene into the project's assets folder first = 먼저 씬을 프로젝트의 assets 폴더에 저장하세요
+Save the scene first: the navigation mesh is baked from the saved files = 먼저 씬을 저장하세요. 내비게이션 메시는 저장한 파일로 구워요
+No %s_headless to bake with: build the project's Release first (MkEditor does with [Scene] > Bake Navigation Mesh) = 굽는 데 쓸 %s_headless가 없어요. 프로젝트를 Release로 먼저 빌드하세요 (MkEditor의 [Scene] > Bake Navigation Mesh가 해줘요)
+Baking the navigation mesh... = 내비게이션 메시를 굽고 있어요...
+Navigation mesh baked: %u polygons = 내비게이션 메시를 구웠어요: 다각형 %u개
+Navigation mesh not baked: %s = 내비게이션 메시를 굽지 못했어요: %s
+see the log = 로그를 확인하세요
+Navigation mesh bake cancelled = 내비게이션 메시 굽기를 취소했어요
+The navigation mesh of this scene can't be read = 이 씬의 내비게이션 메시를 읽을 수 없어요
+This scene has no navigation mesh yet ([View] > Bake navmesh) = 이 씬에는 아직 내비게이션 메시가 없어요 ([보기] > 내비메시 굽기)
+Baking the navigation mesh... (click to cancel) = 내비게이션 메시를 굽는 중... (클릭하면 취소)
 
 # Measuring and capture
 Whole frame = 전체 프레임

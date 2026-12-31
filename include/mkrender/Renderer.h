@@ -401,6 +401,13 @@ struct HdrOutput {
     bool simulate = false;    // tests: HDR10 values in the ordinary 8-bit window, on any display (requestDisplayCapture reads them)
 };
 
+// How a reduced 3D picture (dynamic resolution, setRenderScale) is brought back to the window's resolution.
+// Bilinear: stretch and sharpen (FXAA as usual). Edge: follows edges (12 reads per pixel); meant to go with TAA, which then also runs on the reduced picture
+// (no FXAA or sharpening in this mode). Temporal: builds the full resolution picture out of
+// jittered frames, the closest to a native picture; it replaces TAA while chosen (also at scale 1), needs what TAA needs (taaSupported, else Bilinear).
+// Edge and Temporal also sample textures finer to match the output
+enum class Upscaler : u8 { Bilinear, Edge, Temporal };
+
 // Dynamic resolution (docs/ROADMAP.md stage 2 "Dynamic resolution"): the main view 3D is drawn into a reduced area of the HDR target and the uber pass upscales it to native resolution
 // (bilinear + contrast adaptive sharpening). UI is always native resolution. The controller lowers the scale when GPU frame time exceeds budgetMs
 // and raises it slowly up to maxScale when there's headroom. Offscreen (drawToTarget) and view modes are always 1
@@ -410,6 +417,7 @@ struct ResolutionSettings {
     f32 maxScale = 1.0f;   // player setting render scale (setRenderScale)
     f32 budgetMs = 8.0f;   // sum of the project GPU budget
     f32 sharpness = 0.5f;  // sharpening when reduced 0..1
+    Upscaler upscaler = Upscaler::Bilinear; // setUpscaler
 }; // side length of the color grading LUT (.cube files are resampled to this size)
 
 inline constexpr u32 kMaxViews = 4; // views in one frame (Renderer::nextView)
@@ -836,6 +844,10 @@ public:
     // Dynamic resolution: project-side values (dynamic/minScale/budgetMs/sharpness) and the player render scale are set separately
     void setDynamicResolution(bool dynamic, f32 minScale, f32 budgetMs, f32 sharpness);
     void setRenderScale(f32 maxScale); // 0.5..1
+    void setUpscaler(Upscaler upscaler);
+    // Opt-in (0 = off): reflection probes fade into each other and into the sky over this many meters inside their boxes, per pixel, instead of one probe per object.
+    // Costs a box test per probe and pixel, and a cube read per probe the pixel is in
+    void setProbeBlend(f32 distance);
     const ResolutionSettings& resolution() const;
     // Offscreen rendering (editor lookdev window, reflection probe baking): makes an 8-bit sRGB target paired with an HDR scene target of the same size.
     // Made once with a fixed size and reused (not deleted)

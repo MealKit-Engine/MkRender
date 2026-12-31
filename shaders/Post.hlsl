@@ -39,6 +39,7 @@ static const uint kPostDither = 4u;    // reduce 8-bit banding (when tone mappin
 static const uint kPostSharpen = 8u;   // drawn at reduced dynamic resolution: contrast adaptive sharpening after upscaling
 static const uint kPostPunchy = 16u;   // AgX "Punchy" look (the base look is flat and pale)
 static const uint kPostAutoExposure = 32u; // the exposure scale is also multiplied by what AutoExposure.hlsl wrote
+static const uint kPostEdgeUpscale = 64u;  // reduced picture stretched along its edges (Upscaler::Edge)
 static const uint kNoTex = 0xFFFFFFFFu;
 
 PostConstants loadPost()
@@ -237,6 +238,55 @@ float3 sharpen(float2 uv, float3 c, float amount)
     return uncompress(saturate(r));
 }
 
+// Upscaling that follows edges (Upscaler::Edge), in the manner of FSR 1's upscaling pass: the 12 texels around the point, weighted by a Lanczos-like kernel that is
+// turned to the local edge, narrow across it and long along it, then held inside the range of the 4 nearest so it can't ring
+float3 edgeUpscale(float2 uv)
+{
+    float2 p = uv / g_push.texel - 0.5;
+    float2 base = floor(p), f = p - base;
+    float3 c[4][4];
+    float l[4][4];
+    [unroll]
+    for (int y = 0; y < 4; ++y)
+        [unroll]
+        for (int x = 0; x < 4; ++x)
+        {
+            c[y][x] = 0.0;
+            l[y][x] = 0.0;
+            if ((x == 0 || x == 3) && (y == 0 || y == 3)) continue;
+            c[y][x] = compress(sampleSource((base + float2(x - 1, y - 1) + 0.5) * g_push.texel));
+            l[y][x] = luminance(c[y][x]);
+        }
+    // Brightness gradient at the 4 nearest texels, blended to the point
+    float2 g00 = float2(l[1][2] - l[1][0], l[2][1] - l[0][1]);
+    float2 g10 = float2(l[1][3] - l[1][1], l[2][2] - l[0][2]);
+    float2 g01 = float2(l[2][2] - l[2][0], l[3][1] - l[1][1]);
+    float2 g11 = float2(l[2][3] - l[2][1], l[3][2] - l[1][2]);
+    float2 g = lerp(lerp(g00, g10, f.x), lerp(g01, g11, f.x), f.y);
+    float len = length(g);
+    float2 across = len > 1.0e-4 ? g / len : float2(1.0, 0.0);
+    float edge = saturate(len * 4.0);
+    float3 sum = 0.0;
+    float total = 0.0;
+    [unroll]
+    for (int y = 0; y < 4; ++y)
+        [unroll]
+        for (int x = 0; x < 4; ++x)
+        {
+            if ((x == 0 || x == 3) && (y == 0 || y == 3)) continue;
+            float2 d = float2(x - 1, y - 1) - f;
+            float2 r = float2(dot(d, across) * (1.0 + 0.3 * edge), dot(d, float2(-across.y, across.x)) * (1.0 - 0.4 * edge));
+            float d2 = min(dot(r, r), 4.0);
+            float window = 0.25 * d2 - 1.0, base2 = 0.4 * d2 - 1.0;
+            float w = (25.0 / 16.0 * base2 * base2 - 9.0 / 16.0) * window * window; // Lanczos 2 without the sines
+            sum += c[y][x] * w;
+            total += w;
+        }
+    float3 mn = min(c[1][1], min(c[1][2], min(c[2][1], c[2][2])));
+    float3 mx = max(c[1][1], max(c[1][2], max(c[2][1], c[2][2])));
+    return uncompress(clamp(sum / max(total, 1.0e-4), mn, mx));
+}
+
 // Screen distortions (render::Distortion). Block in the ring: uint count, float time, float aspect, pad; then per distortion 32 bytes:
 // center xy (region centered coordinates, ±0.5 at the edges), radius (fractions of the region height), strength, thickness, wobble.
 // Returns the uv to sample (the picture is pushed outward for a positive strength, so the sample comes from nearer the center)
@@ -300,7 +350,9 @@ float4 PSUber(PostVSOut input) : SV_Target
     if (post.textures.w != kNoTex) uv = distortUv(post, uv, centered, regionSize);
 
     float3 color = (flags & kPostFxaa) ? fxaa(uv) : sampleSource(uv);
-    if (flags & kPostSharpen) color = sharpen(uv, color, post.effects.w);
+    if (flags & kPostEdgeUpscale)
+        color = edgeUpscale(uv); // no FXAA or sharpening on top: both read the reduced picture and leave colored fringes
+    if ((flags & kPostSharpen) && !(flags & kPostEdgeUpscale)) color = sharpen(uv, color, post.effects.w);
     if (post.effects.y > 0.0) { // chromatic aberration: spread red/blue toward the edges (center unchanged)
         float2 offset = centered * dot(centered, centered) * post.effects.y * regionSize;
         color.r = sampleSource(uv + offset).r;

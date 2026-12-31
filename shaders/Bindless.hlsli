@@ -8,6 +8,9 @@
 // Shaders reach g_buffers[] / g_textures[] / g_cubes[] only through the mk* functions below, so a backend without descriptor
 // arrays can replace their bodies. MKRHI_WEBGPU (WebGPU, work in progress): no resource arrays, see the block below.
 
+// Scales the texture gradients of mkSample2D: below 1 reads finer mips (the forward pass while upscaling)
+static float g_mkGradScale = 1.0;
+
 #if MKRHI_WEBGPU
 // WebGPU: SPIR-V for Tint (SPIR-V 1.3, no SPV_EXT_descriptor_indexing). Group 0: upload ring + samplers.
 // Group 0 also holds the storage buffers for reading (bindings 5..7, mkBufferLoad: index 1 + slot; 0 = the ring).
@@ -122,7 +125,7 @@ float mkLodFromGrad(uint index, float2 dx, float2 dy)
 // SampleGrad picks the mip (bias included: the pool's texels are 2^bias times smaller in UV), anisotropy intact
 float4 mkSample2D(uint index, SamplerState s, float2 uv)
 {
-    float2 dx = ddx(uv), dy = ddy(uv);
+    float2 dx = ddx(uv) * g_mkGradScale, dy = ddy(uv) * g_mkGradScale;
     if (mkIsDirect(index)) { MK_DIRECT_2D(index, return t.SampleGrad(s, uv, dx, dy)); }
     float lod = mkLodFromGrad(index, dx, dy);
     float3 c = float3(uv, mkPoolLayer(index));
@@ -181,7 +184,7 @@ float4 mkShadowGather(uint index, float2 uv, float receiver)
 ByteAddressBuffer mkBuffer(uint index) { return g_buffers[0]; }
 uint mkBufferLoad(uint index, uint offset) { return g_buffers[index].Load(offset); }
 uint4 mkBufferLoad4(uint index, uint offset) { return g_buffers[index].Load4(offset); }
-float4 mkSample2D(uint index, SamplerState s, float2 uv) { return g_textures[NonUniformResourceIndex(index)].Sample(s, uv); }
+float4 mkSample2D(uint index, SamplerState s, float2 uv) { return g_textures[NonUniformResourceIndex(index)].SampleBias(s, uv, log2(g_mkGradScale)); }
 float4 mkSampleLevel2D(uint index, SamplerState s, float2 uv, float lod) { return g_textures[NonUniformResourceIndex(index)].SampleLevel(s, uv, lod); }
 float4 mkGatherRed2D(uint index, SamplerState s, float2 uv) { return g_textures[NonUniformResourceIndex(index)].GatherRed(s, uv); }
 float4 mkLoad2D(uint index, int2 texel, int mip) { return g_textures[NonUniformResourceIndex(index)].Load(int3(texel, mip)); }

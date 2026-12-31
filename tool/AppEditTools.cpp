@@ -212,7 +212,20 @@ bool App::picturePicker(const char* id, std::string& image) {
         }
         ImGui::EndCombo();
     }
-    return changed;
+    return dropAsset(image, {".png"}) || changed;
+}
+
+bool App::dropAsset(std::string& asset, std::initializer_list<const char*> endings) {
+    if (!ImGui::BeginDragDropTarget()) return false;
+    bool dropped = false;
+    // Only what fits lights up: another kind of asset shows no target
+    if (const ImGuiPayload* drag = ImGui::GetDragDropPayload(); drag && drag->IsDataType(kDragAsset)) {
+        const std::string file(static_cast<const char*>(drag->Data), static_cast<size_t>(drag->DataSize));
+        const bool fits = std::any_of(endings.begin(), endings.end(), [&](const char* end) { return file.ends_with(end); });
+        if (fits && ImGui::AcceptDragDropPayload(kDragAsset)) asset = file, dropped = true;
+    }
+    ImGui::EndDragDropTarget();
+    return dropped;
 }
 
 bool App::imagePicker(Entity& e, const char* id) {

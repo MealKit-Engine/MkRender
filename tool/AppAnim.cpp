@@ -138,6 +138,7 @@ void App::drawAnimHold(const ModelEntry& model) {
             if (lower(file).find(lower(search)) != std::string::npos && ImGui::Selectable(file.c_str(), file == m_anim.holdModel)) m_anim.holdModel = file;
         ImGui::EndCombo();
     }
+    dropAsset(m_anim.holdModel, {".glb", ".gltf"});
     if (!m_anim.holdModel.empty()) {
         const ModelEntry& held = m_assets.model(m_anim.holdModel);
         if (!held.ok) ImGui::TextColored(mkkit::danger(), "%s", held.error.c_str());

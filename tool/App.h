@@ -582,6 +582,8 @@ private:
     // Sprites (inspector): image picker, a sheet slicer over a picture of the whole image (click a cell), pivot presets
     void drawSpriteInspector(Entity& e);
     bool picturePicker(const char* id, std::string& image); // combo with thumbnails
+    // On the last item: an asset dragged from the Assets window with one of these endings sets `asset`
+    bool dropAsset(std::string& asset, std::initializer_list<const char*> endings);
     bool imagePicker(Entity& e, const char* id); // image combo with thumbnails; true when the image changed
     void drawTilemapInspector(Entity& e);
     bool tilePaintActive() const;

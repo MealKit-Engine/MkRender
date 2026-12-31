@@ -372,7 +372,8 @@ int main(int argc, char** argv) {
     mkrender::Renderer renderer;
     if (!renderer.init(desc)) {
         const std::string why = std::string("The renderer could not start: ") + renderer.initError();
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MkRender", why.c_str(), window);
+        std::fprintf(stderr, "%s\n", why.c_str());
+        if (forUser) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MkRender", why.c_str(), window); // a script has nobody to close it
         return 1;
     }
     mkkit::applyDarkCaption(window);

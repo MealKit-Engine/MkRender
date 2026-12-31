@@ -1266,8 +1266,12 @@ int checkGpuCulling(NativeWindow& window, const RendererDesc& desc) {
 int main(int argc, char** argv) {
     const bool update = argc > 1 && std::strcmp(argv[1], "--update") == 0;
     const std::vector<std::string> only(argv + std::min(argc, update ? 2 : 1), argv + argc); // shot names: only these
+    // MKRENDER_VALIDATE=1: with the validation layer (it has to be installed), and each of its errors is a failure
+    static int validationErrors = 0;
+    const char* validate = std::getenv("MKRENDER_VALIDATE");
     mkrhi::setLog([](mkrhi::LogLevel level, const char* text, void*) {
         if (level != mkrhi::LogLevel::Info) std::printf("[rhi] %s\n", text);
+        if (level == mkrhi::LogLevel::Error || std::strstr(text, "layer unavailable")) ++validationErrors;
     });
     NativeWindow window = makeHiddenWindow();
     Renderer renderer;
@@ -1277,6 +1281,7 @@ int main(int argc, char** argv) {
     desc.height = kHeight;
     desc.vsync = false;
     desc.debugViews = true; // the view mode shots
+    desc.debugLayer = validate && *validate == '1';
     if (!window || !renderer.init(desc)) {
         std::printf("SKIP mkrender_golden (%s): no GPU device (%s)\n", mkrhi::backendName(), window ? renderer.initError() : "no window");
         return 0;
@@ -2297,6 +2302,8 @@ int main(int argc, char** argv) {
     renderer.shutdown();
     if (only.empty() || std::find(only.begin(), only.end(), "gpu_culling") != only.end()) failures += checkGpuCulling(window, desc);
     destroyWindow(window);
+    if (desc.debugLayer) std::printf("validation layer: %d errors\n", validationErrors);
+    if (desc.debugLayer) failures += validationErrors;
     std::printf("%s: %d shots, %d failures%s\n", failures ? "FAIL" : "OK", static_cast<int>(sizeof(kShots) / sizeof(kShots[0])), failures,
                 failures && !update ? (" (images in " + outDir.string() + ")").c_str() : "");
     return failures ? 1 : 0;

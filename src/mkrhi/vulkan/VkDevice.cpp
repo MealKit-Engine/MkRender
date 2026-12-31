@@ -534,7 +534,9 @@ VkRenderPass Device::Impl::renderPass(VkFormat color, VkFormat depth, VkAttachme
     dependencies[1].srcSubpass = 0;
     dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
     for (VkSubpassDependency& d : dependencies) {
-        d.srcStageMask = d.dstStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        // The side inside the pass may name only graphics stages (VUID-VkRenderPassCreateInfo-pDependencies-00837, 00838)
+        d.srcStageMask = d.srcSubpass == VK_SUBPASS_EXTERNAL ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+        d.dstStageMask = d.dstSubpass == VK_SUBPASS_EXTERNAL ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
         d.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
         d.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     }

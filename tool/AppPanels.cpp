@@ -312,7 +312,7 @@ void App::drawManyInspector() {
         row(named("folder", tr("Folder"), Type::Text), [](const Entity& e) { return e.folder; }, [](Entity& e, const std::string& v) { e.folder = v; });
     row(named("layer", tr("Layer"), Type::Text), [](const Entity& e) { return e.layer; }, [](Entity& e, const std::string& v) { e.layer = v; });
 
-    form::section(tr("Transform (parent-relative)"));
+    if (inspectorSection("transform", tr("Transform (parent-relative)"))) {
     mkkit::Property position = named("position", tr("Position"), Type::Vec3), rotation = named("rotation", tr("Rotation"), Type::Vec3), scale = named("scale", tr("Scale"), Type::Vec3);
     position.standard = "0 0 0", rotation.standard = "0 0 0", scale.standard = "1 1 1";
     rotation.speed = 0.5f, scale.speed = 0.02f;
@@ -338,8 +338,9 @@ void App::drawManyInspector() {
     ImGui::EndGroup();
     m_manyTurning = ImGui::IsItemActive();
     row(scale, [](const Entity& e) { return floatsText(&e.scale.x, 3); }, [&](Entity& e, const std::string& v) { vec3(v, e.scale); });
+    }
 
-    form::section(tr("Look"));
+    if (inspectorSection("look", tr("Look"))) {
     row(named("color", tr("Color"), Type::Color),
         [](const Entity& e) {
             const u8 c[4] = {static_cast<u8>(e.color), static_cast<u8>(e.color >> 8), static_cast<u8>(e.color >> 16), static_cast<u8>(e.color >> 24)};
@@ -351,11 +352,13 @@ void App::drawManyInspector() {
         });
     row(named("checker", tr("Checker"), Type::Bool), [](const Entity& e) { return std::string(e.flags & kInstanceChecker ? "true" : "false"); },
         [](Entity& e, const std::string& v) { e.flags = v == "true" ? e.flags | kInstanceChecker : e.flags & ~kInstanceChecker; });
+    }
 
-    form::section(tr("Fields"));
+    const bool fields = inspectorSection("fields", tr("Fields"));
     const auto has = [](const Entity& e, const std::string& key) { return std::any_of(e.fields.begin(), e.fields.end(), [&](const auto& f) { return f.first == key; }); };
     size_t left = 0;
     for (const auto& [key, value] : base.back().fields) {
+        if (!fields) break;
         mkkit::Property p = fieldProperty(all.back().kind, key, value);
         std::map<std::string, mkkit::Property> byKind; // a long selection has few kinds
         // Told by the text alone where the kind doesn't say the type (no kind, a type this version doesn't know, a vec3 that isn't one)
@@ -386,6 +389,16 @@ void App::drawManyInspector() {
     }
     if (left) ImGui::TextDisabled("%s", tr("Fields that not all of them have are left out."));
     for (size_t i = 0; i < all.size(); ++i) m_edit.update(base[i], all[i]);
+}
+
+bool App::inspectorSection(const char* key, const char* title) {
+    const bool open = form::foldSection((std::string(title) + "###" + key).c_str(), nullptr, !m_closedSections.count(key));
+    if (open == (m_closedSections.count(key) != 0)) {
+        if (open) m_closedSections.erase(key);
+        else m_closedSections.insert(key);
+        savePrefs();
+    }
+    return open;
 }
 
 void App::drawInspector() {
@@ -443,7 +456,7 @@ void App::drawInspector() {
             layerPicker("##layer", e.layer);
             drawPrefabInspector(*found);
 
-            form::section(tr("Transform (parent-relative)"));
+            if (inspectorSection("transform", tr("Transform (parent-relative)"))) {
             row(tr("Position"));
             ImGui::DragFloat3("##pos", &e.position.x, 0.05f, 0.0f, 0.0f, "%.3f");
             if (m_eulerFor != e.id) m_euler = toEuler(e.rotation);
@@ -453,8 +466,10 @@ void App::drawInspector() {
             row(tr("Scale"));
             ImGui::DragFloat3("##scale", &e.scale.x, 0.02f, 0.0f, 0.0f, "%.3f");
             if (e.is(kKindTerrain)) ImGui::SetItemTooltip(tr("The heightmap fills the object's box (scale)."));
+            }
 
-            form::section(tr("Look"));
+            const bool look = inspectorSection("look", tr("Look"));
+            if (look) {
             const KindInfo* info = findKind(e.kind);
             const bool modelKind = !info || (!info->marker && !info->area && !e.is(kKindTerrain) && !e.is(kKindScatter) && !e.is(kKindSprite));
             if (modelKind) {
@@ -475,6 +490,7 @@ void App::drawInspector() {
                     if (m.ok) ImGui::TextDisabled(tr("%u triangles, %u materials, %u textures"), m.triangles, m.materials, m.textures);
                     else ImGui::TextColored(mkkit::danger(), "%s", m.error.c_str());
                     for (const std::string& w : m.warnings) ImGui::TextDisabled("%s", w.c_str());
+                    if (m.ok) drawModelImport(e.model, m);
                     if (m.ok) drawCollisionSettings(e.model, m);
                     drawMaterialPicker(e, e.model);
                 }
@@ -487,13 +503,14 @@ void App::drawInspector() {
             bool checker = (e.flags & kInstanceChecker) != 0;
             row(tr("Checker"));
             if (checkbox("##checker", &checker)) e.flags = checker ? e.flags | kInstanceChecker : e.flags & ~kInstanceChecker;
+            }
             if (e.is(kKindScatter) || e.is(kKindTerrain)) drawBrushInspector(e);
             if (e.is(kKindSprite)) drawSpriteInspector(e);
             if (e.is(kKindTilemap)) drawTilemapInspector(e);
             if (e.is(kKindPath)) drawPathInspector(e);
             if (!e.model.empty()) {
                 const ModelEntry& m = m_assets.model(e.model);
-                if (m.ok && m.skinned()) {
+                if (m.ok && m.skinned()) { // an object's clip stays in view with the look closed
                     std::string anim = e.field("anim");
                     const std::string clipName = anim.substr(0, anim.find(' '));
                     row(tr("Clip"));
@@ -516,8 +533,7 @@ void App::drawInspector() {
                 ImGui::TextDisabled(e.field("bake").empty() ? tr("not baked") : tr("box = influence area"));
             }
 
-            form::section(tr("Fields"));
-            drawFields(e);
+            if (inspectorSection("fields", tr("Fields"))) drawFields(e);
             m_edit.update(base, e);
             if (m_alongRequest) placeAlongPath(std::exchange(m_alongRequest, 0));
         }

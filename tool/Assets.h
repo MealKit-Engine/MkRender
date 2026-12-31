@@ -111,6 +111,7 @@ public:
     std::string materialError(const std::string& path, const std::string& material); // "" when fine
     void reload(const std::string& path);
     void reloadAll();
+    void reloadModels(); // models only: a picture's import settings changed
     MeshId box() const { return m_box; }
     // Terrain chunks of one object (rebuilt when its heightmap, its size or the file changes; brushes rebuild the touched chunks)
     const TerrainView& terrain(u32 entityId, const std::string& heightmap, Vec3 size, const TerrainLook& look = {});

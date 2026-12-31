@@ -640,6 +640,30 @@ void computeBounds(ModelData& model) {
     if (model.mesh.vertices.empty()) model.boundsMin = model.boundsMax = {};
 }
 
+bool loadGltfMaterials(const std::string& path, std::vector<GltfMaterial>& out, std::string& error) {
+    out.clear();
+    cgltf_options options{};
+    options.file.read = cgltfRead;
+    options.file.release = cgltfRelease;
+    cgltf_data* data = nullptr;
+    const cgltf_result r = cgltf_parse_file(&options, path.c_str(), &data);
+    if (r != cgltf_result_success) {
+        error = "invalid or unreadable glTF (cgltf error " + std::to_string(static_cast<int>(r)) + ")";
+        return false;
+    }
+    for (cgltf_size i = 0; i < data->materials_count; ++i) {
+        const cgltf_material& m = data->materials[i];
+        GltfMaterial& g = out.emplace_back();
+        g.name = m.name ? m.name : "";
+        if (m.has_pbr_metallic_roughness) {
+            std::memcpy(g.baseColor, m.pbr_metallic_roughness.base_color_factor, sizeof(g.baseColor));
+            g.textured = m.pbr_metallic_roughness.base_color_texture.texture != nullptr;
+        }
+    }
+    cgltf_free(data);
+    return true;
+}
+
 bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
     out = {};
     cgltf_options options{};

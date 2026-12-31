@@ -26,7 +26,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 
 - [ ] **RD1 to RD4, leftovers**: decals and playing particles in the view (RD1; both come from the running game's events), a color LUT per area (RD4: two LUTs would have to be blended in the post pass).
 - [ ] **RD5. Terrain and foliage**: holes cut in a co-edit session (needs a MealKit-Contract op), terrain LOD in the tool; scatter aligned to the ground, several models per layer (alignment needs a scene format change). Meshes along a `path` are placed as separate objects (Place along path): one mesh bent along the curve is not covered.
-- [ ] **RD6. Materials and assets**: subgraphs, instances with their own parameters, a material library; import settings per texture and model; tags in the asset browser (references: engine ROADMAP CON2).
+- [ ] **RD6. Materials and assets**: subgraphs, instances with their own parameters, a material library (done: the Material Library window lists every named material of the models and sets objects' `material` field, 0.53.0; compiled, not tested); import settings per texture and model; tags in the asset browser (references: engine ROADMAP CON2).
 - [ ] **RD7. Animation view**: attach points saved with a model or clip (row first: the engine has no format for them; the window previews a model held at a joint without saving); several skins per model and more than 64 joints. Morph targets are the engine's G20.
 - [ ] **RD8. Baking**: lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
 - [ ] **RD9. Blockout** (decided): the blockout boxes exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).

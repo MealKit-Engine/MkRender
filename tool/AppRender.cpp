@@ -324,7 +324,7 @@ void App::fill(DrawList& list) {
     }
     if (prepareCapture()) fillScene(list, false, false); // a picture: without the selection highlight
     else addScene(list);
-    if (m_showThumbs) prepareThumbnail();
+    if (m_showThumbs || m_showLibrary) prepareThumbnail();
     prepareSheet();
     prepareLookDev(m_lastDt);
     prepareSideViews();
@@ -395,7 +395,8 @@ u64 App::thumbnail(const std::string& path) {
     Thumb& t = it->second;
     if (m_time - t.checked >= 1.0) { // redrawn after the file changes
         t.checked = m_time;
-        const long long time = thumbFileTime(m_assets.resolve(path));
+        const std::string model = materialFile(path); // a material's picture follows its model file
+        const long long time = thumbFileTime(m_assets.resolve(model.empty() ? path : model));
         if (time != t.fileTime) {
             t.fileTime = time;
             t.drawn = false;
@@ -422,8 +423,25 @@ void App::prepareThumbnail() {
         frame.fogColor = {0.16f, 0.17f, 0.19f};
         frame.fogDensity = 0.0f;
         constexpr f32 kFovY = 30.0f * kDeg;
+        std::string materialName;
+        const std::string materialModel = materialFile(path, &materialName);
         const bool image = path.size() > 4 && lower(path.substr(path.size() - 4)) == ".png";
-        if (image) { // a 1 m quad seen straight on
+        if (!materialModel.empty()) { // a ball of that material
+            const ModelEntry& m = m_assets.model(materialModel);
+            const auto found = std::find(m.materialNames.begin(), m.materialNames.end(), materialName);
+            if (m.ok && found != m.materialNames.end()) {
+                const u32 material = m.materialIds[static_cast<size_t>(found - m.materialNames.begin())];
+                const auto [ball, added] = m_materialBalls.try_emplace(material, kNoMesh);
+                if (added) ball->second = m_renderer->createMesh(makeSphere(0.5f, 48, 32, static_cast<u16>(material)));
+                m_thumbList.add(ball->second, InstanceData{});
+            }
+            const f32 distance = 0.5f / std::sin(kFovY * 0.5f) * 1.08f;
+            const Vec3 eye{0.0f, 0.0f, -distance};
+            frame.viewProj = lookAtLH(eye, {0, 0, 0}, {0, 1, 0}) * perspectiveReversedZ(kFovY, 1.0f, 0.05f, distance * 4.0f);
+            frame.cameraPos = eye;
+            frame.cameraForward = {0, 0, 1};
+            m_thumbLighting = LightingModel::Pbr;
+        } else if (image) { // a 1 m quad seen straight on
             const SpriteEntry& s = m_assets.sprite(path, 1, 1, 0, 0.5f, 0.5f, false, false);
             if (s.mesh != kNoMesh) {
                 const f32 aspect = s.cellHeight ? static_cast<f32>(s.cellWidth) / static_cast<f32>(s.cellHeight) : 1.0f;
@@ -769,6 +787,7 @@ void App::frame(f64 dt) {
     m_matGraph.draw(*m_renderer, m_assets, m_project, m_time, m_showMatGraph);
     drawProblems();
     drawCompare();
+    drawMaterialLibrary();
     drawStats();
     drawShaderCosts();
     if (!viewCovered) {

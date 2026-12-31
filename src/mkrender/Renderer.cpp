@@ -1,4 +1,5 @@
 #include "mkrender/Renderer.h"
+#include "mkrender/Sky.h"
 
 #include "mkrender/DrawList.h"
 #include "mkrender/LightCluster.h"
@@ -105,7 +106,7 @@ struct FrameConstants {
     f32 wind[4];      // horizontal direction x, z, strength, view time
     u32 style[4];     // toon ramp texture (bindless), hatch spacing (float bits), hatch strength, hatch threshold (0 strength = off)
     f32 invViewProj[16]; // skybox: screen → world direction
-    u32 env[4];          // sky cube, reflection cube (g_cubes index), reflection mip count, present (1)
+    u32 env[4];          // sky cube, reflection cube (g_cubes index), reflection mip count, present (1 sky HDRI, 2 procedural sky)
     f32 envParams[4];    // intensity, cos(rotation), sin(rotation), 0
     f32 sh[9][4];        // ambient SH (rgb, 0)
     u32 probes[4];       // 0, reflection probe count, 0, 0 (the CPU picks a probe per instance: drawInstances)
@@ -131,8 +132,9 @@ struct FrameConstants {
     f32 shadowViewProjFar[2][16]; // cascades 2 and 3
     f32 shadowFar[4];             // cascade 1 and 2 end distances (3 and 4 cascades), world size of a cascade 2/3 texel
     f32 shadowFilter[4];          // cascade blend fraction, smooth filter (1), 0, 0
+    f32 sky[4];                   // procedural sky: haze, cos(sun disk radius) (2 = no disk), disk brightness, intensity
 };
-static_assert(sizeof(FrameConstants) == 1040 && offsetof(FrameConstants, shadowViewProjFar) == 880 && offsetof(FrameConstants, shadowFar) == 1008);
+static_assert(sizeof(FrameConstants) == 1056 && offsetof(FrameConstants, sky) == 1040 && offsetof(FrameConstants, shadowViewProjFar) == 880 && offsetof(FrameConstants, shadowFar) == 1008);
 static_assert(offsetof(FrameConstants, lights) == 480 && offsetof(FrameConstants, depthParams) == 672); // GpuParticles.hlsl reads them by offset
 
 // Push constants of shaders/LightCull.hlsl (CullPush)
@@ -2042,6 +2044,10 @@ void Renderer::updateProbeGi() {
         if (!bucket.empty()) mix(bucket.data(), bucket.size() * sizeof(InstanceData));
     if (!m->frameLights.empty()) mix(m->frameLights.data(), m->frameLights.size() * sizeof(PointLight));
     mix(&m->sceneParams.sunDirection, sizeof(Vec3)), mix(&m->sceneParams.sunColor, sizeof(Vec3)), mix(&m->sceneParams.skyColor, sizeof(Vec3));
+    if (const ProceduralSky& s = m->sceneParams.proceduralSky; s.enabled) {
+        const f32 values[4] = {s.intensity, s.haze, m->sceneParams.groundColor.x + m->sceneParams.groundColor.y * 2.0f + m->sceneParams.groundColor.z * 4.0f, 1.0f};
+        mix(values, sizeof(values));
+    }
     mix(&m->giCenter, sizeof(Vec3)), mix(&m->giExtent, sizeof(Vec3)), mix(&m->giStrength, sizeof(f32));
     m->giStable = hash == m->giHash ? m->giStable + 1 : 0;
     m->giHash = hash;
@@ -2626,6 +2632,21 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         const f32 params[4] = {std::max(p.environmentIntensity, 0.0f), std::cos(p.environmentRotation), std::sin(p.environmentRotation), 0.0f};
         std::memcpy(fc.envParams, params, sizeof(params));
         for (u32 i = 0; i < 9; ++i) std::memcpy(fc.sh[i], e.sh[i], sizeof(e.sh[i]));
+    } else if (p.proceduralSky.enabled) {
+        const ProceduralSky& s = p.proceduralSky;
+        const SkyLight light = proceduralSkyLight(s, p.sunDirection, p.sunColor, p.groundColor);
+        fc.env[3] = 2;
+        fc.envParams[0] = 1.0f; // the SH already has the intensity
+        fc.envParams[1] = 1.0f;
+        for (u32 i = 0; i < 9; ++i) std::memcpy(fc.sh[i], light.sh[i], sizeof(light.sh[i]));
+        fc.sky[0] = std::clamp(s.haze, 0.0f, 10.0f);
+        fc.sky[1] = s.sunDiskSize > 0.0f ? std::cos(std::min(s.sunDiskSize, 90.0f) * 0.5f * 0.017453293f) : 2.0f;
+        fc.sky[2] = std::max(s.sunDiskBrightness, 0.0f);
+        fc.sky[3] = std::max(s.intensity, 0.0f);
+        // What reads the plain sky color (volumetric fog) gets the light from above; the distance fog the horizon
+        const f32 up[4] = {light.up.x, light.up.y, light.up.z, 0.0f};
+        std::memcpy(fc.skyColor, up, sizeof(up));
+        if (s.fog) std::memcpy(fc.fogColor, &light.horizon.x, 3 * sizeof(f32));
     }
     // Reflection probes: kept on the CPU, which picks the nearest per instance (drawInstances); the shaders only see the count
     frameProbes.clear();
@@ -2776,8 +2797,8 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     }
     fc.materials[0] = static_cast<u32>(materialOffset);
     fc.materials[1] = static_cast<u32>(materials.size());
-    lastFrameTextures = {(withShadows && shadowCascades) || probeShadow ? fc.shadow[0] : kNoTexture, fc.env[3] ? fc.env[0] : kNoTexture,
-                         fc.env[3] ? fc.env[1] : kNoTexture, fc.style[0]};
+    lastFrameTextures = {(withShadows && shadowCascades) || probeShadow ? fc.shadow[0] : kNoTexture, fc.env[3] == 1 ? fc.env[0] : kNoTexture,
+                         fc.env[3] == 1 ? fc.env[1] : kNoTexture, fc.style[0]};
     if (u8* cpu = device.allocUpload(sizeof(fc), kRingAlignment, offset)) std::memcpy(cpu, &fc, sizeof(fc));
     else warnOverflow(sizeof(fc));
 }

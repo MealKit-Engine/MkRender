@@ -414,6 +414,21 @@ struct ResolutionSettings {
 
 inline constexpr u32 kMaxViews = 4; // views in one frame (Renderer::nextView)
 
+// A sky worked out from the sun (FrameParams::proceduralSky): blue by day, red at sunrise and sunset, dark at night. Off by default. While it is on and
+// there is no sky HDRI (FrameParams::environment == 0), it is the background and it lights the scene: the ambient light and the environment reflections
+// follow sunDirection and sunColor, so a time of day needs nothing baked. skyColor is then unused and groundColor is the ground below the horizon
+struct ProceduralSky {
+    bool enabled = false;
+    f32 intensity = 1.0f;          // brightness of the sky and of the light it gives
+    f32 haze = 1.0f;               // dust and moisture: 0 clear deep blue, 1 an ordinary day, up to 10 milky
+    f32 sunDiskSize = 0.53f;       // degrees across (the real sun), 0 = no disk
+    f32 sunDiskBrightness = 20.0f; // of the disk, times sunColor
+    bool fog = true;               // the distance fog takes the sky's color at the horizon instead of fogColor
+};
+
+// The sky's light (linear) from a direction, without the sun disk: what the shader draws and what lights the scene. All vectors may have any length
+Vec3 proceduralSkyColor(const ProceduralSky& sky, Vec3 sunDirection, Vec3 sunColor, Vec3 groundColor, Vec3 direction);
+
 struct FrameParams {
     Viewport viewport;
     Mat4 viewProj;
@@ -446,6 +461,7 @@ struct FrameParams {
     u32 environment = 0;
     f32 environmentIntensity = 1.0f;
     f32 environmentRotation = 0.0f;
+    ProceduralSky proceduralSky; // used while environment is 0
     // Reflection probes (caller's memory, read only during beginFrame/drawToTarget). Beyond kMaxReflectionProbes, from the front
     const ReflectionProbe* probes = nullptr;
     u32 probeCount = 0;

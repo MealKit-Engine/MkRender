@@ -773,6 +773,7 @@ void App::drawStats() {
         if (s.gpuValid) ImGui::TextWrapped(tr("GPU %.2f ms (opaque %.2f, shadow %.2f, post %.2f)"), s.gpuFrameMs, s.gpuPassMs[0], s.gpuPassMs[1], s.gpuPassMs[2]);
         bool vsync = m_renderer->vsync();
         if (checkbox(tr("VSync"), &vsync)) m_renderer->setVsync(vsync);
+        drawGpuGraph();
         form::section(tr("Log"));
         if (ImGui::BeginChild("log", {0, 0}, ImGuiChildFlags_Borders)) {
             ImGui::PushTextWrapPos(0.0f);

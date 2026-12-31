@@ -127,6 +127,56 @@ int main(int argc, char** argv) {
     }
     CHECK(all.connect({sum, 0, 1, 0}) && all.connect({sum, 0, 1, 1}) && all.connect({sum, 0, 1, 3}));
     CHECK(generate(all, "all", code, error));
+    // Comments and groups: kept in the file as remarks, and no part of the shader
+    Graph noted = newGraph();
+    const int red = noted.add("color", 10, 20), times = noted.add("multiply", 200, 20);
+    CHECK(noted.connect({red, 0, times, 0}) && noted.connect({times, 0, 1, 0}));
+    std::string bare;
+    CHECK(generate(noted, "a", bare, error));
+    const int note = noted.addComment(-5, 0, " two\nlines \\ here ");
+    CHECK(note > times && noted.add("uv", 0, 0) > note); // one numbering
+    noted.remove(note + 1);
+    noted.group({red, note, 99}, "tint");
+    noted.group({times});
+    CHECK(noted.groups.size() == 2 && noted.groups[0].members == std::vector<int>({red, note}));
+    Graph reread;
+    CHECK(load(save(noted), reread, error) && save(reread) == save(noted));
+    CHECK(reread.comments[note].text == noted.comments[note].text && reread.groups[0].name == "tint" && reread.groups.size() == 2);
+    CHECK(generate(reread, "a", code, error) && code == bare);
+    // What a reader of nodes only sees: every added line is a remark
+    std::string nodesOnly, saved = save(noted);
+    for (size_t at = 0, end = 0; at < saved.size(); at = end + 1) {
+        end = saved.find('\n', at);
+        if (saved[at] != '#') nodesOnly += saved.substr(at, end - at + 1);
+    }
+    CHECK(load(nodesOnly, reread, error) && reread.comments.empty() && reread.groups.empty() && reread.nodes.size() == noted.nodes.size());
+    // Damaged remarks, taken numbers and members that are gone are left out, not errors
+    CHECK(load(nodesOnly + "#@comment x\n#@comment 1 0 0 taken\n#@group 77 gone\n#@group\n# @comment 9 0 0 mine\n", reread, error));
+    CHECK(reread.comments.empty() && reread.groups.empty());
+
+    // Copy and paste: links and whole groups among what was chosen, never the output
+    CHECK(copy(noted, {1}).empty() && copy(noted, {}).empty());
+    const std::string clip = copy(noted, {1, red, times, note});
+    float left = 0, top = 0;
+    CHECK(clipOrigin(clip, left, top) && left == -5 && top == 0);
+    CHECK(!clipOrigin("some other text", left, top) && paste(noted, "entity\nid 1\n", 0, 0).empty());
+    const std::vector<int> made = paste(noted, clip, 30, 40);
+    CHECK(made.size() == 3 && noted.nodes.size() == 5 && noted.comments.size() == 2 && noted.groups.size() == 4 && noted.links.size() == 3);
+    CHECK(noted.nodes[made[0]].x == 40 && noted.nodes[made[0]].y == 60 && noted.comments[made[2]].text == noted.comments[note].text);
+    CHECK(noted.links.back() == (Link{made[0], 0, made[1], 0}));
+    // Only part of a group: the copy is loose. A link from outside isn't taken along
+    CHECK(paste(noted, copy(noted, {red}), 0, 0).size() == 1 && noted.groups.size() == 4);
+    // times is all of its group, so the group comes along; its input stays unconnected
+    CHECK(paste(noted, copy(noted, {times}), 0, 0).size() == 1 && noted.groups.size() == 5 && noted.links.size() == 3);
+    // Into another graph
+    Graph other = newGraph();
+    CHECK(paste(other, clip, 0, 0).size() == 3 && other.nodes.size() == 3 && other.groups.size() == 2 && load(save(other), reread, error));
+    // Removing members empties and drops a group; ungrouping keeps the nodes
+    noted.remove(times);
+    CHECK(noted.groups.size() == 4);
+    noted.ungroup({note});
+    CHECK(noted.groups.size() == 3 && noted.nodes.count(red) && noted.comments.count(note));
+
     if (argc > 1)
         if (std::FILE* f = std::fopen(argv[1], "wb")) {
             std::fwrite(code.data(), 1, code.size(), f);

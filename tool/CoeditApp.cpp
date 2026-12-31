@@ -267,7 +267,7 @@ void App::coeditFrame() {
         args >> id >> x;
         const Entity* e = m_scene.find(id);
         if (e && e->position.x >= x) done();
-    } else if (word == "brush") { // brush <id> <x> <y> <z> <mode> <frames>: hold the brush on that point (mode: terrain brush 0..5, scatter 10 paint / 11 erase)
+    } else if (word == "brush") { // brush <id> <x> <y> <z> <mode> <frames>: hold the brush on that point (mode: terrain brush 0..7, scatter 10 paint / 11 erase)
         std::istringstream args(rest);
         u32 id = 0;
         float x = 0, y = 0, z = 0;

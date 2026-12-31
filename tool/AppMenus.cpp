@@ -65,6 +65,7 @@ void App::buildCommands(const std::string& userDir) {
          },
          .section = trn("File")},
         {.name = trn("Save screenshot (3D only)"), .run = [this] { saveScreenshotToPrefs(); }, .section = trn("File")},
+        {.name = trn("Capture pictures..."), .run = [this] { m_showCapture = true; }, .section = trn("File")},
         {.name = trn("Quit"), .run = [this] { requestQuit(); }, .section = trn("File")},
         {.name = trn("Undo"), .chord = kUndo, .enabled = [this] { return graphKeys() ? m_matGraph.canStep(true) : m_edit.canStep(true); },
          .run = [this] { graphKeys() ? m_matGraph.step(true) : undo(false); },
@@ -365,6 +366,7 @@ void App::drawMenu() {
             c.menuItem("Reload models");
             ImGui::Separator();
             c.menuItem("Save screenshot (3D only)");
+            c.menuItem("Capture pictures...");
             ImGui::Separator();
             c.menuItem("Quit");
             ImGui::EndMenu();

@@ -41,7 +41,7 @@ App::EventEdit App::eventTrack(const std::vector<AnimFileEvent>& events, f32 uni
     const float mousePlace = std::clamp((ImGui::GetIO().MousePos.x - left) / width, 0.0f, 1.0f);
     EventEdit edit;
     if (editable && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) edit = {EventEdit::Add, -1, mousePlace};
-    ImGui::SetItemTooltip("%s", tr("Double-click adds an event"));
+    if (editable) ImGui::SetItemTooltip("%s", tr("Double-click adds an event"));
     for (int i = 0; i < static_cast<int>(events.size()); ++i) {
         const AnimFileEvent& event = events[static_cast<size_t>(i)];
         const float x = area.xOf(std::min(event.at * unit, length)), half = 7.0f * dpi;
@@ -62,6 +62,203 @@ App::EventEdit App::eventTrack(const std::vector<AnimFileEvent>& events, f32 uni
         ImGui::PopID();
     }
     return edit;
+}
+
+bool App::animShownPose(const Entity& e, const ModelEntry& model, std::vector<JointPose>& out) const {
+    if (!m_showAnim || e.id != m_anim.entity) return false;
+    if (m_anim.states) {
+        if (m_anim.shown.empty()) return false;
+        m_anim.preview.pose(m_anim.shown, model.skeleton, model.clips, out);
+        return true;
+    }
+    const AnimationClip* clip = findClip(model.clips, m_anim.clip);
+    if (clip) samplePose(model.skeleton, *clip, m_anim.time, false, out);
+    return clip != nullptr;
+}
+
+// The joints of the posed character in the view, with their names: the places to attach things to
+void App::drawAnimJoints(const Entity& e, const ModelEntry& model) {
+    std::vector<JointPose> pose;
+    if (!animShownPose(e, model, pose)) return;
+    std::vector<Mat4> matrices;
+    jointMatrices(model.skeleton, pose, matrices);
+    const Transform w = worldTransform(m_scene, e);
+    ImDrawList& draw = *ImGui::GetBackgroundDrawList();
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool all = model.skeleton.joints.size() <= 24; // more names than that cover each other
+    std::vector<ImVec2> at(matrices.size());
+    std::vector<bool> seen(matrices.size());
+    int hovered = -1;
+    float nearest = 8.0f * form::dpi();
+    Vec3 hoveredAt{};
+    for (size_t j = 0; j < matrices.size(); ++j) {
+        const Vec3 local{matrices[j].m[3][0], matrices[j].m[3][1], -matrices[j].m[3][2]}; // glTF to MealKit: z flipped
+        const Vec3 world = w.position + rotate(w.rotation, {local.x * w.scale.x, local.y * w.scale.y, local.z * w.scale.z});
+        seen[j] = project(world, at[j].x, at[j].y);
+        const float d = std::hypot(at[j].x - mouse.x, at[j].y - mouse.y);
+        if (seen[j] && d < nearest) nearest = d, hovered = static_cast<int>(j), hoveredAt = local;
+    }
+    const ImU32 color = IM_COL32(255, 200, 60, 255), dark = IM_COL32(20, 20, 24, 220);
+    for (size_t j = 0; j < matrices.size(); ++j) {
+        const i32 parent = model.skeleton.joints[j].parent;
+        if (seen[j] && parent >= 0 && seen[static_cast<size_t>(parent)]) draw.AddLine(at[static_cast<size_t>(parent)], at[j], color, 1.0f);
+    }
+    for (size_t j = 0; j < matrices.size(); ++j) {
+        if (!seen[j]) continue;
+        draw.AddCircleFilled(at[j], 3.5f * form::dpi(), color);
+        draw.AddCircle(at[j], 4.5f * form::dpi(), dark);
+        if (all && static_cast<int>(j) != hovered) {
+            const ImVec2 place(at[j].x + 6.0f * form::dpi(), at[j].y - ImGui::GetFontSize() * 0.5f);
+            draw.AddText(ImVec2(place.x + 1.0f, place.y + 1.0f), dark, model.skeleton.joints[j].name.c_str());
+            draw.AddText(place, IM_COL32_WHITE, model.skeleton.joints[j].name.c_str());
+        }
+    }
+    if (hovered >= 0 && !ImGui::GetIO().WantCaptureMouse) // its position from the object's origin, before scale
+        ImGui::SetTooltip("%s\n%.3f %.3f %.3f", model.skeleton.joints[static_cast<size_t>(hovered)].name.c_str(), static_cast<double>(hoveredAt.x),
+                          static_cast<double>(hoveredAt.y), static_cast<double>(hoveredAt.z));
+}
+
+// The state table of an animation file: one state played on the selected character, its blend parameters on sliders
+void App::drawAnimStates(const ModelEntry& model) {
+    const float dpi = form::dpi();
+    loadAnimFiles();
+    if (m_animFiles.empty()) {
+        m_anim.shown.clear();
+        ImGui::TextWrapped("%s", tr("This project has no animation states. They are written in assets/animation/<set>.anim."));
+        return;
+    }
+    const auto setOf = [](const AnimFile& f) { return utf8Of(pathOf(f.path).stem()); };
+    const AnimFile* file = nullptr;
+    for (const AnimFile& f : m_animFiles)
+        if (setOf(f) == m_anim.set) file = &f;
+    if (!file) { // at first: a file whose clips this model has
+        file = &m_animFiles.front();
+        int most = -1;
+        for (const AnimFile& f : m_animFiles) {
+            int has = 0;
+            for (const AnimFileState& s : animStates(f.text))
+                for (const std::string& clip : s.clips) has += findClip(model.clips, clip) ? 1 : 0;
+            if (has > most) most = has, file = &f;
+        }
+        m_anim.set = setOf(*file);
+        m_anim.stateName.clear();
+    }
+    form::label(tr("State file"));
+    if (ImGui::BeginCombo("##set", m_anim.set.c_str())) {
+        for (const AnimFile& f : m_animFiles)
+            if (ImGui::Selectable(setOf(f).c_str(), &f == file)) file = &f, m_anim.set = setOf(f), m_anim.stateName.clear();
+        ImGui::EndCombo();
+    }
+    m_anim.shown = animStates(file->text);
+    const std::vector<AnimFileState>& states = m_anim.shown;
+    if (states.empty()) return;
+    AnimPreview& preview = m_anim.preview;
+    const auto indexOf = [&](const std::string& name) {
+        for (size_t s = 0; s < states.size(); ++s)
+            if (states[s].name == name) return s;
+        return states.size();
+    };
+    const size_t found = indexOf(m_anim.stateName);
+    if (found == states.size()) preview = {}, m_anim.stateName = states.front().name; // the entry state
+    else if (found != preview.state) preview.state = found, preview.fade = 1.0f;      // the file changed
+    const auto go = [&](size_t to) {
+        preview.go(states, to);
+        m_anim.stateName = states[preview.state].name;
+        m_anim.playing = true;
+    };
+    form::label(tr("State"));
+    if (ImGui::BeginCombo("##preview", m_anim.stateName.c_str())) {
+        for (size_t s = 0; s < states.size(); ++s)
+            if (ImGui::Selectable(states[s].name.c_str(), s == preview.state)) go(s);
+        ImGui::EndCombo();
+    }
+    const AnimFileState& state = states[preview.state];
+
+    if (ImGui::Button(m_anim.playing ? tr("Pause") : tr("Play"))) {
+        m_anim.playing = !m_anim.playing;
+        if (m_anim.playing && !state.loop && preview.phase >= 1.0f) preview.phase = 0.0f;
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80.0f * dpi);
+    ImGui::DragFloat("##speed", &m_anim.speed, 0.01f, 0.05f, 4.0f, "x%.2f");
+    ImGui::SetItemTooltip("%s", tr("Playback speed"));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160.0f * dpi);
+    if (ImGui::SliderFloat("##phase", &preview.phase, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) m_anim.playing = false, preview.fade = 1.0f;
+    ImGui::SetItemTooltip("%s", tr("Place in the cycle"));
+
+    // A slider per blend parameter, over the range of its points
+    const bool space = !state.blendParam2.empty();
+    for (int axis = 0; axis < (space ? 2 : 1); ++axis) {
+        const std::string& name = axis ? state.blendParam2 : state.blendParam;
+        if (name.empty() || state.points.empty()) continue;
+        float lo = 1e30f, hi = -1e30f;
+        for (const AnimFilePoint& p : state.points) lo = std::min(lo, axis ? p.at2 : p.at), hi = std::max(hi, axis ? p.at2 : p.at);
+        if (hi - lo < 1e-6f) lo -= 1.0f, hi += 1.0f;
+        form::label(name.c_str());
+        ImGui::PushID(axis);
+        ImGui::SliderFloat("##param", &m_anim.params[name], lo, hi, "%.2f"); // Ctrl+click types a value outside it
+        ImGui::PopID();
+    }
+    preview.advance(states, model.clips, m_anim.params, m_anim.playing ? ImGui::GetIO().DeltaTime * m_anim.speed : 0.0f);
+    const std::vector<AnimWeight> weights = animBlendWeights(state, preview.x, preview.y);
+    for (const AnimWeight& w : weights) {
+        const std::string& clip = state.points[w.point].clip;
+        ImGui::Text("%s %.0f%%", clip.c_str(), static_cast<double>(w.weight) * 100.0);
+        if (!findClip(model.clips, clip)) {
+            ImGui::SameLine();
+            ImGui::TextColored(mkkit::warning(), "%s", tr("This model has no such clip"));
+        }
+    }
+
+    // A 2D blend space: its points (larger: more weight) and the two parameters' place; drag to move it
+    if (space && !state.points.empty()) {
+        float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
+        for (const AnimFilePoint& p : state.points) x0 = std::min(x0, p.at), x1 = std::max(x1, p.at), y0 = std::min(y0, p.at2), y1 = std::max(y1, p.at2);
+        if (x1 - x0 < 1e-6f) x0 -= 1.0f, x1 += 1.0f;
+        if (y1 - y0 < 1e-6f) y0 -= 1.0f, y1 += 1.0f;
+        const float size = 140.0f * dpi, pad = 12.0f * dpi, inner = size - 2.0f * pad;
+        const ImVec2 corner = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("##space", ImVec2(size, size));
+        float& px = m_anim.params[state.blendParam];
+        float& py = m_anim.params[state.blendParam2];
+        if (ImGui::IsItemActive()) {
+            px = x0 + std::clamp((ImGui::GetIO().MousePos.x - corner.x - pad) / inner, 0.0f, 1.0f) * (x1 - x0);
+            py = y1 - std::clamp((ImGui::GetIO().MousePos.y - corner.y - pad) / inner, 0.0f, 1.0f) * (y1 - y0);
+        }
+        const auto place = [&](float x, float y) { // y upwards
+            return ImVec2(corner.x + pad + (x - x0) / (x1 - x0) * inner, corner.y + pad + (y1 - y) / (y1 - y0) * inner);
+        };
+        ImDrawList& draw = *ImGui::GetWindowDrawList();
+        draw.AddRectFilled(corner, ImVec2(corner.x + size, corner.y + size), ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f * dpi);
+        for (size_t i = 0; i < state.points.size(); ++i) {
+            float weight = 0.0f;
+            for (const AnimWeight& w : weights)
+                if (w.point == i) weight = w.weight;
+            const ImVec2 at = place(state.points[i].at, state.points[i].at2);
+            draw.AddCircleFilled(at, (3.0f + 6.0f * weight) * dpi, ImGui::GetColorU32(mkkit::accent()));
+            const char* name = state.points[i].clip.c_str(); // inside the square: left of a point near the right edge, above one near the bottom
+            const ImVec2 text = ImGui::CalcTextSize(name);
+            const ImVec2 label(at.x + 8.0f * dpi + text.x < corner.x + size ? at.x + 8.0f * dpi : at.x - 8.0f * dpi - text.x,
+                               std::min(at.y + 2.0f * dpi, corner.y + size - text.y));
+            draw.AddText(label, ImGui::GetColorU32(ImGuiCol_TextDisabled), name);
+        }
+        const ImVec2 here = place(std::clamp(px, x0, x1), std::clamp(py, y0, y1));
+        draw.AddLine(ImVec2(here.x - 6.0f * dpi, here.y), ImVec2(here.x + 6.0f * dpi, here.y), ImGui::GetColorU32(ImGuiCol_Text), 2.0f * dpi);
+        draw.AddLine(ImVec2(here.x, here.y - 6.0f * dpi), ImVec2(here.x, here.y + 6.0f * dpi), ImGui::GetColorU32(ImGuiCol_Text), 2.0f * dpi);
+    }
+
+    // The transitions, taken by hand: the conditions are not evaluated here
+    for (size_t t = 0; t < state.transitions.size(); ++t) {
+        const AnimFileTransition& transition = state.transitions[t];
+        const size_t to = indexOf(transition.target);
+        if (to == states.size()) continue;
+        ImGui::PushID(static_cast<int>(t));
+        if (ImGui::Button(("-> " + transition.target).c_str())) go(to);
+        ImGui::PopID();
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", transition.when.c_str());
+    }
 }
 
 void App::drawAnimation() {
@@ -92,6 +289,18 @@ void App::drawAnimation() {
         m_anim.clip = (clip ? clip : &model->clips.front())->name;
         m_anim.time = 0.0f;
         m_anim.event = -1;
+        m_anim.set.clear(); // and its own state file
+    }
+    if (ImGui::RadioButton(tr("Clips"), !m_anim.states)) m_anim.states = false;
+    ImGui::SameLine();
+    if (ImGui::RadioButton(tr("State preview"), m_anim.states)) m_anim.states = m_anim.playing = true;
+    ImGui::SameLine();
+    ImGui::Checkbox(tr("Joints"), &m_anim.joints);
+    if (m_anim.states) {
+        drawAnimStates(*model);
+        if (m_anim.joints) drawAnimJoints(*e, *model);
+        ImGui::End();
+        return;
     }
     const AnimationClip& clip = *findClip(model->clips, m_anim.clip);
     const f32 length = std::max(clip.duration, 1.0f / kClipFrameRate);
@@ -219,6 +428,7 @@ void App::drawAnimation() {
             if (writeAnimFile(before.path, changed)) m_animUndo.push_back(before);
         }
     }
+    if (m_anim.joints) drawAnimJoints(*e, *model);
     ImGui::End();
 }
 

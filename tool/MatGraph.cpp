@@ -94,7 +94,7 @@ int Graph::add(const std::string& kind, float x, float y) {
     const Kind* k = findKind(kind);
     if (!k) return 0;
     Node n;
-    n.id = nodes.empty() ? 1 : nodes.rbegin()->first + 1;
+    n.id = nextId();
     n.kind = kind;
     n.x = x;
     n.y = y;
@@ -107,10 +107,40 @@ int Graph::add(const std::string& kind, float x, float y) {
 }
 
 void Graph::remove(int id) {
-    const auto it = nodes.find(id);
-    if (it == nodes.end() || it->second.kind == "output") return;
-    nodes.erase(it);
-    std::erase_if(links, [id](const Link& l) { return l.from == id || l.to == id; });
+    if (const auto it = nodes.find(id); it != nodes.end()) {
+        if (it->second.kind == "output") return;
+        nodes.erase(it);
+        std::erase_if(links, [id](const Link& l) { return l.from == id || l.to == id; });
+    } else if (!comments.erase(id))
+        return;
+    for (Group& g : groups) std::erase(g.members, id);
+    std::erase_if(groups, [](const Group& g) { return g.members.empty(); });
+}
+
+int Graph::nextId() const {
+    return std::max(nodes.empty() ? 0 : nodes.rbegin()->first, comments.empty() ? 0 : comments.rbegin()->first) + 1;
+}
+
+int Graph::addComment(float x, float y, const std::string& text) {
+    const int id = nextId();
+    comments[id] = {id, x, y, text};
+    return id;
+}
+
+void Graph::ungroup(const std::vector<int>& ids) {
+    std::erase_if(groups, [&ids](const Group& g) {
+        return std::any_of(ids.begin(), ids.end(), [&g](int id) { return std::binary_search(g.members.begin(), g.members.end(), id); });
+    });
+}
+
+void Graph::group(const std::vector<int>& ids, const std::string& name) {
+    std::set<int> in;
+    for (const int id : ids)
+        if (has(id)) in.insert(id);
+    if (in.empty()) return;
+    for (Group& g : groups) std::erase_if(g.members, [&in](int id) { return in.count(id) > 0; });
+    std::erase_if(groups, [](const Group& g) { return g.members.empty(); });
+    groups.push_back({name, {in.begin(), in.end()}});
 }
 
 bool Graph::connect(const Link& link) {
@@ -191,11 +221,33 @@ std::string save(const Graph& graph) {
     std::sort(links.begin(), links.end(), [](const Link& a, const Link& b) { return a.to != b.to ? a.to < b.to : a.in < b.in; });
     for (const Link& l : links)
         out += "link " + std::to_string(l.from) + " " + std::to_string(l.out) + " " + std::to_string(l.to) + " " + std::to_string(l.in) + "\n";
+    for (const auto& [id, c] : graph.comments)
+        out += "#@comment " + std::to_string(id) + " " + number(c.x) + " " + number(c.y) + " " + escape(c.text) + "\n";
+    for (const Group& g : graph.groups) {
+        std::string members;
+        for (const int id : g.members) members += (members.empty() ? "" : ",") + std::to_string(id);
+        out += "#@group " + members + " " + escape(g.name) + "\n";
+    }
     return out;
 }
 
-bool load(const std::string& text, Graph& out, std::string& error) {
+namespace {
+
+// What follows the one space after a line's numbers, as it was written
+std::string remainder(std::istringstream& words) {
+    std::string rest;
+    std::getline(words, rest);
+    if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
+    std::string out = unescape(rest);
+    std::erase(out, '\r');
+    return out;
+}
+
+// A .matgraph text, or a copied part of one (which has no output node)
+bool read(const std::string& text, Graph& out, std::string& error) {
     out = Graph();
+    std::vector<Comment> comments; // placed after the nodes, whose numbers come first
+    std::vector<Group> groups;
     std::istringstream in(text);
     std::string line;
     int row = 0;
@@ -208,7 +260,27 @@ bool load(const std::string& text, Graph& out, std::string& error) {
         ++row;
         std::istringstream words(line);
         std::string word;
-        if (!(words >> word) || word[0] == '#') continue;
+        if (!(words >> word)) continue;
+        // A damaged one is left out: to others these are remarks, and the graph stays readable
+        if (word == "#@comment") {
+            Comment c;
+            if (words >> c.id >> c.x >> c.y) {
+                c.x = plain(c.x), c.y = plain(c.y);
+                c.text = remainder(words);
+                comments.push_back(std::move(c));
+            }
+        } else if (word == "#@group") {
+            std::string members;
+            if (words >> members) {
+                std::replace(members.begin(), members.end(), ',', ' ');
+                std::istringstream ids(members);
+                Group g;
+                for (int id = 0; ids >> id;) g.members.push_back(id);
+                g.name = remainder(words);
+                groups.push_back(std::move(g));
+            }
+        }
+        if (word[0] == '#') continue;
         if (!header) {
             std::string format;
             int version = 0;
@@ -260,9 +332,90 @@ bool load(const std::string& text, Graph& out, std::string& error) {
             return fail("unknown line '" + word + "'");
     }
     if (!header) return fail("empty file");
+    for (Comment& c : comments)
+        if (c.id > 0 && c.id < (1 << 24) && !out.has(c.id)) out.comments[c.id] = std::move(c);
+    std::set<int> grouped;
+    for (Group& g : groups) {
+        std::sort(g.members.begin(), g.members.end());
+        std::erase_if(g.members, [&](int id) { return !out.has(id) || !grouped.insert(id).second; });
+        if (!g.members.empty()) out.groups.push_back(std::move(g));
+    }
+    return true;
+}
+
+} // namespace
+
+bool load(const std::string& text, Graph& out, std::string& error) {
+    if (!read(text, out, error)) return false;
+    int row = static_cast<int>(std::count(text.begin(), text.end(), '\n'));
+    const auto fail = [&](const std::string& what) {
+        error = "line " + std::to_string(row) + ": " + what;
+        return false;
+    };
     const auto outputs = std::count_if(out.nodes.begin(), out.nodes.end(), [](const auto& n) { return n.second.kind == "output"; });
     if (outputs != 1) return fail("needs exactly one output node");
     return true;
+}
+
+std::string copy(const Graph& graph, const std::vector<int>& ids) {
+    const std::set<int> chosen(ids.begin(), ids.end());
+    Graph part;
+    for (const int id : chosen) {
+        if (const auto n = graph.nodes.find(id); n != graph.nodes.end() && n->second.kind != "output") part.nodes.insert(*n);
+        if (const auto c = graph.comments.find(id); c != graph.comments.end()) part.comments.insert(*c);
+    }
+    if (part.nodes.empty() && part.comments.empty()) return {};
+    for (const Link& l : graph.links)
+        if (part.nodes.count(l.from) && part.nodes.count(l.to)) part.links.push_back(l);
+    for (const Group& g : graph.groups)
+        if (std::all_of(g.members.begin(), g.members.end(), [&part](int id) { return part.has(id); })) part.groups.push_back(g);
+    return save(part);
+}
+
+bool clipOrigin(const std::string& clip, float& x, float& y) {
+    Graph part;
+    std::string error;
+    if (!read(clip, part, error)) return false;
+    bool any = false;
+    const auto take = [&](float px, float py) {
+        x = any ? std::min(x, px) : px;
+        y = any ? std::min(y, py) : py;
+        any = true;
+    };
+    for (const auto& [id, n] : part.nodes)
+        if (n.kind != "output") take(n.x, n.y);
+    for (const auto& [id, c] : part.comments) take(c.x, c.y);
+    return any;
+}
+
+std::vector<int> paste(Graph& graph, const std::string& clip, float dx, float dy) {
+    Graph part;
+    std::string error;
+    std::vector<int> added;
+    if (!read(clip, part, error)) return added;
+    std::map<int, int> to; // the copied number → the new one
+    for (auto& [id, n] : part.nodes) {
+        if (n.kind == "output") continue;
+        Node own = n;
+        own.id = graph.nextId();
+        own.x += dx, own.y += dy;
+        graph.nodes[own.id] = own;
+        to[id] = own.id;
+        added.push_back(own.id);
+    }
+    for (const auto& [id, c] : part.comments) {
+        to[id] = graph.addComment(c.x + dx, c.y + dy, c.text);
+        added.push_back(to[id]);
+    }
+    for (const Link& l : part.links)
+        if (to.count(l.from) && to.count(l.to)) graph.connect({to[l.from], l.out, to[l.to], l.in});
+    for (const Group& g : part.groups) {
+        std::vector<int> members;
+        for (const int id : g.members)
+            if (to.count(id)) members.push_back(to[id]);
+        graph.group(members, g.name);
+    }
+    return added;
 }
 
 bool filePrelude(const std::string& source, const PreviewTexture& texture, std::string& prelude, std::string& error, bool packed) {

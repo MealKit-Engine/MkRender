@@ -44,6 +44,8 @@ struct AnimationClip {
 void samplePose(const Skeleton& skeleton, const AnimationClip& clip, f32 seconds, bool loop, std::vector<JointPose>& out);
 // Rest pose
 void restPose(const Skeleton& skeleton, std::vector<JointPose>& out);
+// Between two poses, per joint (weight 0 = a, 1 = b; the engine's blendPoses). out may be a or b
+void blendPoses(const std::vector<JointPose>& a, const std::vector<JointPose>& b, f32 weight, std::vector<JointPose>& out);
 // Joint world matrices (glTF space, row vectors, including the root node transform)
 void jointMatrices(const Skeleton& skeleton, const std::vector<JointPose>& pose, std::vector<Mat4>& out);
 // View palette: joint world × inverse bind, in MealKit coordinates (z flipped). Passed directly to the renderer's drawSkinned

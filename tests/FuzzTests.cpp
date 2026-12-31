@@ -142,6 +142,7 @@ std::vector<mkcontract::fuzz::Target> mkcontract::fuzz::targets() {
     matgraph::Graph g = matgraph::newGraph();
     const int color = g.add("color", 0, 0);
     g.connect({color, 0, 1, 0});
+    g.group({color, g.addComment(0, 0, "a\nnote")}, "tint");
     Heightmap hills = flatHeightmap(33, 20000);
     return {{"scene", scene, {scenes + entity, "version 1\nentity\nname a\nkind box\nend\n"}},
             {"prefab", prefab, {prefabs + entity, prefabs}},

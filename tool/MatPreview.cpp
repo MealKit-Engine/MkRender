@@ -259,7 +259,7 @@ void MatPreview::updateFile(Renderer& renderer, Assets& assets, const std::strin
     const std::string text(std::istreambuf_iterator<char>(in), {});
     std::string prelude, error;
     std::error_code ec;
-    const auto written = fs::last_write_time(path, ec).time_since_epoch().count(); // a save recompiles, also of an include-only change
+    const auto written = static_cast<long long>(fs::last_write_time(path, ec).time_since_epoch().count()); // a save recompiles, also of an include-only change
     std::string include = path;
     std::replace(include.begin(), include.end(), '\\', '/');
     if (!matgraph::filePrelude(text, texture, prelude, error)) m_error = error;

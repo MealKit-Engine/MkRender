@@ -975,4 +975,4 @@ Picture (PNG relative to assets) = 그림 (에셋 기준 PNG)
 Tint = 색조
 Opacity (0..1) = 불투명도 (0~1)
 Order (where decals overlap the higher one is on top) = 순서 (데칼이 겹치면 높은 쪽이 위)
-Fades out at this distance from the camera (m, 0 = never) = 카메라에서 이 거리만큼 멀어지면 사라짐 (m, 0 = 안 사라짐)
+Fades out at this distance from the camera (m, 0: never) = 카메라에서 이 거리만큼 멀어지면 사라짐 (m, 0: 안 사라짐)

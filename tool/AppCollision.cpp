@@ -36,15 +36,15 @@ void App::saveImport(const std::string& model) {
     if (ec) view.time = {};
 }
 
-void App::takeImportsAlong(const std::vector<mkcontract::AssetRename::Move>& moves, bool back) {
-    const std::string stayed = moveImports(m_project, moves, back);
+void App::takeImportsAlong(const std::vector<mkcontract::AssetRename::Move>& moves) {
+    const std::string stayed = moveImports(m_project, moves);
     if (!stayed.empty()) say(trn("%s stayed where it was: there is one at the new place already"), stayed.c_str());
 }
 
 void App::drawCollisionSettings(const std::string& model, const ModelEntry& entry) {
     ImportView& view = importOf(model);
     ImportSettings& s = view.settings;
-    ImGui::PushID("collision");
+    ImGui::PushID(model.c_str()); // a value still being typed must not reach the next model's field
     ImGui::BeginDisabled(m_coedit.active()); // the others don't get the file
     const char* names[] = {tr("Convex hull"), tr("Box"), tr("Sphere"), tr("Capsule"), tr("Triangle mesh"), tr("None (no collision)"), tr("Placed by hand")};
     const Vec3 lo = entry.boundsMin, hi = entry.boundsMax;

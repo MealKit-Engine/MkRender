@@ -199,12 +199,13 @@ void testImportSettings() {
     fs::create_directories("import_project/assets/models/a");
     CHECK(writeImportText("import_project/assets/models/a/x.glb", "@format import 1\ncollision box\n"));
     const std::vector<mkcontract::AssetRename::Move> moves = {{"assets/models/a/x.glb", "assets/models/b/y.glb"}};
-    CHECK(moveImports("import_project", moves, false).empty());
+    CHECK(moveImports("import_project", moves).empty());
     CHECK(fs::exists("import_project/assets/models/b/y.glb.import") && !fs::exists("import_project/assets/models/a/x.glb.import"));
-    CHECK(moveImports("import_project", moves, true).empty());
+    // An undone rename gives the moves the other way around
+    CHECK(moveImports("import_project", {{moves[0].to, moves[0].from}}).empty());
     CHECK(fs::exists("import_project/assets/models/a/x.glb.import"));
     CHECK(writeImportText("import_project/assets/models/b/y.glb", "@format import 1\ncollision none\n"));
-    CHECK(moveImports("import_project", moves, false) == "assets/models/a/x.glb.import"); // not written over
+    CHECK(moveImports("import_project", moves) == "assets/models/a/x.glb.import"); // not written over
     CHECK(writeImportText("import_project/assets/models/b/y.glb", ""));
     CHECK(!fs::exists("import_project/assets/models/b/y.glb.import"));
     fs::remove_all("import_project");

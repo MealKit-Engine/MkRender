@@ -127,11 +127,11 @@ bool writeImportText(const std::string& modelFile, const std::string& text) {
     return !ec;
 }
 
-std::string moveImports(const std::string& project, const std::vector<mkcontract::AssetRename::Move>& moves, bool back) {
+std::string moveImports(const std::string& project, const std::vector<mkcontract::AssetRename::Move>& moves) {
     std::string stayed;
     for (const mkcontract::AssetRename::Move& m : moves) {
         if (!m.from.ends_with(".glb") && !m.from.ends_with(".gltf")) continue;
-        const std::string from = (back ? m.to : m.from) + kImportSuffix, to = (back ? m.from : m.to) + kImportSuffix;
+        const std::string from = m.from + kImportSuffix, to = m.to + kImportSuffix;
         const std::filesystem::path source = mkcontract::pathOf(mkcontract::joinPath(project, from)),
                                     target = mkcontract::pathOf(mkcontract::joinPath(project, to));
         std::error_code ec;

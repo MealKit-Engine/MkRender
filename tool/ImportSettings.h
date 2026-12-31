@@ -46,8 +46,9 @@ std::string importText(const ImportSettings& settings);
 std::string readImportText(const std::string& modelFile);
 bool writeImportText(const std::string& modelFile, const std::string& text);
 
-// After mkcontract renamed or moved assets (done.moves), takes each moved model's sidecar along; back: after that rename was undone.
+// After mkcontract renamed or moved assets (done.moves), takes each moved model's sidecar along (mkkit::AssetRename::undo
+// gives the moves of the way back, so an undone rename is the same call).
 // A sidecar already at the new place is not written over. "" or the sidecar that stayed behind
-std::string moveImports(const std::string& project, const std::vector<mkcontract::AssetRename::Move>& moves, bool back);
+std::string moveImports(const std::string& project, const std::vector<mkcontract::AssetRename::Move>& moves);
 
 } // namespace mkrender::tool

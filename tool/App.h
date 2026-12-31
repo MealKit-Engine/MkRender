@@ -468,7 +468,7 @@ private:
     ImportView& importOf(const std::string& model); // read again when the file changes
     void drawCollisionSettings(const std::string& model, const ModelEntry& entry);
     void saveImport(const std::string& model);      // the view's settings to the file
-    void takeImportsAlong(const std::vector<mkcontract::AssetRename::Move>& moves, bool back);
+    void takeImportsAlong(const std::vector<mkcontract::AssetRename::Move>& moves);
     std::map<std::string, ImportView> m_imports;
     std::vector<std::pair<std::string, std::string>> m_importUndo; // model and the file's text before each change
     // Navigation mesh (AppNavMesh.cpp, NavMeshFile.h)

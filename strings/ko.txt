@@ -1035,3 +1035,17 @@ Key from view = 보는 화면으로 키 추가
 Fly the view where the camera should be, pick the time on the ruler, then add the key = 카메라를 둘 곳으로 화면을 옮기고, 눈금자에서 시간을 고른 뒤 키를 추가하세요
 Remove key = 키 지우기
 Field of view = 시야각
+
+# Compare Versions
+Compare Versions = 버전 비교
+Cannot read the other version: %s = 다른 버전을 읽을 수 없어요: %s
+No committed version of this scene: the project needs git and a commit that holds the file. = 이 씬의 커밋된 버전이 없어요. 프로젝트에 git과 이 파일이 든 커밋이 필요해요.
+Last commit = 마지막 커밋
+Saved file = 저장된 파일
+Another file... = 다른 파일...
+Choose what to compare the open scene with. = 열린 씬을 무엇과 비교할지 고르세요.
+Compared with: %s. The list does not follow later edits: compare again to refresh it. = 비교 대상: %s. 이후의 편집은 목록에 반영되지 않아요. 다시 비교하면 갱신돼요.
+Nothing differs. = 다른 점이 없어요.
+added = 추가됨
+removed = 삭제됨
+changed = 변경됨

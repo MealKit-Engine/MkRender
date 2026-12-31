@@ -53,6 +53,19 @@ int main() {
     m = mergeScenes(base, ours, theirs);
     CHECK(m.scene.find(door) && !m.scene.find(rock) && m.conflicts.size() == 1);
 
+    // What differs, object by object and value by value
+    ours = base;
+    ours.find(door)->position.y += 1.0f;
+    std::erase_if(ours.entities, [&](const Entity& e) { return e.id == rock; });
+    const auto added = ours.add(kKindSolid, "Crate").id;
+    ours.environment.fogDensity = 0.5f;
+    const std::vector<SceneChange> changes = diffScenes(base, ours);
+    CHECK(changes.size() == 4 && changes[0].id == 0 && changes[0].lines.size() == 1 && changes[0].lines[0].key == "fog");
+    CHECK(changes.size() == 4 && changes[1].id == door && changes[1].lines.size() == 1 && changes[1].lines[0].key == "position");
+    CHECK(changes.size() == 4 && changes[2].id == added && changes[2].kind == SceneChange::Kind::Added && changes[3].id == rock &&
+          changes[3].kind == SceneChange::Kind::Removed);
+    CHECK(diffScenes(base, base).empty());
+
     std::printf(g_failed ? "%d failed\n" : "ok\n", g_failed);
     return g_failed ? 1 : 0;
 }

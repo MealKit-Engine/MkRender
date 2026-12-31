@@ -16,6 +16,7 @@
 #include "Measure.h"
 #include "SceneEdit.h"
 #include "SceneFile.h"
+#include "SceneMerge.h"
 #include "SceneFilter.h"
 #include "Strings.h"
 #include "TerrainTools.h"
@@ -286,6 +287,14 @@ private:
     std::filesystem::file_time_type m_matTime{};
     bool m_showMatInstance = false, m_matFocused = false, m_matNewPopup = false;
     char m_matNewName[64] = {};
+    // Compare Versions (AppDiff.cpp): what differs between the scene as it is now and another version of its file
+    void compareWithFile(const std::string& path);
+    void compareWithCommit(); // the scene file as the last git commit has it
+    void drawDiff();
+    bool m_showDiff = false;
+    std::string m_diffAgainst, m_diffOf; // what was compared with (shown), and the scene's path then
+    std::vector<SceneChange> m_diff;
+    mkkit::FileDialog m_diffDialog;
     // Compare Objects (AppCompare.cpp): pinned objects side by side with the selected one
     void pinObject(u32 id);
     void drawCompare();

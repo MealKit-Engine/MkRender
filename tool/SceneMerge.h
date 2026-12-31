@@ -17,6 +17,21 @@ struct MergedScene {
 
 MergedScene mergeScenes(const Scene& base, const Scene& ours, const Scene& theirs);
 
+// What differs between two versions of a scene, by object and by value
+struct SceneChange {
+    enum class Kind { Added, Removed, Changed };
+    struct Line {
+        std::string key, before, after; // a line the file has ("position", "field hp", "post exposure"); empty: not there
+    };
+    u32 id = 0; // 0: the environment
+    Kind kind = Kind::Changed;
+    std::string name;        // of the object, as it is now (as it was, when removed)
+    std::vector<Line> lines; // Changed only
+};
+
+// The environment first, then changed and added objects in the order of `after`, then removed ones
+std::vector<SceneChange> diffScenes(const Scene& before, const Scene& after);
+
 // The command line's merge (--merge <base> <ours> <theirs>), made for git's merge driver: the result replaces the ours file.
 // 0: merged, 1: merged with conflicts (printed), 2: a file can't be read, or has lines this version would drop: nothing is written
 int mergeSceneFiles(const std::string& base, const std::string& ours, const std::string& theirs);

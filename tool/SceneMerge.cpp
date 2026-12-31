@@ -81,6 +81,49 @@ bool unchanged(const Entity& a, const Entity& b) { return entityBlock(a) == enti
 
 } // namespace
 
+namespace {
+
+using Lines = std::vector<std::pair<std::string, std::string>>;
+
+std::vector<SceneChange::Line> diffLines(const Lines& before, const Lines& after) {
+    std::map<std::string, std::string> was(before.begin(), before.end());
+    std::vector<SceneChange::Line> out;
+    for (const auto& [key, value] : after) {
+        const auto it = was.find(key);
+        if (it == was.end()) out.push_back({key, {}, value});
+        else {
+            if (it->second != value) out.push_back({key, it->second, value});
+            was.erase(it);
+        }
+    }
+    for (const auto& [key, value] : before)
+        if (was.count(key)) out.push_back({key, value, {}});
+    return out;
+}
+
+} // namespace
+
+std::vector<SceneChange> diffScenes(const Scene& before, const Scene& after) {
+    std::vector<SceneChange> out;
+    if (auto lines = diffLines(environmentLines(before.environment), environmentLines(after.environment)); !lines.empty())
+        out.push_back({0, SceneChange::Kind::Changed, {}, std::move(lines)});
+    // By id in a map: a scene can hold thousands of objects
+    std::map<u32, const Entity*> was;
+    for (const Entity& e : before.entities) was.emplace(e.id, &e);
+    for (const Entity& e : after.entities) {
+        const auto it = was.find(e.id);
+        if (it == was.end()) out.push_back({e.id, SceneChange::Kind::Added, e.name, {}});
+        else {
+            if (auto lines = diffLines(entityLines(*it->second), entityLines(e)); !lines.empty())
+                out.push_back({e.id, SceneChange::Kind::Changed, e.name, std::move(lines)});
+            was.erase(it);
+        }
+    }
+    for (const Entity& e : before.entities)
+        if (was.count(e.id)) out.push_back({e.id, SceneChange::Kind::Removed, e.name, {}});
+    return out;
+}
+
 MergedScene mergeScenes(const Scene& base, const Scene& ours, const Scene& theirs) {
     MergedScene result;
     Scene& out = result.scene;

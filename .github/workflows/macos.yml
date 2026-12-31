@@ -46,7 +46,7 @@ jobs:
   macos:
     needs: linux
     # macOS on MoltenVK (Vulkan over Metal): the LunarG SDK brings the loader, MoltenVK and a DXC with SPIR-V, so the whole renderer
-    # and its goldens build and run on the runner's GPU (a bare CAMetalLayer, tests/MetalLayer.h). Goldens print SKIP without a GPU.
+    # and its goldens build and run on the runner's GPU (a bare CAMetalLayer, tests/MetalLayer.h). Without a GPU the goldens print SKIP, and the job fails.
     name: macOS ARM64 (Vulkan on MoltenVK)
     runs-on: macos-15
     steps:
@@ -62,13 +62,19 @@ jobs:
           echo "VULKAN_SDK=$HOME/VulkanSDK/macOS" >> $GITHUB_ENV
           echo "$HOME/VulkanSDK/macOS/bin" >> $GITHUB_PATH
           echo "DYLD_FALLBACK_LIBRARY_PATH=$HOME/VulkanSDK/macOS/lib:/usr/local/lib:/usr/lib" >> $GITHUB_ENV
-          echo "VK_ICD_FILENAMES=$HOME/VulkanSDK/macOS/share/vulkan/icd.d/MoltenVK_icd.json" >> $GITHUB_ENV
+          # SDK 1.4.370: its own driver folder has only KosmicKrisp, which finds no GPU on macOS 15; MoltenVK comes inside its programs
+          icd=$(find "$HOME/VulkanSDK" -name MoltenVK_icd.json | head -1)
+          if [ -z "$icd" ]; then echo "::error::This Vulkan SDK has no MoltenVK"; exit 1; fi
+          echo "VK_ICD_FILENAMES=$icd" >> $GITHUB_ENV
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKRHI_BACKEND=Vulkan -DMKRENDER_DXC="$VULKAN_SDK/bin/dxc"
       - name: Build
         run: cmake --build build
       - name: Test
-        run: ctest --test-dir build --output-on-failure -V
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure -V | tee ctest.log
+          if grep -q "SKIP mkrender_golden" ctest.log; then echo "::error::No picture was drawn: Vulkan found no GPU"; exit 1; fi
       - name: Golden images
         if: always()
         uses: actions/upload-artifact@v4

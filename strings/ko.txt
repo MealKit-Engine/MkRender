@@ -756,7 +756,6 @@ State preview = 상태 미리보기
 Joints = 관절
 Hold a model at a joint = 관절에 모델 쥐여 보기
 Joint = 관절
-A preview only: the engine has no attach points, so nothing is saved. = 미리보기 전용이에요. 엔진에 부착점이 없어서 아무것도 저장하지 않아요.
 
 # Cutscene window
 Cutscene = 컷신
@@ -987,3 +986,10 @@ Pin an object in the Inspector to compare it with others. = 다른 오브젝트�
 Selected: %s = 선택: %s
 Not a value of this property: %s = 이 속성에 넣을 수 없는 값이에요: %s
 Copy to the selected object = 선택한 오브젝트에 복사
+
+# Attach points (Animation window)
+Offset = 간격
+Attach point = 부착 지점
+Save attach point = 부착 지점 저장
+Delete attach point = 부착 지점 삭제
+Saved next to the model. Game code asks for it by name; the model held here is only a preview. = 모델 옆에 저장해요. 게임 코드는 이름으로 찾아요. 여기 든 모델은 미리보기예요.

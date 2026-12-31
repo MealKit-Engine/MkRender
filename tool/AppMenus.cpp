@@ -214,6 +214,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Check all scenes and prefabs"), .enabled = project, .run = [this] { checkProject(); }, .section = trn("View")},
         {.name = trn("Animation"), .enabled = project, .run = [this] { m_showAnim = !m_showAnim; }, .section = trn("View")},
         {.name = trn("Cutscene"), .enabled = project, .run = [this] { m_showCutscene = !m_showCutscene; }, .section = trn("View")},
+        {.name = trn("Project Settings"), .enabled = project, .run = [this] { m_showProject = !m_showProject; }, .section = trn("View")},
         {.name = trn("Material Graph"), .enabled = project, .run = [this] { m_showMatGraph = !m_showMatGraph; }, .section = trn("View")},
         {.name = trn("Save material graph"), .enabled = [this] { return m_showMatGraph && m_matGraph.hasGraph(); },
          .run = [this] { m_matGraph.save(); }, .section = trn("View")},
@@ -511,6 +512,7 @@ void App::drawMenu() {
             c.menuItem("Animation", m_showAnim);
             c.menuItem("Cutscene", m_showCutscene);
             c.menuItem("Material Graph", m_showMatGraph);
+            c.menuItem("Project Settings", m_showProject);
             bool compress = m_assets.compressTextures();
             if (ImGui::MenuItem(tr("Compress model textures (BC7/BC5)"), nullptr, &compress)) {
                 m_assets.setCompressTextures(compress);

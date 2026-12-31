@@ -61,6 +61,9 @@ ProjectLook parseProjectLook(const std::string& projectText) {
     read("proceduralSkyHaze", look.proceduralSkyHaze);
     read("proceduralSkySunSize", look.proceduralSkySunSize);
     read("proceduralSkyFog", look.proceduralSkyFog);
+    read("upscaler", look.upscaler);
+    read("upscaleSharpness", look.upscaleSharpness);
+    read("probeBlendDistance", look.probeBlendDistance);
     read("shadowCache", look.shadowCache);
     read("forwardPlus", look.forwardPlus);
     read("forwardPlusAutoLights", look.forwardPlusAutoLights);
@@ -115,6 +118,29 @@ ProjectLook parseProjectLook(const std::string& projectText) {
     return look;
 }
 
+std::string setProjectValue(const std::string& projectText, const std::string& key, const std::string& value) {
+    const std::string end = projectText.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+    std::string out;
+    bool found = false;
+    for (size_t at = 0; at < projectText.size();) {
+        const size_t newline = projectText.find('\n', at);
+        const size_t next = newline == std::string::npos ? projectText.size() : newline + 1;
+        std::string line = projectText.substr(at, next - at);
+        if (line.rfind(key + " ", 0) == 0) { // every such line: the last one counts
+            const size_t tail = line.find_last_not_of("\r\n");
+            line = key + " " + value + line.substr(tail + 1);
+            found = true;
+        }
+        out += line;
+        at = next;
+    }
+    if (!found) {
+        if (!out.empty() && out.back() != '\n') out += end;
+        out += key + " " + value + end;
+    }
+    return out;
+}
+
 void applyProjectLook(const ProjectLook& s, Renderer& r, bool lens) {
     r.setTaa(s.taa, s.taaFeedback);
     r.setProbeGi(s.probeGi, {s.probeGiCenterX, s.probeGiCenterY, s.probeGiCenterZ}, {s.probeGiHalfX, s.probeGiHalfY, s.probeGiHalfZ},
@@ -138,6 +164,9 @@ void applyProjectLook(const ProjectLook& s, Renderer& r, bool lens) {
     shadows.smoothFilter = s.shadowSmoothFilter;
     r.setShadows(shadows);
     r.setPhysicalShading(s.physicalShading);
+    r.setUpscaler(s.upscaler == "Edge" ? Upscaler::Edge : s.upscaler == "Temporal" ? Upscaler::Temporal : Upscaler::Bilinear);
+    r.setDynamicResolution(false, 0.5f, 8.0f, s.upscaleSharpness); // the view's scale is fixed; only the sharpening is taken
+    r.setProbeBlend(s.probeBlendDistance);
     r.setAmbientOcclusion(s.ambientOcclusion, s.ambientOcclusionRadius, s.ambientOcclusionStrength, s.ambientOcclusionSamples, s.ambientOcclusionGtao);
     r.setLightShafts(s.lightShafts, s.lightShaftsIntensity, s.lightShaftsLength);
     r.setContactShadows(s.contactShadows, s.contactShadowsLength, s.contactShadowsStrength, s.contactShadowsSteps);

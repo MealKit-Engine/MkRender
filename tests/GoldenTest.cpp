@@ -7,6 +7,7 @@
 // No GPU (CI runners, software adapters are skipped by mkrhi): prints SKIP and passes, like the GPU checks in RenderTests.cpp.
 #include "mkrender/DrawList.h"
 #include "mkrender/Renderer.h"
+#include "mkrender/WaterSurface.h"
 #include "mkrhi/Rhi.h"
 
 #include "g_Rings_Look.h"
@@ -184,6 +185,7 @@ struct SceneIds {
     MeshId wedgeBox = kNoMesh;       // the same shape made into the mesh
     MeshId box = kNoMesh, ball = kNoMesh, metalBall = kNoMesh, toonBox = kNoMesh, glowBox = kNoMesh;
     MeshId glowPulseBox = kNoMesh; // kMaterialGlow: pulse depth 1, one pulse per second
+    Renderer* renderer = nullptr;
     MeshId water = kNoMesh; // a 64 x 64 grid sheet with kMaterialWater (the waves need vertices)
     MeshId skinBall = kNoMesh, skinSssBall = kNoMesh; // the same skin colored ball without and with kMaterialSubsurface
     u32 spriteTexture = 0, smallTexture = 0;
@@ -212,6 +214,7 @@ std::vector<u8> spritePixels(u32 size) {
 
 SceneIds makeScene(Renderer& r) {
     SceneIds ids;
+    ids.renderer = &r;
     MaterialData rough;
     rough.baseColor[0] = 0.8f, rough.baseColor[1] = 0.8f, rough.baseColor[2] = 0.8f;
     rough.roughness = 0.9f;
@@ -649,7 +652,8 @@ struct Shot {
     bool shadowCache = false;     // 3D: Renderer::setShadowCache(true): the same picture as lit_pbr, with atlas draws skipped
     bool water = false;           // 3D: a kMaterialWater sheet (vertex waves, detail normals, depth color, foam where the boxes and balls pierce it) over the floor
     u32 waterCase = 0;            // with water: 1 = ripples on the sheet, 2 = the camera below the sheet, looking up, 3 = a water area with planar
-                                  // reflection, 4 = the same area with a current, caustics and a wet band
+                                  // reflection, 4 = the same area with a current, caustics and a wet band, 5 = WaterSurfaces: a sea to the horizon
+                                  // (with a box and a ball that shine by themselves, instanceEmissive)
     bool spread = false;          // sprites: glow and motion blur
     bool uiBlends = false;        // uiBlendQuads instead of the panel
     bool uiBlur = false;          // uiBlurQuads
@@ -743,6 +747,7 @@ constexpr Shot kShots[] = {
     {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
     {.name = "sun_shadow_cascades", .lighting = LightingModel::Pbr, .sprites = false, .cascades = 4}, // 4 cascades, blended, 6×6 filter
     lookShot("view_overdraw_particles", 1, DebugView::Overdraw),
+    {.name = "water_sheet", .lighting = LightingModel::Pbr, .sprites = false, .water = true, .waterCase = 5, .sky = 1},
     {.name = "sky_day", .lighting = LightingModel::Pbr, .sprites = false, .sky = 1}, // the procedural sky lights the scene
     {.name = "sky_sunset", .lighting = LightingModel::Pbr, .sprites = false, .sky = 2},
 #if MKRENDER_DEBUG_VIEWS
@@ -753,6 +758,15 @@ constexpr Shot kShots[] = {
     {"view_light_clusters", LightingModel::Pbr, false, DebugView::LightClusters, false, false, false, false, true, 300},
 #endif
 };
+
+WaterSurfaces gWaterSurfaces;
+
+std::vector<WaterSheet> seaSheets() {
+    WaterSheet sea;
+    sea.min = {-1500.0f, -3.0f, -1500.0f}, sea.max = {1500.0f, 0.6f, 1500.0f};
+    sea.clearness = 1.2f, sea.waveHeight = 0.12f, sea.waveLength = 9.0f;
+    return {sea};
+}
 
 FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
     FrameParams f;
@@ -841,6 +855,13 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
         f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(60.0f * kPi / 180.0f, aspect3, 0.05f, 200.0f);
         f.cameraPos = eye;
         f.cameraForward = normalize(target - eye);
+    }
+    if (shot.waterCase == 5) {
+        const Vec3 eye{4.6f, 2.2f, -7.5f}, target{0.0f, 1.0f, 0.0f};
+        f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(60.0f * kPi / 180.0f, static_cast<f32>(kWidth) / static_cast<f32>(kHeight), 0.05f, 4000.0f);
+        f.cameraPos = eye;
+        f.cameraForward = normalize(target - eye);
+        gWaterSurfaces.apply(0, seaSheets(), f);
     }
     if (shot.waterCase == 3 || shot.waterCase == 4) {
         static const WaterArea still{{-6.0f, -0.5f, -6.0f}, {6.0f, 0.6f, 6.0f}, {}, 0.0f, 0.0f};
@@ -942,7 +963,12 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1)
     }
     if (shot.canopy) list.add(ids.box, {{-2.2f, 2.0f, -2.2f}, rgba(200, 200, 205), {}, {3.4f, 0.2f, 3.4f}});
     if (shot.shafts) list.add(ids.box, {{-1.5f, 1.8f, 8.0f}, rgba(255, 255, 255), {}, {0.25f, 2.1f, 0.25f}}); // a tall pillar the sun sits behind
-    if (shot.water) list.add(ids.water, {{0.0f, 0.6f, 0.0f}, rgba(255, 255, 255), {}, {12.0f, 1.0f, 12.0f}}); // the floor is the bed, the boxes and balls pierce the surface
+    if (shot.waterCase == 5) {
+        gWaterSurfaces.draw(*ids.renderer, seaSheets(), list);
+        list.add(ids.box, {{2.6f, 0.9f, -2.4f}, rgba(255, 170, 60), {}, {0.5f, 0.5f, 0.5f}, instanceEmissive(0, 2.0f)});
+        list.add(ids.ball, {{3.6f, 0.9f, -1.6f}, rgba(80, 160, 255), {}, {0.5f, 0.5f, 0.5f}, instanceEmissive(0, 1.0f)});
+    }
+    if (shot.water && shot.waterCase != 5) list.add(ids.water, {{0.0f, 0.6f, 0.0f}, rgba(255, 255, 255), {}, {12.0f, 1.0f, 12.0f}}); // the floor is the bed, the boxes and balls pierce the surface
     if (shot.sss) list.add(shot.sss == 2 ? ids.skinSssBall : ids.skinBall, {{1.9f, 0.5f, -0.2f}, rgba(255, 255, 255), {}, {1.0f, 1.0f, 1.0f}});
     if (shot.glowTime >= 0.0f) list.add(ids.glowPulseBox, {{1.9f, 0.4f, -0.2f}, rgba(255, 255, 255), {}, {0.6f, 0.6f, 0.6f}});
     if (shot.distortion) {

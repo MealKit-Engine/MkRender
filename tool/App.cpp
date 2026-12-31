@@ -588,6 +588,8 @@ std::string App::viewStatePath() const {
 void App::loadViewState() {
     m_hidden.clear();
     m_locked.clear();
+    m_colorTags.clear();
+    m_favorites.clear();
     for (Bookmark& b : m_bookmarks) b = {};
     loadLayerState();
     const std::string path = viewStatePath();
@@ -603,9 +605,19 @@ void App::loadViewState() {
             m_bookmarks[slot - 1] = b;
             continue;
         }
-        std::set<u32>* set = line.rfind("hidden", 0) == 0 ? &m_hidden : line.rfind("locked", 0) == 0 ? &m_locked : nullptr;
+        std::istringstream words(line);
+        std::string key;
+        words >> key;
+        if (key == "tag") { // "tag <color> <ids>"
+            int color = 0;
+            words >> color;
+            for (u32 id; color >= 1 && color <= kColorTags && words >> id;)
+                if (id) m_colorTags[id] = color;
+            continue;
+        }
+        std::set<u32>* set = key == "hidden" ? &m_hidden : key == "locked" ? &m_locked : key == "favorite" ? &m_favorites : nullptr;
         if (!set) continue;
-        std::istringstream ids(line.substr(6));
+        std::istringstream ids(line.substr(key.size()));
         for (u32 id; ids >> id;)
             if (id) set->insert(id);
     }
@@ -619,6 +631,17 @@ void App::saveViewState() const {
         text += name;
         for (u32 id : *set) text += " " + std::to_string(id);
         text += "\n";
+    }
+    if (!m_favorites.empty()) {
+        text += "favorite";
+        for (u32 id : m_favorites) text += " " + std::to_string(id);
+        text += "\n";
+    }
+    for (int color = 1; color <= kColorTags; ++color) {
+        std::string ids;
+        for (const auto& [id, c] : m_colorTags)
+            if (c == color) ids += " " + std::to_string(id);
+        if (!ids.empty()) text += "tag " + std::to_string(color) + ids + "\n";
     }
     for (int i = 0; i < 9; ++i) {
         const Bookmark& b = m_bookmarks[i];

@@ -19,7 +19,7 @@ void App::drawHierarchy() {
         if (!filter.empty())
             for (const Entity& e : m_scene.entities) {
                 const KindInfo* kind = findKind(e.kind);
-                if (filter.matches({e.name, e.kind, kind ? kind->label : std::string(), isHidden(e), isLocked(e), m_badges.count(e.id) != 0}))
+                if (filter.matches({e.name, e.kind, kind ? kind->label : std::string(), isHidden(e), isLocked(e), m_badges.count(e.id) != 0, m_favorites.count(e.id) != 0}))
                     found.push_back(e.id);
             }
         const int shown = static_cast<int>(filter.empty() ? m_scene.entities.size() : found.size());
@@ -28,7 +28,7 @@ void App::drawHierarchy() {
         mkkit::searchField("##filter", trf("Search (%s)", keysOf("Search").c_str()).c_str(), m_filter, sizeof(m_filter),
                            {.shown = shown, .total = static_cast<int>(m_scene.entities.size()), .focus = m_focusSearch == 1});
         ImGui::EndGroup();
-        ImGui::SetItemTooltip("%s", tr("Names and kinds. Words: t:<kind>, is:hidden, is:locked, has:problem (the ! marks). Enter selects what is found"));
+        ImGui::SetItemTooltip("%s", tr("Names and kinds. Words: t:<kind>, is:hidden, is:locked, is:favorite, has:problem (the ! marks). Enter selects what is found"));
         if (typing && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) && !found.empty()) {
             m_selection = found;
             m_selected = found.back();
@@ -46,6 +46,21 @@ void App::drawHierarchy() {
                     ImGui::PopID();
                 }
             } else {
+                // Favorites on top, to get back to them from anywhere in a long scene
+                const bool any = std::any_of(m_scene.entities.begin(), m_scene.entities.end(), [&](const Entity& e) { return m_favorites.count(e.id) != 0; });
+                if (any && ImGui::TreeNodeEx("##favorites", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen, "%s", tr("Favorites"))) {
+                    for (const Entity& e : m_scene.entities) {
+                        if (!m_favorites.count(e.id)) continue;
+                        ImGui::PushID(static_cast<int>(e.id));
+                        if (ImGui::Selectable(e.name.empty() ? "(unnamed)" : e.name.c_str(), isSelected(e.id), ImGuiSelectableFlags_AllowDoubleClick)) {
+                            clickSelect(e.id, ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl);
+                            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) frameSelected();
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::TreePop();
+                    ImGui::Separator();
+                }
                 // Folders (top-level objects only), then the objects without one, in file order
                 std::set<std::string> folders;
                 for (const Entity& e : m_scene.entities)

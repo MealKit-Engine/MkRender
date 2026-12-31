@@ -626,6 +626,8 @@ void App::drawTreeNode(const Entity& e) {
         const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
         const float gap = ImGui::GetStyle().ItemSpacing.x;
         float x = rowMin.x + ImGui::GetTreeNodeToLabelSpacing();
+        if (const auto tag = m_colorTags.find(e.id); tag != m_colorTags.end()) // a bar at the row's left edge
+            draw->AddRectFilled({ImGui::GetWindowPos().x, rowMin.y}, {ImGui::GetWindowPos().x + 4.0f, rowMax.y}, kColorTagColors[tag->second - 1]);
         // "..." where it doesn't fit; nothing where not even that does
         const auto text = [&](const char* s, ImU32 color) {
             if (x + ImGui::GetFontSize() >= rowMax.x) return;
@@ -650,6 +652,7 @@ void App::drawTreeNode(const Entity& e) {
         if (badge != m_badges.end()) text("!", ImGui::ColorConvertFloat4ToU32(badge->second.error ? mkkit::danger() : mkkit::warning()));
         const KindInfo* kindInfo = findKind(e.kind);
         std::string kind = kindInfo && kindInfo->game ? kindInfo->label : e.kind;
+        if (m_favorites.count(e.id)) kind += "  \xE2\x98\x85";
         if (e.prefab) kind += (iconFont ? std::string("  ") + kIconLinked : std::string("  [P]")) + (e.overrides.empty() ? "" : "*"); // from a prefab, * with values of its own
         if (isHidden(e)) kind += tr("  (hidden)");
         if (isLocked(e)) kind += tr("  (locked)");
@@ -676,6 +679,28 @@ void App::drawTreeNode(const Entity& e) {
         if (menuItem(hidden ? kIconShow : kIconHide, hidden ? tr("Show") : tr("Hide"), keysOf("Hide").c_str())) setHidden(m_selection, !hidden);
         if (menuItem(locked ? kIconUnlock : kIconLock, locked ? tr("Unlock") : tr("Lock (not picked in the view)"))) setLocked(m_selection, !locked);
         if (ImGui::MenuItem(tr("Select all of this kind"))) selectKind();
+        const bool favorite = m_favorites.count(e.id) != 0;
+        if (ImGui::MenuItem(tr("Favorite"), nullptr, favorite)) {
+            for (const u32 id : m_selection)
+                if (favorite) m_favorites.erase(id);
+                else m_favorites.insert(id);
+            saveViewState();
+        }
+        if (ImGui::BeginMenu(tr("Color tag"))) {
+            const auto current = m_colorTags.find(e.id);
+            for (int color = 0; color <= kColorTags; ++color) {
+                const bool chosen = color ? current != m_colorTags.end() && current->second == color : current == m_colorTags.end();
+                if (color) ImGui::PushStyleColor(ImGuiCol_Text, kColorTagColors[color - 1]);
+                const bool clicked = ImGui::MenuItem(color ? tr(kColorTagNames[color - 1]) : tr("No color"), nullptr, chosen);
+                if (color) ImGui::PopStyleColor();
+                if (!clicked) continue;
+                for (const u32 id : m_selection)
+                    if (color) m_colorTags[id] = color;
+                    else m_colorTags.erase(id);
+                saveViewState();
+            }
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
         if (menuItem(kIconCut, tr("Cut"), keysOf("Cut").c_str())) copySelected(true);
         if (menuItem(kIconCopy, tr("Copy"), keysOf("Copy").c_str())) copySelected(false);

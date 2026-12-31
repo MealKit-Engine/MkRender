@@ -11,7 +11,7 @@ Only work an agent can do without a person is listed here. MkRender's hand check
 
 The editor's scene editing left in MkRender step 10, so these items of the engine's "Editor usability" list apply to MkRender's hierarchy, inspector and view. Not scheduled: pick before work starts, and put open design questions in the engine's `docs/DECISIONS.md` first. MkRender has a search with filter words (0.19.0) and a selection history in the hierarchy, a "Markers and areas" switch with a switch per kind (0.37.0), names of the selected objects (all with Alt) in the view, "Select all" and "Select all of this kind"; the rest below is missing (checked in `tool/App.cpp`).
 
-- [ ] **Scene tree**: 19. color tags (in the existing `.view` file), connecting lines and row stripes. 22. favorite objects. 23. hover link between hierarchy rows and the view. Left from done items: select by condition such as `power > 10` (21, deferred, engine `docs/DECISIONS.md`), separators (18).
+- [ ] **Scene tree**: 19. connecting lines and row stripes (color tags and favorites done in 0.38.0). 23. hover link between hierarchy rows and the view. Left from done items: select by condition such as `power > 10` (21, deferred, engine `docs/DECISIONS.md`), separators (18).
 - [ ] **Inspector**: 10. pinned and multiple inspectors for comparing objects, and remembering which sections are collapsed. Left from done items: tabs in field groups (2), drag and drop and a preview button in asset/event pickers (4), `validate` rules (6).
 - [ ] **View**: Left from done items: `gizmo=point` (29; `gizmo=radius` exists).
 

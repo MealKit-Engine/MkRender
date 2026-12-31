@@ -9,20 +9,20 @@ namespace mkrender::tool {
 
 // "lamp t:light is:hidden": the free text is looked for in the name and the kind, every word after a prefix must hold too.
 //   t:<text>     the kind, or its label, contains the text
-//   is:hidden    is:locked
+//   is:hidden    is:locked    is:favorite
 //   has:problem  an object with a "!" badge
 // A word with an unknown prefix or value ("is:big") matches nothing and is named in unknown
 struct SceneFilter {
     std::string text; // lower case, like the kinds
     std::vector<std::string> kinds;
-    bool hidden = false, locked = false, problem = false;
+    bool hidden = false, locked = false, problem = false, favorite = false;
     std::string unknown;
 
     struct Object {
         std::string name, kind, label; // as written; label: the kind's name in the editor's language, may be empty
-        bool hidden = false, locked = false, problem = false;
+        bool hidden = false, locked = false, problem = false, favorite = false;
     };
-    bool empty() const { return text.empty() && kinds.empty() && !hidden && !locked && !problem && unknown.empty(); }
+    bool empty() const { return text.empty() && kinds.empty() && !hidden && !locked && !problem && !favorite && unknown.empty(); }
     bool matches(const Object& o) const;
 };
 SceneFilter parseSceneFilter(const std::string& typed);

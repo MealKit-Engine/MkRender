@@ -6,7 +6,7 @@ execute_process(COMMAND "${TOOL}" --project "${OUT}/project" --lang en --render-
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE output TIMEOUT 200)
 set(now "${OUT}/shots/level.png")
 if(NOT EXISTS "${now}")
-    if("${output}" MATCHES "No available video device|SDL_CreateWindow|SDL_Init|No GPU|no suitable")
+    if("${output}" MATCHES "No available video device|SDL_CreateWindow|SDL_Init|No GPU|no suitable|The renderer could not start")
         message("SKIP: no display or GPU")
         return()
     endif()

@@ -696,6 +696,7 @@ void App::frame(f64 dt) {
     pollLook();
     pollLink();
     pollNavBake();
+    applyImportChanges();
     m_dirtyNow = dirty();
 
     const ImGuiID dockspace = ImGui::GetID("MkRenderDock");

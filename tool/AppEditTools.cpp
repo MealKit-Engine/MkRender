@@ -224,7 +224,7 @@ bool App::imagePicker(Entity& e, const char* id) {
 }
 
 void App::drawSpriteInspector(Entity& e) {
-    form::section(tr("Sprite"));
+    if (!inspectorSection("sprite", tr("Sprite"))) return;
     const std::vector<SpriteClipRow>& clips = m_assets.spriteClips();
     const std::string clipName = e.field("clip");
     const SpriteClipRow* clip = m_assets.spriteClip(clipName);
@@ -402,7 +402,7 @@ bool App::tilePaintInput(bool free) {
 }
 
 void App::drawTilemapInspector(Entity& e) {
-    form::section(tr("Tilemap"));
+    if (!inspectorSection("tilemap", tr("Tilemap"))) return;
     imagePicker(e, "##image");
     const std::string image = e.field("image");
     TileGrid g = tileGrid(e);
@@ -708,7 +708,7 @@ void App::drawPathHandles() {
 }
 
 void App::drawPathInspector(Entity& e) {
-    form::section(tr("Path"));
+    if (!inspectorSection("path", tr("Path"))) return;
     bool closed = e.field("closed") == "true";
     row(tr("Closed loop"));
     if (checkbox("##closed", &closed)) e.setField("closed", closed ? "true" : "false");

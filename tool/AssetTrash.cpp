@@ -157,7 +157,7 @@ std::string remove(const std::string& project, const std::string& asset) {
         // A model's import settings go with it (a folder has them inside already)
         const fs::path settings = fs::path(from) += kImportSuffix;
         std::error_code ignored;
-        if (isModel(asset) && fs::is_regular_file(settings, ignored)) fs::rename(settings, fs::path(to) += kImportSuffix, ignored);
+        if (takesImport(asset) && fs::is_regular_file(settings, ignored)) fs::rename(settings, fs::path(to) += kImportSuffix, ignored);
         return "";
     }
     removeEntry(entry);
@@ -184,7 +184,7 @@ std::string restore(const std::string& project, std::string* asset) {
     if (ec) return trn("It can't be moved back");
     // Its import settings, unless there are others by now (they stay in the trash)
     const fs::path settings = fs::path(from) += kImportSuffix, back = fs::path(to) += kImportSuffix;
-    if (isModel(name) && fs::is_regular_file(settings, ec) && !fs::exists(back, ec)) fs::rename(settings, back, ec);
+    if (takesImport(name) && fs::is_regular_file(settings, ec) && !fs::exists(back, ec)) fs::rename(settings, back, ec);
     removeEntry(entry);
     return "";
 }

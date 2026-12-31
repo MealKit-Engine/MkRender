@@ -1,5 +1,7 @@
 #include "Model.h"
 
+#include "ImportSettings.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -29,6 +31,10 @@ namespace mkrender::tool {
 namespace {
 
 std::filesystem::path pathOf(const std::string& utf8) { return std::filesystem::path(std::u8string(utf8.begin(), utf8.end())); }
+std::string utf8Of(const std::filesystem::path& p) {
+    const std::u8string u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
 
 bool readFile(const std::filesystem::path& path, std::string& out) {
     std::ifstream in(path, std::ios::binary);
@@ -376,6 +382,7 @@ struct Loader {
     const SkinState* skin = nullptr; // the model's first skin (every vertex gets weights then)
     i32 rigidJoint = 0;              // joint of the node being read (primitives without joints follow it)
     MeshData* target = nullptr;      // out.mesh, or out.pieces while a piece is read
+    u32 textureSize = 0;             // the model's import setting
 
     u16 material(const cgltf_material* m) {
         for (size_t i = 0; i < materials.size(); ++i)
@@ -568,6 +575,13 @@ struct Loader {
         t.rgba.assign(pixels, pixels + static_cast<size_t>(w) * h * 4);
         stbi_image_free(pixels);
         t.encoded.assign(reinterpret_cast<const char*>(bytes), size);
+        t.maxSize = textureSize;
+        if (image->uri && std::strncmp(image->uri, "data:", 5) != 0) { // a file of its own can have its own settings
+            std::string uri = image->uri;
+            cgltf_decode_uri(uri.data());
+            uri.resize(std::strlen(uri.c_str()));
+            t.maxSize = smallerLimit(textureSize, readImport(utf8Of(pathOf(path).parent_path() / pathOf(uri))).textureSize);
+        }
         imageKeys.emplace_back(image, usage);
         out.images.push_back(std::move(t));
         return static_cast<u32>(out.images.size() - 1);
@@ -593,6 +607,22 @@ void fixWinding(MeshData& mesh) {
         if (dot(cross(b.position - a.position, c.position - a.position), a.normal + b.normal + c.normal) < 0.0f)
             std::swap(mesh.indices[i + 1], mesh.indices[i + 2]);
     }
+}
+
+// Every length of the model times s (a uniform scale about its origin), like the engine's import
+void scaleLengths(ModelData& model, f32 s) {
+    for (MeshData* mesh : {&model.mesh, &model.pieces})
+        for (Vertex& v : mesh->vertices) v.position = v.position * s;
+    for (Vec3& c : model.pieceCenters) c = c * s;
+    for (ShapeKey& k : model.shapeKeys)
+        for (ShapeKey::Move& move : k.moves) move.position = move.position * s;
+    for (Skeleton::Joint& j : model.skeleton.joints) {
+        j.rest.translation = j.rest.translation * s;
+        for (int i = 0; i < 3; ++i) j.inverseBind.m[3][i] *= s; // row vectors: the translation row
+    }
+    for (int i = 0; i < 3; ++i) model.skeleton.root.m[3][i] *= s;
+    for (AnimationClip& c : model.clips)
+        for (JointPose& pose : c.poses) pose.translation = pose.translation * s;
 }
 
 } // namespace
@@ -624,7 +654,10 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
         if (data) cgltf_free(data);
         return false;
     }
+    const ImportSettings settings = readImport(path);
+    out.lods = settings.lods;
     Loader loader{out, path, {}, {}};
+    loader.textureSize = settings.textureSize;
     loader.target = &out.mesh;
     SkinState skinState;
     if (data->skins_count) {
@@ -690,6 +723,7 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
         error = "no triangle meshes";
         return false;
     }
+    if (settings.scale != 1.0f) scaleLengths(out, settings.scale);
     computeBounds(out);
     return true;
 }

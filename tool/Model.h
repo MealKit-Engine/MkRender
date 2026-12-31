@@ -17,6 +17,7 @@ struct TextureImage {
     u8 usage = 0;         // mkrender::TextureUsage (Color, Linear, Normal): picks BC7 sRGB / BC7 / BC5
     std::string encoded;  // PNG/JPEG bytes as in the glTF (the texture cache name is their hash, like the engine's)
     std::vector<u8> rgba;
+    u32 maxSize = 0;       // import settings: upload without the mip levels larger than this (0: all)
 };
 
 // A shape key (glTF morph target): how far it moves which vertices of the mesh at weight 1. Meshes that have one of the same name share it
@@ -44,6 +45,7 @@ struct ModelData {
     MeshData pieces;                      // what it breaks into (nodes with the extra mealkit_piece, like the engine): no part of mesh, unless it has nothing else
     std::vector<Vec3> pieceCenters;       // per vertex of pieces: the middle of its piece
     u32 pieceCount = 0;
+    bool lods = true;      // import settings: make simpler versions for far away
 };
 
 // Static meshes of the default scene (or first) of a .gltf/.glb, flattened with node transforms, z flipped to left-handed.

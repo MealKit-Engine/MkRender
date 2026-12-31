@@ -575,6 +575,7 @@ void App::drawAssets() {
                                 if (menuItem(kIconFrame, tr("Find uses in this scene"))) findUses(f);
                                 if (menuItem(kIconCopy, tr("Copy path"))) ImGui::SetClipboardText(f.c_str());
                                 ImGui::Separator();
+                                if (kind == ".png") drawTextureSizeMenu(f);
                                 m_assetRename.menuItems(m_project, f, iconFont);
                                 if (menuItem(kIconDelete, tr("Delete..."))) openAssetDelete(f);
                                 ImGui::EndPopup();

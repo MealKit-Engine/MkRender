@@ -902,13 +902,25 @@ Of the whole capsule, the round ends included = 둥근 끝까지 포함한 캡�
 Add box = 상자 추가
 Add sphere = 구 추가
 Add capsule = 캡슐 추가
-Undo collision change = 충돌 변경 되돌리기
+Undo import change = 가져오기 설정 되돌리기
 Show collision shapes = 충돌 모양 보기
 %s stayed where it was: there is one at the new place already = 새 위치에 이미 파일이 있어 %s 파일은 그대로 두었어요
 (the model's own) = (모델 그대로)
 Material name = 머티리얼 이름
 %s has no named materials = %s에는 이름 있는 머티리얼이 없어요
 A material of any model replaces the model's materials, in the view and in the game = 다른 모델의 머티리얼 하나로 이 모델의 머티리얼을 바꿔요. 뷰와 게임에 똑같이 보여요
+
+# Import settings (Inspector, Assets window)
+Import scale = 가져오기 배율
+Multiplies the size of the model everywhere it is used. Saved next to the model = 모델을 쓰는 모든 곳에서 크기에 곱해요. 모델 옆에 저장해요
+Far-away versions = 원거리용 간략본
+Simpler versions of the model, drawn when it is small on screen = 화면에서 작게 보일 때 그리는 간략한 모델이에요
+Texture size = 텍스처 크기
+Larger textures of this model are used at this size: less memory = 이 모델의 더 큰 텍스처는 이 크기로 써서 메모리를 덜 써요
+As in the file = 파일 그대로
+none = 없음
+Texture size in models = 모델에서 쓰는 텍스처 크기
+
 Project Settings = 프로젝트 설정
 Materials and lighting = 재질과 조명
 Physically based shading = 물리 기반 음영

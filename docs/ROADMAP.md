@@ -11,7 +11,7 @@ Only work an agent can do without a person is listed here. MkRender's hand check
 
 The editor's scene editing left in MkRender step 10, so these items of the engine's "Editor usability" list apply to MkRender's hierarchy, inspector and view. Not scheduled: pick before work starts, and put open design questions in the engine's `docs/DECISIONS.md` first. MkRender has a search with filter words (0.19.0) and a selection history in the hierarchy, a "Markers and areas" switch with a switch per kind (0.37.0), names of the selected objects (all with Alt) in the view, "Select all" and "Select all of this kind"; the rest below is missing (checked in `tool/App.cpp`).
 
-- [ ] **Scene tree**: 19. connecting lines and row stripes (color tags and favorites done in 0.38.0). 23. hover link between hierarchy rows and the view. Left from done items: select by condition such as `power > 10` (21, deferred, engine `docs/DECISIONS.md`), separators (18).
+- [ ] **Scene tree**: Left from done items: select by condition such as `power > 10` (21, deferred, engine `docs/DECISIONS.md`), separators (18).
 - [ ] **Inspector**: 10. pinned and multiple inspectors for comparing objects, and remembering which sections are collapsed. Left from done items: tabs in field groups (2), drag and drop and a preview button in asset/event pickers (4), `validate` rules (6).
 - [ ] **View**: Left from done items: `gizmo=point` (29; `gizmo=radius` exists).
 
@@ -29,7 +29,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 - [ ] **RD6. Materials and assets**: a material chosen per object, subgraphs, instances with their own parameters, a material library; import settings per texture and model; folders, tags, rename and delete in the asset browser (references: engine ROADMAP CON2).
 - [ ] **RD7. Animation view**: attach points on the clip; several skins per model and more than 64 joints. Morph targets are the engine's G20.
 - [ ] **RD8. Baking**: the navmesh baked and shown here (engine planned #16), collision shapes made and shown, lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
-- [ ] **RD9. Blockout** (decided): cylinder and ramp for testing a level's layout, exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).
+- [ ] **RD9. Blockout** (decided): the blockout boxes exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).
 - [ ] **RD10. Large scenes and teams**: scenes made of sub-scenes, a scene diff and merge that understand objects, a problems list for the whole project.
 - [ ] **RD11. Measuring and capture**: a shader cost view, a RenderDoc capture button, a turntable as one video file (it writes pictures now).
 - [ ] **RD12. Renderer and automation**: recovery from a lost device (the window still closes; unsaved work is kept first), texture streaming, a temporal upscaler (row first; EASU is in the engine's "Opt-in rendering features", HDR output is G21); scene edits from the command line for scripts and agents (engine ROADMAP MCP2).
@@ -39,7 +39,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 The user asked for MkRender to reach a commercial engine's level in three stages, in this order: Godot, then Unity, then Unreal. Work a stage through before starting the next. This picks the order of the lines above; lines marked "row first" still need their decision. Modeling, camera moves and animation keys stay in Blender (decided). The graphics lines are kept by the graphics work and are only listed here.
 
 ### Stage 1: Godot level
-- [ ] **Editor**: ramp and cylinder (RD9); connecting lines and hover link in the scene tree (section 4, items 19 and 23); folders, rename and delete in the asset browser, import settings, a material per object (RD6); attach points on clips (RD7); the navmesh baked and shown, collision shapes made (RD8); terrain holes and more than 4 layers, path meshes (RD5).
+- [ ] **Editor**: folders, rename and delete in the asset browser, import settings, a material per object (RD6); attach points on clips (RD7); the navmesh baked and shown, collision shapes made (RD8); terrain holes and more than 4 layers, path meshes (RD5).
 - [ ] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling, probe blending.
 - Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.
 

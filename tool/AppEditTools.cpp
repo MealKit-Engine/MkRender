@@ -78,6 +78,9 @@ void App::viewportInput() {
     if (picking && (ImGui::IsMouseDown(ImGuiMouseButton_Left)) && !m_gizmoUsing) samplePixel(mouse.x, mouse.y, false);
     const bool tool = viewToolInput(free && !m_pixelInspect);
     const bool brushing = tool || brushInput(free && !m_pixelInspect) || m_brushStroke || tilePaintInput(free && !m_pixelInspect) || m_tileStroke;
+    // For the hierarchy's hover link: not while a button is down (orbit, box select, drags) or a tool has the mouse
+    const bool hovering = free && !brushing && !m_pixelInspect && !m_gizmoUsing && !m_handleUsing && !ImGui::IsAnyMouseDown() && m_shell.dock.panel("Hierarchy");
+    m_viewHover = hovering ? pick(mouse.x, mouse.y) : 0;
     if (free && !m_pixelInspect && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !m_gizmoUsing && !m_handleUsing && !brushing && !(io.KeyAlt && (brushActive() || tilePaintActive()))) {
         m_clickCandidate = true;
         m_clickX = mouse.x;

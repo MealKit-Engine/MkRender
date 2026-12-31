@@ -4,6 +4,8 @@
 
 namespace mkrender::tool {
 void App::drawHierarchy() {
+    m_rowHover = 0; // set again by the row under the mouse
+    m_treeRow = 0;
     bool* open = m_shell.dock.panel("Hierarchy"); // nullptr: closed
     if (!open) return;
     if (ImGui::Begin(panelTitle(kIconTree, "Hierarchy").c_str(), open)) {
@@ -35,6 +37,7 @@ void App::drawHierarchy() {
         }
         if (m_focusSearch == 1) m_focusSearch = 0;
         ImGui::Separator();
+        ImGui::PushStyleColor(ImGuiCol_TreeLines, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         if (ImGui::BeginChild("tree")) {
             if (!filter.empty()) {
                 if (!filter.unknown.empty()) ImGui::TextColored(mkkit::warning(), "%s", trf("Unknown search word: %s", filter.unknown.c_str()).c_str());
@@ -42,20 +45,35 @@ void App::drawHierarchy() {
                 for (const Entity& e : m_scene.entities) {
                     if (std::find(found.begin(), found.end(), e.id) == found.end()) continue;
                     ImGui::PushID(static_cast<int>(e.id));
+                    treeRowStripe();
                     if (ImGui::Selectable(e.name.c_str(), isSelected(e.id))) clickSelect(e.id, ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl);
+                    if (ImGui::IsItemHovered()) m_rowHover = e.id;
+                    treeRowMark(m_viewHover == e.id);
                     ImGui::PopID();
                 }
             } else {
                 // Favorites on top, to get back to them from anywhere in a long scene
                 const bool any = std::any_of(m_scene.entities.begin(), m_scene.entities.end(), [&](const Entity& e) { return m_favorites.count(e.id) != 0; });
-                if (any && ImGui::TreeNodeEx("##favorites", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen, "%s", tr("Favorites"))) {
+                if (any) treeRowStripe();
+                if (any && ImGui::TreeNodeEx("##favorites",
+                                             ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_DrawLinesToNodes, "%s",
+                                             tr("Favorites"))) {
                     for (const Entity& e : m_scene.entities) {
                         if (!m_favorites.count(e.id)) continue;
                         ImGui::PushID(static_cast<int>(e.id));
-                        if (ImGui::Selectable(e.name.empty() ? "(unnamed)" : e.name.c_str(), isSelected(e.id), ImGuiSelectableFlags_AllowDoubleClick)) {
+                        // A leaf node, not a Selectable, so it gets its connecting line
+                        treeRowStripe();
+                        ImGui::TreeNodeEx("##favorite",
+                                          ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth |
+                                              ImGuiTreeNodeFlags_DrawLinesToNodes | (isSelected(e.id) ? ImGuiTreeNodeFlags_Selected : 0),
+                                          "%s", e.name.empty() ? "(unnamed)" : e.name.c_str());
+                        treeLeafLine();
+                        if (ImGui::IsItemClicked()) {
                             clickSelect(e.id, ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl);
                             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) frameSelected();
                         }
+                        if (ImGui::IsItemHovered()) m_rowHover = e.id;
+                        treeRowMark(m_viewHover == e.id);
                         ImGui::PopID();
                     }
                     ImGui::TreePop();
@@ -66,7 +84,14 @@ void App::drawHierarchy() {
                 for (const Entity& e : m_scene.entities)
                     if (!e.parent && !e.folder.empty()) folders.insert(e.folder);
                 for (const std::string& folder : folders) {
-                    const bool open = ImGui::TreeNodeEx(folder.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth, "[%s]", folder.c_str());
+                    treeRowStripe();
+                    const bool open =
+                        ImGui::TreeNodeEx(folder.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DrawLinesToNodes, "[%s]", folder.c_str());
+                    bool holdsHover = false; // closed, with the object under the mouse in the view inside
+                    if (!open)
+                        for (const Entity& e : m_scene.entities)
+                            holdsHover |= !e.parent && e.folder == folder && m_viewHover && isDescendant(m_scene, m_viewHover, e.id);
+                    treeRowMark(holdsHover);
                     if (ImGui::BeginDragDropTarget()) {
                         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragEntity)) {
                             const u32 id = *static_cast<const u32*>(p->Data);
@@ -118,6 +143,7 @@ void App::drawHierarchy() {
             }
         }
         ImGui::EndChild();
+        ImGui::PopStyleColor();
     }
     ImGui::End();
 }
@@ -933,6 +959,17 @@ void App::drawOverlay() {
                 else boxLines(w, lo, hi, selectedColor, 1.5f);
             }
         }
+    }
+    // The object of the hierarchy row under the mouse
+    if (const Entity* e = m_scene.find(m_rowHover); e && !isHidden(*e)) {
+        const Transform w = worldTransform(m_scene, *e);
+        Vec3 lo, hi;
+        f32 x, y;
+        if (entityBounds(*e, lo, hi)) {
+            if (e->is(kKindTerrain)) boxLines({w.position, {}, w.scale}, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, kHoverColor, 2.5f);
+            else boxLines(w, lo, hi, kHoverColor, 2.5f);
+        }
+        if (project(w.position, x, y)) dl->AddCircle({x, y}, 12.0f, kHoverColor, 0, 2.0f); // and where it is, for icons and large boxes
     }
     if (m_boxSelecting) {
         const ImVec2 mouse = ImGui::GetIO().MousePos;

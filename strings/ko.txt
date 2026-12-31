@@ -734,6 +734,13 @@ Depth = 깊이
 Height = 높이
 Doorway = 문 구멍
 Add the room = 방 추가
+Ramp = 경사로
+Length = 길이
+Add the ramp = 경사로 추가
+Cylinder = 원기둥
+Diameter = 지름
+Sides = 면 수
+Add the cylinder = 원기둥 추가
 Collision boxes = 충돌 상자
 
 # Measuring and capture

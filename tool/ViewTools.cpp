@@ -202,4 +202,29 @@ std::vector<Entity> blockoutRoom(Vec3 at, const BlockoutRoom& r) {
     return out;
 }
 
+std::vector<Entity> blockoutRamp(Vec3 at, const BlockoutRamp& r) {
+    const float width = std::max(r.width, 0.1f), length = std::max(r.length, 0.1f), height = std::max(r.height, 0.02f);
+    const float t = std::clamp(r.thickness, 0.02f, 2.0f), angle = std::atan2(height, length), c = std::cos(angle), s = std::sin(angle);
+    // The middle of the upper face, then half the thickness down along its normal (0, c, -s)
+    const Vec3 center{0.0f, height * 0.5f - c * t * 0.5f, s * t * 0.5f};
+    Entity e = block("Ramp", "Ramp", at + center, {width, t, std::hypot(length, height)});
+    e.rotation = {std::sin(-angle * 0.5f), 0.0f, 0.0f, std::cos(angle * 0.5f)}; // about x: +z turns up
+    return {e};
+}
+
+std::vector<Entity> blockoutCylinder(Vec3 at, const BlockoutCylinder& c) {
+    const float diameter = std::max(c.diameter, 0.1f), height = std::max(c.height, 0.02f);
+    const int boxes = std::clamp(c.sides, 6, 64) / 2;
+    // Each box spans two opposite sides of the prism: as wide as one side, as deep as the diameter
+    const float half = 3.14159265f / static_cast<float>(boxes * 2), side = diameter * std::tan(half);
+    std::vector<Entity> out;
+    for (int i = 0; i < boxes; ++i) {
+        Entity e = block("Cylinder", "Cylinder " + std::to_string(i + 1), at + Vec3{0.0f, height * 0.5f, 0.0f}, {side, height, diameter});
+        const float angle = half * 2.0f * static_cast<float>(i); // about y, one side further each
+        e.rotation = {0.0f, std::sin(angle * 0.5f), 0.0f, std::cos(angle * 0.5f)};
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
 } // namespace mkrender::tool

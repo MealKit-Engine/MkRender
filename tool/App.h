@@ -339,6 +339,13 @@ private:
     void drawLanguageButton();
     void drawHierarchy();
     void drawTreeNode(const Entity& e);
+    void treeRowStripe();           // before each hierarchy row: every other one gets a faint band
+    void treeRowMark(bool hovered); // after a row: outlined when its object is under the mouse in the view
+    void treeLeafLine();            // after a leaf row under a node: its connecting line reaches over the empty arrow space
+    // The hover link: the object of the hierarchy row under the mouse (outlined in the view), and the object under the mouse in
+    // the view (its row is outlined). 0: none
+    u32 m_rowHover = 0, m_viewHover = 0;
+    int m_treeRow = 0; // rows drawn so far this frame, for the stripes
     void drawInspector();
     void drawFields(Entity& e);
     void drawManyInspector();
@@ -428,10 +435,12 @@ private:
     void assetsRenamed(const mkcontract::AssetRename& done); // reads what is open here again
     void undoAssetRename();
     void drawAddMenu(const Vec3* at = nullptr); // at: where the new object goes (the view centre without it)
-    void drawBlockoutMenu(const Vec3* at);      // stairs and rooms of solid boxes
+    void drawBlockoutMenu(const Vec3* at);      // stairs, rooms, ramps and cylinders of solid boxes
     void addBlockout(std::vector<Entity> boxes);
     BlockoutStairs m_stairs;
     BlockoutRoom m_room;
+    BlockoutRamp m_ramp;
+    BlockoutCylinder m_cylinder;
     bool m_showCollision = false; // the edges of what the game collides with: solid objects' boxes
     void openSceneDialog();
     void openProjectDialog();

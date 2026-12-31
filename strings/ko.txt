@@ -481,7 +481,7 @@ Save material graph = 머티리얼 그래프 저장
 Open a graph = 그래프 열기
 No graphs yet = 아직 그래프가 없습니다
 new name = 새 이름
-Right click: add a node. Delete: remove the selection. = 오른쪽 클릭: 노드 추가. Delete: 선택 항목 제거.
+Right click: add a node or a comment. Ctrl+C, X, V, D: copy, cut, paste, duplicate. Ctrl+G: group, Ctrl+Shift+G: ungroup. Delete: remove the selection. = 오른쪽 클릭: 노드나 주석 추가. Ctrl+C, X, V, D: 복사, 잘라내기, 붙여넣기, 복제. Ctrl+G: 묶기, Ctrl+Shift+G: 묶음 풀기. Delete: 선택 항목 제거.
 Open a project to edit its material graphs. = 머티리얼 그래프를 편집하려면 프로젝트를 여세요.
 cannot read the file = 파일을 읽을 수 없습니다
 cannot write the file = 파일을 쓸 수 없습니다
@@ -526,6 +526,13 @@ Layered noise = 겹친 노이즈
 Cells = 셀
 Scroll = 흐름
 Fresnel = 프레넬
+Comment = 주석
+Write it beside the canvas = 캔버스 옆에서 적으세요
+Comment text = 주석 내용
+Group = 묶기
+Ungroup = 묶음 풀기
+Group name = 묶음 이름
+Unnamed group = 묶음
 
 # Sprites
 Sprite = 스프라이트

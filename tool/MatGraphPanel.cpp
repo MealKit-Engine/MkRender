@@ -6,6 +6,7 @@
 #include <mkkit/Controls.h>
 
 #include <imgui.h>
+#include <imnodes.h> // the canvas's context is current between m_canvas.begin() and the next one: selection, panning, node rects
 
 #include <algorithm>
 #include <cmath>
@@ -52,6 +53,10 @@ void MatGraphPanel::reset(const Graph& graph) {
     m_place = true;
     m_closed.clear();
     m_codeNode = 0;
+    m_group = -1;
+    m_pick.clear();
+    m_selection.clear();
+    m_deselect = true;
     for (const auto& [id, n] : m_graph.nodes)
         if (n.kind == "custom" && !m_codeNode) m_codeNode = id;
 }
@@ -120,6 +125,9 @@ void MatGraphPanel::step(bool back) {
     m_history.step(back, m_last);
     m_graph = graph;
     m_place = true;
+    m_group = -1;
+    m_pick.clear();
+    m_deselect = true; // a selection may name what is gone
 }
 
 void MatGraphPanel::drawToolbar(const std::string& project) {
@@ -189,7 +197,7 @@ void MatGraphPanel::drawToolbar(const std::string& project) {
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", iconFont ? kIconInfo : "(?)");
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("Right click: add a node. Delete: remove the selection."));
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("Right click: add a node or a comment. Ctrl+C, X, V, D: copy, cut, paste, duplicate. Ctrl+G: group, Ctrl+Shift+G: ungroup. Delete: remove the selection."));
 }
 
 void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
@@ -255,15 +263,111 @@ void MatGraphPanel::drawNode(Renderer& renderer, Node& n) {
     }
 }
 
+// Frames behind the nodes, around their members. A group's title selects them and drags them
+void MatGraphPanel::drawGroups() {
+    const float unit = ImGui::GetFontSize() / 16.0f, pad = 10.0f * unit, title = ImGui::GetTextLineHeight() + pad;
+    const ImVec2 cursor = ImGui::GetCursorScreenPos();
+    for (size_t i = 0; i < m_graph.groups.size(); ++i) {
+        const matgraph::Group& group = m_graph.groups[i];
+        ImVec2 low(FLT_MAX, FLT_MAX), high(-FLT_MAX, -FLT_MAX);
+        for (const int id : group.members) {
+            const ImVec2 at = ImNodes::GetNodeScreenSpacePos(id), size = ImNodes::GetNodeDimensions(id);
+            low = ImVec2(std::min(low.x, at.x), std::min(low.y, at.y));
+            high = ImVec2(std::max(high.x, at.x + size.x), std::max(high.y, at.y + size.y));
+        }
+        low = ImVec2(low.x - pad, low.y - title);
+        high = ImVec2(high.x + pad, high.y + pad);
+        ImGui::SetCursorScreenPos(low);
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::InvisibleButton("##group", ImVec2(high.x - low.x, title - pad * 0.5f)); // an active item: the canvas leaves the click alone
+        ImGui::PopID();
+        const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        if (ImGui::IsItemActivated()) {
+            m_group = static_cast<int>(i);
+            m_pick = group.members;
+            if (ImGui::GetIO().KeyCtrl) m_pick.insert(m_pick.end(), m_selection.begin(), m_selection.end());
+        }
+        if (ImGui::IsItemActive() || ImGui::IsItemDeactivated()) // on the release frame too: a slow frame has the whole drag in it
+            for (const int id : group.members) {
+                const ImVec2 at = ImNodes::GetNodeGridSpacePos(id), by = ImGui::GetIO().MouseDelta;
+                ImNodes::SetNodeGridSpacePos(id, ImVec2(at.x + by.x, at.y + by.y));
+            }
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->AddRectFilled(low, high, ImGui::GetColorU32(ImGuiCol_Header, 0.25f), pad * 0.5f);
+        draw->AddRect(low, high, ImGui::GetColorU32(hot || m_group == static_cast<int>(i) ? ImGuiCol_Text : ImGuiCol_Border), pad * 0.5f);
+        draw->AddText(ImVec2(low.x + pad, low.y + pad * 0.4f), ImGui::GetColorU32(ImGuiCol_Text),
+                      group.name.empty() ? tr("Unnamed group") : group.name.c_str());
+    }
+    ImGui::SetCursorScreenPos(cursor);
+}
+
+// Cut, copy, paste, duplicate and grouping of the selection
+void MatGraphPanel::apply(Edit edit) {
+    if (edit == Edit::None) return;
+    std::vector<int> added;
+    if (edit == Edit::Copy || edit == Edit::Cut) {
+        const std::string clip = matgraph::copy(m_graph, m_selection);
+        if (clip.empty()) return; // nothing, or only the output node: the clipboard stays
+        ImGui::SetClipboardText(clip.c_str());
+        if (edit == Edit::Copy) return;
+        for (const int id : m_selection) m_graph.remove(id);
+    } else if (edit == Edit::Paste) {
+        const char* text = ImGui::GetClipboardText();
+        const std::string clip = text ? text : "";
+        float x = 0.0f, y = 0.0f;
+        if (!matgraph::clipOrigin(clip, x, y)) return;
+        // At the mouse; away from the canvas, a little beside where it was copied
+        added = matgraph::paste(m_graph, clip, m_hovered ? m_mouse[0] - x : 30.0f, m_hovered ? m_mouse[1] - y : 30.0f);
+    } else if (edit == Edit::Duplicate) {
+        added = matgraph::paste(m_graph, matgraph::copy(m_graph, m_selection), 30.0f, 30.0f);
+        if (added.empty()) return;
+    } else if (edit == Edit::Group) {
+        if (m_selection.empty()) return;
+        m_graph.group(m_selection);
+        m_group = static_cast<int>(m_graph.groups.size()) - 1;
+        return;
+    } else {
+        m_graph.ungroup(m_selection);
+        m_group = -1;
+        return;
+    }
+    m_group = -1;
+    m_pick = added;
+    m_place = true;
+    m_deselect = true;
+}
+
 void MatGraphPanel::drawCanvas(Renderer& renderer) {
     m_canvas.begin();
-    for (auto& [id, n] : m_graph.nodes) {
-        if (m_place) m_canvas.place(id, ImVec2(n.x, n.y));
-        m_canvas.node(id, tr(matgraph::findKind(n.kind)->label), [&, &n = n] { drawNode(renderer, n); });
+    if (m_deselect) {
+        ImNodes::ClearNodeSelection();
+        ImNodes::ClearLinkSelection();
+        m_deselect = false;
     }
-    m_place = false;
+    const float unit = ImGui::GetFontSize() / 16.0f;
+    {
+        const ImVec2 origin = ImGui::GetCursorScreenPos(), pan = ImNodes::EditorContextGetPanning(), mouse = ImGui::GetMousePos();
+        m_hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImGui::GetWindowPos(), ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowWidth(), ImGui::GetWindowPos().y + ImGui::GetWindowHeight()));
+        m_mouse[0] = std::round((mouse.x - origin.x - pan.x) / unit);
+        m_mouse[1] = std::round((mouse.y - origin.y - pan.y) / unit);
+    }
+    if (m_place) {
+        for (const auto& [id, n] : m_graph.nodes) m_canvas.place(id, ImVec2(n.x, n.y));
+        for (const auto& [id, c] : m_graph.comments) m_canvas.place(id, ImVec2(c.x, c.y));
+        m_place = false;
+    }
+    drawGroups();
+    for (auto& [id, n] : m_graph.nodes) m_canvas.node(id, tr(matgraph::findKind(n.kind)->label), [&, &n = n] { drawNode(renderer, n); });
+    for (const auto& [id, c] : m_graph.comments)
+        m_canvas.node(id, tr("Comment"), [&c = c] {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetFontSize() * 12.0f);
+            if (c.text.empty()) ImGui::TextDisabled("%s", tr("Write it beside the canvas"));
+            else ImGui::TextUnformatted(c.text.c_str());
+            ImGui::PopTextWrapPos();
+        });
     for (const Link& l : m_graph.links) m_canvas.link({l.from, l.out, l.to, l.in});
-    const auto addMenu = [this] {
+    Edit edit = Edit::None;
+    const auto addMenu = [this, &edit] {
         int added = 0;
         for (const char* group : {"Input", "Value", "Math", "Pattern"}) {
             if (!ImGui::BeginMenu(tr(group))) continue;
@@ -271,19 +375,89 @@ void MatGraphPanel::drawCanvas(Renderer& renderer) {
                 if (std::strcmp(k.group, group) == 0 && ImGui::MenuItem(tr(k.label))) added = m_graph.add(k.key, 0.0f, 0.0f);
             ImGui::EndMenu();
         }
+        if (ImGui::MenuItem(tr("Comment"))) added = m_codeNode = m_graph.addComment(0.0f, 0.0f);
+        ImGui::Separator();
+        const bool some = !m_selection.empty();
+        if (ImGui::MenuItem(tr("Cut"), "Ctrl+X", false, some)) edit = Edit::Cut;
+        if (ImGui::MenuItem(tr("Copy"), "Ctrl+C", false, some)) edit = Edit::Copy;
+        if (ImGui::MenuItem(tr("Paste"), "Ctrl+V")) {
+            // Where the menu was opened, not where its item is
+            const ImVec2 at = ImGui::GetMousePosOnOpeningCurrentPopup(), now = ImGui::GetMousePos();
+            const float unit = ImGui::GetFontSize() / 16.0f;
+            m_mouse[0] += std::round((at.x - now.x) / unit), m_mouse[1] += std::round((at.y - now.y) / unit);
+            m_hovered = true;
+            edit = Edit::Paste;
+        }
+        if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D", false, some)) edit = Edit::Duplicate;
+        if (ImGui::MenuItem(tr("Group"), "Ctrl+G", false, some)) edit = Edit::Group;
+        if (ImGui::MenuItem(tr("Ungroup"), "Ctrl+Shift+G", false, some)) edit = Edit::Ungroup;
         return added;
     };
     const mkkit::NodeCanvas::Result done = m_canvas.end(addMenu, m_focused);
     if (const auto it = m_graph.nodes.find(done.picked); it != m_graph.nodes.end() && it->second.kind == "custom") m_codeNode = done.picked;
+    if (m_graph.comments.count(done.picked)) m_codeNode = done.picked;
     for (const mkkit::NodeLink& l : done.connected) m_graph.connect({l.from, l.out, l.to, l.in});
     for (const mkkit::NodeLink& l : done.removedLinks)
         std::erase_if(m_graph.links, [&](const Link& own) { return mkkit::NodeLink{own.from, own.out, own.to, own.in} == l; });
     for (const int id : done.removedNodes) m_graph.remove(id);
+    if (!done.removedNodes.empty()) m_group = -1;
     for (auto& [id, n] : m_graph.nodes) {
         const ImVec2 at = m_canvas.position(id);
         n.x = at.x;
         n.y = at.y;
     }
+    for (auto& [id, c] : m_graph.comments) {
+        const ImVec2 at = m_canvas.position(id);
+        c.x = at.x;
+        c.y = at.y;
+    }
+    // Pasted nodes and a clicked group's members, now that the canvas has drawn them
+    if (!m_pick.empty() && !m_deselect) {
+        ImNodes::ClearNodeSelection();
+        ImNodes::ClearLinkSelection();
+        std::sort(m_pick.begin(), m_pick.end());
+        m_pick.erase(std::unique(m_pick.begin(), m_pick.end()), m_pick.end());
+        for (const int id : m_pick)
+            if (m_graph.has(id)) ImNodes::SelectNode(id);
+        m_pick.clear();
+    }
+    m_selection.resize(static_cast<size_t>(ImNodes::NumSelectedNodes()));
+    if (!m_selection.empty()) ImNodes::GetSelectedNodes(m_selection.data());
+    std::erase_if(m_selection, [this](int id) { return !m_graph.has(id); });
+    if (done.picked && m_group >= 0 && m_group < static_cast<int>(m_graph.groups.size()) &&
+        !std::binary_search(m_graph.groups[static_cast<size_t>(m_group)].members.begin(), m_graph.groups[static_cast<size_t>(m_group)].members.end(), done.picked))
+        m_group = -1;
+    // Not while a field is in use: there these keys are the text's
+    if (m_focused && !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive()) {
+        const std::pair<ImGuiKeyChord, Edit> keys[] = {{ImGuiMod_Ctrl | ImGuiKey_X, Edit::Cut},       {ImGuiMod_Ctrl | ImGuiKey_C, Edit::Copy},
+                                                      {ImGuiMod_Ctrl | ImGuiKey_V, Edit::Paste},     {ImGuiMod_Ctrl | ImGuiKey_D, Edit::Duplicate},
+                                                      {ImGuiMod_Ctrl | ImGuiKey_G, Edit::Group},     {ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_G, Edit::Ungroup}};
+        for (const auto& [chord, what] : keys)
+            if (ImGui::IsKeyChordPressed(chord)) edit = what;
+    }
+    apply(edit);
+}
+
+void MatGraphPanel::drawNote() {
+    if (m_group >= 0 && m_group < static_cast<int>(m_graph.groups.size())) {
+        std::string& own = m_graph.groups[static_cast<size_t>(m_group)].name;
+        char name[96];
+        std::snprintf(name, sizeof(name), "%s", own.c_str());
+        ImGui::TextUnformatted(tr("Group name"));
+        ImGui::PushID(m_group);
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::InputText("##groupname", name, sizeof(name))) own = name;
+        ImGui::PopID();
+        return;
+    }
+    const auto it = m_graph.comments.find(m_codeNode);
+    if (it == m_graph.comments.end()) return;
+    char text[2048];
+    std::snprintf(text, sizeof(text), "%s", it->second.text.c_str());
+    ImGui::TextUnformatted(tr("Comment text"));
+    ImGui::PushID(m_codeNode);
+    if (ImGui::InputTextMultiline("##comment", text, sizeof(text), ImVec2(-1.0f, ImGui::GetTextLineHeight() * 6.0f))) it->second.text = text;
+    ImGui::PopID();
 }
 
 // A hand-written file: its code where the canvas is (edited elsewhere), the preview beside it
@@ -343,6 +517,7 @@ void MatGraphPanel::drawCode(Renderer& renderer) {
     }
     if (!m_notice.empty()) ImGui::TextWrapped("%s", m_notice.c_str());
     drawCost();
+    drawNote();
     drawCustom();
     ImGui::InputTextMultiline("##code", m_code.data(), m_code.size() + 1, ImVec2(-1.0f, -1.0f), ImGuiInputTextFlags_ReadOnly);
 }

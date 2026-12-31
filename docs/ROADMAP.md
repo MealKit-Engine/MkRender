@@ -25,12 +25,31 @@ Not covered yet and not scheduled: viewing the scene through a cutscene with no 
 What the scene editor and the renderer still lack next to the Unreal and Unity level editors, from a read of the code. **Only the lines marked "decided" are decided** (engine `docs/DECISIONS.md` 2026-12-25): pick the others before work starts. The rules for every line and the order between the tools are in the engine's `docs/ROADMAP.md` "Suite tools at commercial level"; "row first" means an engine `docs/DECISIONS.md` row decided with the user. Items of section 4 are not repeated.
 
 - [ ] **RD1 to RD4, leftovers**: decals and playing particles in the view (RD1; both come from the running game's events), a color LUT per area (RD4: two LUTs would have to be blended in the post pass).
-- [ ] **RD5. Terrain and foliage**: erosion, holes, stamps, more than 4 layers, terrain LOD in the tool; scatter by slope and height, aligned to the ground, several models per layer; meshes along a `path` for roads and fences.
-- [ ] **RD6. Materials and assets**: a material chosen per object, subgraphs, instances with their own parameters, copy, comments and groups in the graph, a material library; import settings per texture and model; folders, tags, rename and delete in the asset browser (references: engine ROADMAP CON2).
-- [ ] **RD7. Animation view**: scrubbing, speed and single frames, events and attach points on the clip, a preview of blend spaces and the state table; several skins per model and more than 64 joints. Morph targets are the engine's G20.
+- [ ] **RD5. Terrain and foliage**: holes, more than 4 layers, terrain LOD in the tool; scatter aligned to the ground, several models per layer (alignment needs a scene format change); meshes along a `path` for roads and fences.
+- [ ] **RD6. Materials and assets**: a material chosen per object, subgraphs, instances with their own parameters, a material library; import settings per texture and model; folders, tags, rename and delete in the asset browser (references: engine ROADMAP CON2).
+- [ ] **RD7. Animation view**: attach points on the clip; several skins per model and more than 64 joints. Morph targets are the engine's G20.
 - [ ] **RD8. Baking**: the navmesh baked and shown here (engine planned #16), collision shapes made and shown, lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
-- [ ] **RD9. Blockout** (decided): cylinder, ramp and stairs for testing a level's layout, exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).
+- [ ] **RD9. Blockout** (decided): cylinder and ramp for testing a level's layout, exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).
 - [ ] **RD10. Large scenes and teams**: scenes made of sub-scenes, a scene diff and merge that understand objects, a problems list for the whole project.
-- [ ] **RD11. Measuring and capture**: a time per pass including effects, UI and light culling with a graph, a shader cost view, a RenderDoc capture button, pictures larger than the window, a turntable video.
+- [ ] **RD11. Measuring and capture**: a shader cost view, a RenderDoc capture button, a turntable as one video file (it writes pictures now).
 - [ ] **RD12. Renderer and automation**: recovery from a lost device (the window still closes; unsaved work is kept first), texture streaming, a temporal upscaler (row first; EASU is in the engine's "Opt-in rendering features", HDR output is G21); scene edits from the command line for scripts and agents (engine ROADMAP MCP2).
-- [ ] **RD13. Cutscene timeline** (decided; on the shared timeline, `mkkit/Timeline.h`): places the `event <seconds> <reaction>` lines of a `.cutscene` on a time axis against the camera clip: sounds, effects and subtitles. Cameras and animation keys stay in Blender; not a general sequencer.
+
+## 7. Commercial level in stages (user's goal, 2026-12-31)
+
+The user asked for MkRender to reach a commercial engine's level in three stages, in this order: Godot, then Unity, then Unreal. Work a stage through before starting the next. This picks the order of the lines above; lines marked "row first" still need their decision. Modeling, camera moves and animation keys stay in Blender (decided). The graphics lines are kept by the graphics work and are only listed here.
+
+### Stage 1: Godot level
+- [ ] **Editor**: ramp and cylinder (RD9); connecting lines and hover link in the scene tree (section 4, items 19 and 23); folders, rename and delete in the asset browser, import settings, a material per object (RD6); attach points on clips (RD7); the navmesh baked and shown, collision shapes made (RD8); terrain holes and more than 4 layers, path meshes (RD5).
+- [ ] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling, probe blending.
+- Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.
+
+### Stage 2: Unity level
+- [ ] **Editor**: scenes made of sub-scenes, a scene diff and merge that understand objects, a project-wide problems list (RD10); pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8, row first); shader cost view and RenderDoc button (RD11).
+- [ ] **Graphics**: area lights, global illumination, occlusion culling.
+- Reached when: two people's edits to one scene merge without editing the file by hand; a scene of 10,000 objects holds 60 frames a second in the view on a mid-range graphics card (measured on Windows); and the lines above are done.
+
+### Stage 3: Unreal level
+- [ ] **Editor**: subgraphs in the material graph (RD6); terrain LOD (RD5); large worlds that load by area, edited as one; texture streaming and recovery from a lost device (RD12).
+- [ ] **Graphics**: virtual shadow maps, ray-traced global illumination, GPU-driven geometry.
+- Reached when: a world of at least 4 km by 4 km can be edited and played while it streams, within a fixed memory budget, and the lines above are done.
+

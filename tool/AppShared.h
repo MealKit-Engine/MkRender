@@ -118,6 +118,8 @@ inline Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFa
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
 // box gets a gray 9 outline (gray 11 hovered) and a checked one the accent fill with a gray 12 mark
 
+inline constexpr ImU32 kHoverColor = IM_COL32(110, 205, 255, 255); // the hover link between the hierarchy and the view
+
 inline Quat conjugate(Quat q) { return {-q.x, -q.y, -q.z, q.w}; }
 
 inline std::filesystem::path pathOf(const std::string& utf8) { return std::filesystem::path(std::u8string(utf8.begin(), utf8.end())); }

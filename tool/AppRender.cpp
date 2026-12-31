@@ -671,6 +671,7 @@ void App::frame(f64 dt) {
     if (!m_project.empty() && fileTime(kindsPath()) != m_kindsTime) reloadKinds();
     pollLook();
     pollLink();
+    pollNavBake();
     m_dirtyNow = dirty();
 
     const ImGuiID dockspace = ImGui::GetID("MkRenderDock");
@@ -746,6 +747,7 @@ void App::frame(f64 dt) {
         drawEmptyView();
     }
     drawAssetRename();
+    drawAssetDialogs();
     drawSaveDialog();
     drawCaptureWindow();
     keepUnsaved();

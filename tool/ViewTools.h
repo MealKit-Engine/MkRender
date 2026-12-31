@@ -60,7 +60,17 @@ struct BlockoutRoom {
     float width = 8.0f, depth = 8.0f, height = 3.0f, wall = 0.25f;
     bool door = true; // a doorway in the wall toward -z
 };
+struct BlockoutRamp {
+    float width = 2.0f, length = 4.0f, height = 1.0f; // on the floor; it climbs toward +z
+    float thickness = 0.25f;                          // of the tilted slab
+};
+struct BlockoutCylinder {
+    float diameter = 2.0f, height = 3.0f; // from side to opposite side
+    int sides = 16;                       // even: half as many boxes, crossed at the middle
+};
 std::vector<Entity> blockoutStairs(Vec3 at, const BlockoutStairs& stairs);
 std::vector<Entity> blockoutRoom(Vec3 at, const BlockoutRoom& room);
+std::vector<Entity> blockoutRamp(Vec3 at, const BlockoutRamp& ramp); // one tilted box, its upper face from the floor to the height
+std::vector<Entity> blockoutCylinder(Vec3 at, const BlockoutCylinder& cylinder); // together a prism with `sides` flat sides
 
 } // namespace mkrender::tool

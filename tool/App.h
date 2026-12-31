@@ -5,6 +5,7 @@
 
 #include "Assets.h"
 #include "MatGraphPanel.h"
+#include "NavMeshFile.h"
 #include "ProjectLook.h"
 #include "CoeditLink.h"
 #include "ComposeFile.h"
@@ -40,6 +41,8 @@
 #include <set>
 #include <string>
 #include <vector>
+
+struct SDL_Process; // <SDL3/SDL_process.h>
 
 // MkRender: scene editor for a MealKit project's .scene files, like MkUI for .ui and MkAudio for sounds.events.
 // Hierarchy (objects, parents, folders), a viewport drawn by mkrender (picking, ImGuizmo transforms, markers), an inspector
@@ -339,6 +342,13 @@ private:
     void drawLanguageButton();
     void drawHierarchy();
     void drawTreeNode(const Entity& e);
+    void treeRowStripe();           // before each hierarchy row: every other one gets a faint band
+    void treeRowMark(bool hovered); // after a row: outlined when its object is under the mouse in the view
+    void treeLeafLine();            // after a leaf row under a node: its connecting line reaches over the empty arrow space
+    // The hover link: the object of the hierarchy row under the mouse (outlined in the view), and the object under the mouse in
+    // the view (its row is outlined). 0: none
+    u32 m_rowHover = 0, m_viewHover = 0;
+    int m_treeRow = 0; // rows drawn so far this frame, for the stripes
     void drawInspector();
     void drawFields(Entity& e);
     void drawManyInspector();
@@ -427,12 +437,33 @@ private:
     void drawAssetRename();
     void assetsRenamed(const mkcontract::AssetRename& done); // reads what is open here again
     void undoAssetRename();
+    // Folders and deleting (AssetTrash.h): the dialogs, moving by drag, and reading again what files changed
+    void openNewFolder(const std::string& parent);
+    void openAssetDelete(const std::string& asset);
+    void drawAssetDialogs();
+    void moveAsset(const std::string& asset, const std::string& folder);
+    void undoAssetDelete();
+    void assetFilesChanged();
     void drawAddMenu(const Vec3* at = nullptr); // at: where the new object goes (the view centre without it)
-    void drawBlockoutMenu(const Vec3* at);      // stairs and rooms of solid boxes
+    void drawBlockoutMenu(const Vec3* at);      // stairs, rooms, ramps and cylinders of solid boxes
     void addBlockout(std::vector<Entity> boxes);
     BlockoutStairs m_stairs;
     BlockoutRoom m_room;
-    bool m_showCollision = false; // the edges of what the game collides with: solid objects' boxes
+    BlockoutRamp m_ramp;
+    BlockoutCylinder m_cylinder;
+    bool m_showCollision = false; // the edges of what the game collides with: solid objects' boxes, or their model's hull
+    // Navigation mesh (AppNavMesh.cpp, NavMeshFile.h)
+    bool navBaking() const;
+    void bakeNavMesh();   // starts the project's <name>_headless --bake-navmesh
+    void pollNavBake();   // once a frame
+    void cancelNavBake(); // also at shutdown
+    void drawNavMesh(ImDrawList* dl);
+    bool m_showNavMesh = false;
+    SDL_Process* m_navProcess = nullptr;
+    std::string m_navOutput, m_navFile; // what the bake printed; the .navmesh that was read
+    std::filesystem::file_time_type m_navTime{};
+    NavMeshView m_navMesh;
+    bool m_navFound = false;
     void openSceneDialog();
     void openProjectDialog();
     void takePick(mkkit::ProjectPick pick); // from the start screen or the project menu
@@ -777,6 +808,17 @@ private:
     mkcontract::ProjectInfo m_info; // of m_project
     mkkit::ProjectPicker m_picker;
     mkkit::AssetRename m_assetRename;
+    struct AssetList {
+        f64 scanned = 0.0;
+        std::vector<std::string> files, folders; // of one kind, and the folders its tab shows
+    };
+    std::map<std::string, AssetList> m_assetLists; // by extension, read when the tab is shown
+    std::string m_deleteAsset;                     // the delete dialog is about this; empty: closed
+    std::vector<std::string> m_deleteFiles;
+    std::vector<mkcontract::AssetUse> m_deleteUses;
+    char m_folderName[256] = {};                   // the new folder dialog
+    bool m_folderPopup = false;
+    std::string m_folderError;
     std::map<std::string, u64> m_projectIcons; // by directory; "" the logo
     bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
     bool m_hideUiThisFrame = false;

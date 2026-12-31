@@ -1,6 +1,8 @@
 // MkRender window: docking layout, commands, menus, view modes, pixel readout.
 #include "AppShared.h"
 
+#include "AssetTrash.h"
+
 namespace mkrender::tool {
 void App::layoutDocks(unsigned dockspace) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -112,6 +114,8 @@ void App::buildCommands(const std::string& userDir) {
          .run = [this] { m_prefabPopup = true; }, .section = trn("Edit")},
         {.name = trn("Undo asset rename"), .enabled = [this] { return !m_project.empty() && !m_dirtyNow && !m_coedit.active(); }, .run = [this] { undoAssetRename(); },
          .section = trn("Edit")},
+        {.name = trn("Undo asset delete"), .enabled = [this] { return !m_project.empty() && !m_coedit.active() && assettrash::canRestore(m_project); },
+         .run = [this] { undoAssetDelete(); }, .section = trn("Edit")},
         {.name = trn("Unpack prefab"), .enabled = [this] { const Entity* e = m_scene.find(m_selected); return e && e->prefab; },
          .run = [this] { unpackSelected(); }, .section = trn("Edit")},
         {.name = trn("Paint brush"), .chord = ImGuiKey_B, .run = [this] { toggleBrush(); }, .section = trn("Edit")},
@@ -141,8 +145,11 @@ void App::buildCommands(const std::string& userDir) {
              m_measured = 0;
          },
          .section = trn("View")},
-        {.name = trn("Collision boxes"),
+        {.name = trn("Collision shapes"),
          .run = [this] { m_showCollision = !m_showCollision; },
+         .section = trn("View")},
+        {.name = trn("Navigation mesh"),
+         .run = [this] { m_showNavMesh = !m_showNavMesh; },
          .section = trn("View")},
         {.name = trn("Markers and areas"),
          .run = [this] {
@@ -185,6 +192,8 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Play animations"), .run = [this] { m_playAnims = !m_playAnims; }, .section = trn("View")},
         {.name = trn("Bake reflection probes"), .enabled = [this] { return !bakingProbes() && !m_project.empty(); },
          .run = [this] { bakeProbes(); }, .section = trn("View")},
+        {.name = trn("Bake navmesh"), .enabled = [this] { return !navBaking() && !m_project.empty(); },
+         .run = [this] { bakeNavMesh(); }, .section = trn("View")},
         {.name = trn("Grading capture"), .enabled = project, .run = [this] { requestGradingCapture(); }, .section = trn("View")},
         {.name = trn("Reset layout"), .run = [this] { layoutDocks(ImGui::GetID("MkRenderDock")); }, .section = trn("View")},
         window(trn("Hierarchy")),
@@ -320,7 +329,10 @@ void App::drawStatusBar() {
     mkkit::StatusItem bad = mkkit::problemsStatus(problems, [this] { m_shell.dock.show("Stats"); });
     bad.tooltip = tr("Scene lines and models that can't be read. Click for the log.");
     std::string scene = m_path.empty() ? std::string(tr("The new scene")) : m_assets.assetsDir().empty() ? m_path : "assets/" + m_assets.relative(m_path);
-    mkkit::statusBar({mkkit::unsavedStatus(m_dirtyNow ? 1 : 0, [this] { save(); }), std::move(bad), {.text = std::move(scene)}, {.text = selected}},
+    mkkit::StatusItem baking;
+    if (navBaking()) baking = {.text = tr("Baking the navigation mesh... (click to cancel)"), .click = [this] { cancelNavBake(); }};
+    mkkit::statusBar({mkkit::unsavedStatus(m_dirtyNow ? 1 : 0, [this] { save(); }), std::move(bad), {.text = std::move(scene)}, {.text = selected},
+                      std::move(baking)},
                      {{.text = trf("%d object(s)", static_cast<int>(m_scene.entities.size()))},
                       {.text = std::string(mkrhi::backendName()) + ", " + m_renderer->adapterName()}});
 }
@@ -416,6 +428,7 @@ void App::drawMenu() {
             c.menuItem("Unpack prefab");
             ImGui::Separator();
             c.menuItem("Undo asset rename");
+            c.menuItem("Undo asset delete");
             ImGui::EndMenu();
         }
         drawLinkMenu();
@@ -441,7 +454,8 @@ void App::drawMenu() {
             ImGui::SetItemTooltip("%s", tr("While N is held and an object is dragged: its up axis turns to the surface"));
             c.menuItem("Measure", m_measuring);
             c.menuItem("Markers and areas", m_showMarkers);
-            c.menuItem("Collision boxes", m_showCollision);
+            c.menuItem("Collision shapes", m_showCollision);
+            c.menuItem("Navigation mesh", m_showNavMesh);
             drawIconKindMenu();
             c.menuItem("Camera preview", m_showCameraPreview);
             c.menuItem("Grid", m_showGrid);
@@ -485,6 +499,8 @@ void App::drawMenu() {
             ImGui::SetItemTooltip(tr("Only where the project turns them on. The focus distance is meant for the game's camera"));
             ImGui::Separator();
             c.menuItem("Bake reflection probes");
+            c.menuItem("Bake navmesh");
+            if (navBaking() && ImGui::MenuItem(tr("Cancel navmesh bake"))) cancelNavBake();
             c.menuItem("Grading capture");
             c.menuItem("Check all scenes and prefabs", false, glyph(kIconCheckAll));
             c.menuItem("Animation", m_showAnim);
@@ -604,6 +620,26 @@ void App::drawBlockoutMenu(const Vec3* at) {
         if (ImGui::MenuItem(tr("Add the room"))) addBlockout(blockoutRoom(where, m_room));
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu(tr("Ramp"))) {
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Width"), &m_ramp.width, 0.05f, 0.1f, 100.0f, "%.2f m");
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Length"), &m_ramp.length, 0.05f, 0.1f, 200.0f, "%.2f m");
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Height"), &m_ramp.height, 0.02f, 0.02f, 50.0f, "%.2f m");
+        if (ImGui::MenuItem(tr("Add the ramp"))) addBlockout(blockoutRamp(where, m_ramp));
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("Cylinder"))) {
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Diameter"), &m_cylinder.diameter, 0.05f, 0.1f, 100.0f, "%.2f m");
+        ImGui::SetNextItemWidth(width);
+        ImGui::DragFloat(tr("Height"), &m_cylinder.height, 0.05f, 0.02f, 50.0f, "%.2f m");
+        ImGui::SetNextItemWidth(width);
+        if (ImGui::SliderInt(tr("Sides"), &m_cylinder.sides, 6, 64, "%d", ImGuiSliderFlags_AlwaysClamp)) m_cylinder.sides &= ~1;
+        if (ImGui::MenuItem(tr("Add the cylinder"))) addBlockout(blockoutCylinder(where, m_cylinder));
+        ImGui::EndMenu();
+    }
 }
 
 void App::drawAddMenu(const Vec3* at) {
@@ -651,10 +687,36 @@ void App::drawIconKindMenu() {
 
 // ---------------------------------------------------------------- Hierarchy
 
+void App::treeRowStripe() {
+    if (m_treeRow++ % 2 == 0) return;
+    // The row and half the spacing on each side of it, across the whole panel
+    const float y = ImGui::GetCursorScreenPos().y, gap = ImGui::GetStyle().ItemSpacing.y, top = y - std::floor(gap * 0.5f);
+    const float left = ImGui::GetWindowPos().x;
+    ImGui::GetWindowDrawList()->AddRectFilled({left, top}, {left + ImGui::GetWindowWidth(), y + ImGui::GetFontSize() + std::ceil(gap * 0.5f)},
+                                              ImGui::GetColorU32(ImGuiCol_Text, 0.04f));
+}
+
+void App::treeRowMark(bool hovered) {
+    if (!hovered) return;
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), (kHoverColor & ~IM_COL32_A_MASK) | IM_COL32(0, 0, 0, 40));
+    draw->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kHoverColor);
+}
+
+void App::treeLeafLine() {
+    // From where ImGui's line to a child ends to just before the row's icon
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const ImVec2 lo = ImGui::GetItemRectMin();
+    const float from = std::floor(lo.x + style.FramePadding.x - style.ItemInnerSpacing.x), to = lo.x + ImGui::GetTreeNodeToLabelSpacing() - 3.0f;
+    const float y = std::floor(lo.y + ImGui::GetFontSize() * 0.5f);
+    ImGui::GetWindowDrawList()->AddRectFilled({from, y}, {to, y + style.TreeLinesSize}, ImGui::GetColorU32(ImGuiCol_TreeLines));
+}
+
 void App::drawTreeNode(const Entity& e) {
     bool hasChildren = false;
     for (const Entity& c : m_scene.entities) hasChildren |= c.parent == e.id;
-    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnDoubleClick;
+    ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_OpenOnDoubleClick |
+                               ImGuiTreeNodeFlags_DrawLinesToNodes; // lines from a parent to what is under it
     if (!hasChildren) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     if (isSelected(e.id)) flags |= ImGuiTreeNodeFlags_Selected;
     // Keep the selection visible: open the ancestors of the selected object
@@ -662,7 +724,12 @@ void App::drawTreeNode(const Entity& e) {
     ImGui::PushID(static_cast<int>(e.id));
     // The whole row is one item, so a click, a right click and a drag work anywhere on it; everything in it is drawn on top
     const char* glyph = iconFont ? entityIcon(e) : nullptr;
+    treeRowStripe();
     const bool open = ImGui::TreeNodeEx("##node", flags, "%s", "");
+    if (!hasChildren && (e.parent || !e.folder.empty())) treeLeafLine();
+    if (ImGui::IsItemHovered()) m_rowHover = e.id;
+    // A closed row stands for what is under it
+    treeRowMark(m_viewHover && (m_viewHover == e.id || (hasChildren && !open && isDescendant(m_scene, m_viewHover, e.id))));
     const bool rowHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort);
     if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) clickSelect(e.id, ImGui::GetIO().KeyShift || ImGui::GetIO().KeyCtrl);
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {

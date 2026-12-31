@@ -131,6 +131,32 @@ static void testBlockout() {
     CHECK(room.size() == 7 && isNear(room[0].position, {0, -0.125f, 0}));
     CHECK(blockoutRoom({0, 0, 0}, {.door = false}).size() == 5);
     CHECK(blockoutStairs({}, {.steps = -3}).size() == 1);
+
+    // A ramp: the two ends of the box's upper face are on the floor at -z and at the height at +z
+    const auto ramp = blockoutRamp({1, 2, 3}, {.width = 2, .length = 4, .height = 3, .thickness = 0.25f});
+    CHECK(ramp.size() == 1 && ramp[0].kind == "solid" && ramp[0].folder == "Ramp" && isNear(ramp[0].scale, {2, 0.25f, 5}));
+    const auto upper = [&](float z) { return ramp[0].position + rotate(ramp[0].rotation, {0.0f, ramp[0].scale.y * 0.5f, ramp[0].scale.z * z}); };
+    CHECK(isNear(upper(-0.5f), {1, 2, 1}) && isNear(upper(0.5f), {1, 5, 5}));
+
+    // A cylinder: every box corner is a corner of the 16-sided prism, and together they cover it
+    const auto cylinder = blockoutCylinder({1, 0, 0}, {.diameter = 2, .height = 3, .sides = 16});
+    CHECK(cylinder.size() == 8 && cylinder[0].folder == "Cylinder" && isNear(cylinder[0].position, {1, 1.5f, 0}));
+    const float radius = 1.0f / std::cos(3.14159265f / 16.0f);
+    for (const Entity& e : cylinder) {
+        const Vec3 corner = rotate(e.rotation, {e.scale.x * 0.5f, 0.0f, e.scale.z * 0.5f});
+        CHECK(std::fabs(length(corner) - radius) < 1e-4f);
+    }
+    for (int i = 0; i < 64; ++i) { // just inside the sides, all the way round
+        const float a = static_cast<float>(i) * 6.2831853f / 64.0f;
+        const Vec3 p{std::cos(a) * 0.99f, 0.0f, std::sin(a) * 0.99f};
+        bool inside = false;
+        for (const Entity& e : cylinder) {
+            const Vec3 l = rotate({-e.rotation.x, -e.rotation.y, -e.rotation.z, e.rotation.w}, p);
+            inside |= std::fabs(l.x) <= e.scale.x * 0.5f && std::fabs(l.z) <= e.scale.z * 0.5f;
+        }
+        CHECK(inside);
+    }
+    CHECK(blockoutCylinder({}, {.sides = 7}).size() == 3);
 }
 
 int main() {

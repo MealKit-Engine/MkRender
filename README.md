@@ -100,9 +100,11 @@ A project's particle shader (`shaders/ParticleSurface.hlsli`, one function `surf
 
 **Icons by kind** ([View] > Icons by kind, also in the view's right-click menu): under "Markers and areas", turns the icons and lines of one kind (spawn points, cameras, probes, paths, ...) off and on. A switched-off kind can't be clicked in the view; a selected object is still drawn.
 
+**Navigation mesh and collision** ([View] menu): *Collision shapes* draws what the game collides with, a solid object's box or, with a model, the convex hull of that model (as the engine's samples and templates make it). *Navigation mesh* draws `assets/navmesh/<scene>.navmesh` over the scene. *Bake navmesh* writes it by running the project's `<name>_headless --bake-navmesh`, so it needs a built Release of the game and a saved scene; the status bar shows the bake and a click there cancels it.
+
 **Camera preview**: select a virtual camera and a small window in the view's corner shows what it sees when the game starts (its body kind, targets, distance, angles and fov, as the engine places it; without player input, walls or blending). A camera that follows the player is shown with the player at the first spawn point. [View] > Camera preview switches it off.
 
-**Asset folders**: the Assets panel groups files by folder; a folder folds away and stays folded. A search shows one flat list.
+**Asset folders**: the Assets panel groups files by folder; a folder folds away and stays folded. A search shows one flat list. Right-click a folder (or the empty part of the list) for **New folder**, and a folder for **Rename or move**; drag an asset onto a folder's name to move it there, with every place that names it changed.
 
 **Color tags and favorites**: right-click objects in the hierarchy. A color tag is a bar at the row's left edge; favorites are listed at the top and found with `is:favorite`. Both are your own and are not saved in the scene.
 
@@ -127,7 +129,7 @@ Editing beyond one object: the inspector of several objects changes the values a
 
 **Prefab instances**: what is placed from a `.prefab` keeps a link to it (scene format 6: `prefab` and `override` lines). When the file changes, the instances in the open scene follow; a value changed in the scene stays, is marked in the inspector, and can be applied to the prefab or taken back, one by one or all. Prefabs can hold instances of other prefabs, and one that is nothing but an instance with its own changes is a variant. The objects in the scene are always whole, so games read them without the prefab. `--check-prefabs <project>` lists broken links and scenes that are behind (exit code 1), `--update-prefabs <project>` brings them up to date without a window.
 
-**Assets by path**: right-click an asset in **Assets** for **Where it is used** (every place in the project that names it: scenes, prefabs, tables, screens, effects, sounds, game code) and **Rename or move**, which changes all these places at once. **Edit > Undo asset rename** takes the newest rename back. Not during a co-edit session.
+**Assets by path**: right-click an asset in **Assets** for **Where it is used** (every place in the project that names it: scenes, prefabs, tables, screens, effects, sounds, game code) and **Rename or move**, which changes all these places at once. **Edit > Undo asset rename** takes the newest rename back. **Delete** (a file or a folder) first lists the places that name it, then moves it to the project's `build/trash/` (nothing is erased); **Edit > Undo asset delete** brings the newest one back. Not during a co-edit session.
 
 **Editing tools**: copy, cut and paste as text, also into another scene or window; replacing the selection with a model or prefab (right click in Assets); dragging with V held puts a corner on another corner, with N held on the surface under the mouse, on request turned to it; a pivot that moves (Insert); measuring (M); layers to hide or lock groups of objects; top, front and side views beside the 3D view (the **Side Views** panel).
 

@@ -220,7 +220,8 @@ bool App::loadScenePath(const std::string& path) {
     Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
     for (const Entity& e : m_scene.entities) {
         const Transform w = worldTransform(m_scene, e);
-        const Vec3 half = isMarker(e) || e.is(kKindScatter) ? Vec3{} : Vec3{std::abs(w.scale.x), std::abs(w.scale.y), std::abs(w.scale.z)} * 0.5f;
+        const bool sea = e.is(kKindWater) && std::max(std::abs(w.scale.x), std::abs(w.scale.z)) > 200.0f; // to the horizon: the land is what counts
+        const Vec3 half = isMarker(e) || e.is(kKindScatter) || sea ? Vec3{} : Vec3{std::abs(w.scale.x), std::abs(w.scale.y), std::abs(w.scale.z)} * 0.5f;
         lo = {std::min(lo.x, w.position.x - half.x), std::min(lo.y, w.position.y - half.y), std::min(lo.z, w.position.z - half.z)};
         hi = {std::max(hi.x, w.position.x + half.x), std::max(hi.y, w.position.y + half.y), std::max(hi.z, w.position.z + half.z)};
     }

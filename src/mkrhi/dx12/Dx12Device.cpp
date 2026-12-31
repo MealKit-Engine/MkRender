@@ -397,6 +397,7 @@ bool Device::init(const DeviceDesc& desc) {
     HR(swapchain1.As(&m->swapchain));
     HR(m->swapchain->SetMaximumFrameLatency(kFramesInFlight));
     m->frameLatencyWaitable = m->swapchain->GetFrameLatencyWaitableObject();
+    m->frameWaited = false;
 
     D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
     rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
@@ -1172,14 +1173,22 @@ bool Device::recreatePipeline(Pipeline pipeline, const PipelineDesc& desc) {
     return true;
 }
 
-bool Device::beginFrame() {
-    if (!m || m->width == 0 || m->height == 0) return false;
-
+void Device::waitForFrame() {
+    if (!m || m->inFrame || m->frameWaited || m->width == 0 || m->height == 0) return;
+    const detail::WaitTimer timer(m->waitMs);
     // Waits for the present queue to drain: keeps the CPU from running too far ahead of the GPU and piling up input latency.
     WaitForSingleObjectEx(m->frameLatencyWaitable, 1000, TRUE);
+    m->frameWaited = true;
+    m->waitForFence(m->frames[m->frameIndex].fenceValue);
+}
 
+f64 Device::waitMs() const { return m ? m->waitMs : 0.0; }
+
+bool Device::beginFrame() {
+    if (!m || m->width == 0 || m->height == 0) return false;
+    waitForFrame();
+    m->frameWaited = false;
     Impl::Frame& frame = m->frames[m->frameIndex];
-    m->waitForFence(frame.fenceValue);
     if (frame.timed) m->readGpuTimes(frame, m->queryBase());
     frame.timed = false;
     frame.timerMask = 0;
@@ -1322,7 +1331,10 @@ void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCo
 
     const UINT syncInterval = vsync ? 1 : 0;
     const UINT presentFlags = (!vsync && m->tearingSupported) ? DXGI_PRESENT_ALLOW_TEARING : 0;
-    HR(m->swapchain->Present(syncInterval, presentFlags));
+    {
+        const detail::WaitTimer timer(m->waitMs); // blocks while the screen is behind
+        HR(m->swapchain->Present(syncInterval, presentFlags));
+    }
 
     frame.fenceValue = m->signal();
 #if defined(TRACY_ENABLE)

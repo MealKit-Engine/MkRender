@@ -469,7 +469,11 @@ int main(int argc, char** argv) {
     Uint64 last = SDL_GetPerformanceCounter();
     std::string shownTitle;
     long frames = common.frames, frame = 0; // the last frame is saved as --capture
+    const bool rests = frames == 0 && shots.empty() && scriptFile.empty(); // automated runs draw as fast as they can
     for (bool running = true; running;) {
+        // Behind another window (a game, Blender, the engine) 15 pictures a second are enough to follow changes; input wakes it at once
+        if (rests && !(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) SDL_WaitEventTimeout(nullptr, 66);
+        renderer.waitForFrame(); // before the input is read: what the mouse does shows sooner
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (scriptFile.empty() || !desktopInput(event.type)) ImGui_ImplSDL3_ProcessEvent(&event);
@@ -487,7 +491,7 @@ int main(int argc, char** argv) {
         }
         if (app.canQuit()) break;
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
-            SDL_Delay(10);
+            SDL_Delay(50);
             continue;
         }
         app.openPending();

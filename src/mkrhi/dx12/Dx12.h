@@ -3,6 +3,7 @@
 // DX12 backend internals (only rhi/dx12/ files include this)
 #include "../PipelineBatch.h"
 #include "../PipelineCopy.h"
+#include "../WaitTimer.h"
 #include "mkrhi/Rhi.h"
 
 #include <d3d12.h>
@@ -74,6 +75,7 @@ struct Device::Impl {
 
     ComPtr<IDXGISwapChain3> swapchain;
     HANDLE frameLatencyWaitable = nullptr;
+    bool frameWaited = false; // waitForFrame took this frame's place in the queue already: the waitable counts, one wait per frame
     UINT swapchainFlags = 0;
     bool tearingSupported = false;
 
@@ -161,6 +163,7 @@ struct Device::Impl {
     const u64* queryCpu = nullptr;
     f64 timestampMsPerTick = 0.0;
     GpuTimes gpuTimes;
+    f64 waitMs = 0.0; // Device::waitMs
 
     u32 width = 0, height = 0;
     u32 frameIndex = 0;

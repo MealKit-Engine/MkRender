@@ -1293,6 +1293,9 @@ bool Device::recreatePipeline(Pipeline pipeline, const PipelineDesc& desc) {
 
 // ---------------------------------------------------------------- frame
 
+void Device::waitForFrame() {} // the browser paces the frames
+f64 Device::waitMs() const { return 0.0; }
+
 bool Device::beginFrame() {
     if (!m || m->width == 0 || m->height == 0) return false;
     m->instance.ProcessEvents(); // error and device-lost callbacks

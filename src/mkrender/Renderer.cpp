@@ -303,7 +303,11 @@ struct GpuVertex {
 static_assert(sizeof(GpuVertex) == 24);
 constexpr u32 kGpuSkinnedVertexStride = sizeof(GpuVertex) + sizeof(SkinWeights);
 
-i16 toSnorm16(f32 v) { return static_cast<i16>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)); }
+// Rounds half away from zero like std::lround, without the call: cloth and shape keys pack thousands of values every frame
+i16 toSnorm16(f32 v) {
+    const f32 scaled = std::clamp(v, -1.0f, 1.0f) * 32767.0f;
+    return static_cast<i16>(static_cast<i32>(scaled + (scaled < 0.0f ? -0.5f : 0.5f)));
+}
 
 GpuVertex quantize(const Vertex& v, Vec3 center, Vec3 invExtent) {
     GpuVertex g{};
@@ -1128,6 +1132,7 @@ struct Renderer::Impl {
     std::array<u32, 4> sceneTextures{kNoTexture, kNoTexture, kNoTexture, kNoTexture};
     bool vsync = true;
     bool inFrame = false;
+    f64 waitedMs = 0.0; // Device::waitMs at the last beginFrame (RenderStats::waitMs)
     u64 gpuFrame = 0; // frames begun, so an emitter of GPU particles steps once in each
     bool uploadOverflowWarned = false;
     RenderStats stats;
@@ -2007,6 +2012,10 @@ MeshId Renderer::createMesh(const MeshData& data) {
     return static_cast<MeshId>(m->meshes.size() - 1);
 }
 
+void Renderer::waitForFrame() {
+    if (m && !m->inFrame) m->device.waitForFrame();
+}
+
 bool Renderer::beginFrame(const FrameParams& p) {
     if (m && width() && height()) {
         m->syncDisplay();
@@ -2055,6 +2064,9 @@ bool Renderer::beginFrame(const FrameParams& p) {
     m->stats.gpuValid = gpu.valid;
     m->stats.gpuFrameMs = gpu.frameMs;
     for (u32 i = 0; i < kGpuPassCount; ++i) m->stats.gpuPassMs[i] = gpu.timerMs[i];
+    const f64 waited = m->device.waitMs();
+    m->stats.waitMs = static_cast<f32>(waited - m->waitedMs);
+    m->waitedMs = waited;
     beginView(p);
     m->stats.resolutionScale = m->sceneScale;
     m->inFrame = true;
@@ -2650,10 +2662,11 @@ void Renderer::drawShadows(const DrawList& list) {
     m->beginPass(GpuPass::Shadow);
     const f32 none[4] = {};
     // What one shadow map tile draws: every instance inside the light space frustum, skinned meshes one by one with their palettes
-    const auto drawCasters = [&](const Frustum& frustum, u64 frameOffset) {
-        const auto& buckets = list.buckets();
-        const size_t meshCount = std::min(buckets.size(), m->meshes.size());
-        cullInstances(*this, buckets, meshCount, frustum, [&](size_t mesh) { return m->meshes[mesh].bounds; }, m->shadowCull);
+    const auto& buckets = list.buckets();
+    const size_t meshCount = std::min(buckets.size(), m->meshes.size());
+    const auto boundsOf = [&](size_t mesh) { return m->meshes[mesh].bounds; };
+    const auto drawCasters = [&](const Frustum& frustum, u64 frameOffset, u32 view) { // view: of the cullViews call before
+        gatherVisible(buckets, meshCount, view, m->shadowCull);
         for (size_t mesh = 0; mesh < meshCount; ++mesh) {
             const std::vector<InstanceData>& visible = m->shadowCull.visible[mesh];
             if (visible.empty() || m->meshes[mesh].blend) continue; // translucent magic casts no shadow
@@ -2729,9 +2742,10 @@ void Renderer::drawShadows(const DrawList& list) {
         cmd.useTextures(nullptr, 0); // alpha tests read pooled material textures only
         cmd.setPipeline(m->shadowPipeline);
         const f32 size = static_cast<f32>(m->shadowTargetSize);
+        cullViews(*this, buckets, meshCount, m->shadowCasters, m->shadowCascades, boundsOf, m->shadowCull);
         for (u32 c = 0; c < m->shadowCascades; ++c) {
             cmd.setViewport(size * static_cast<f32>(c % 2), size * static_cast<f32>(c / 2), size, size);
-            drawCasters(m->shadowCasters[c], m->shadowFrameOffsets[c]);
+            drawCasters(m->shadowCasters[c], m->shadowFrameOffsets[c], c);
         }
         cmd.endTarget(m->shadowTarget);
     }
@@ -2752,7 +2766,9 @@ void Renderer::drawShadows(const DrawList& list) {
         cmd.setPipeline(m->shadowPipeline);
         const f32 size = static_cast<f32>(VirtualShadowPages::kPageTexels);
         cmd.setViewport(0.0f, 0.0f, size, size);
-        drawCasters(Frustum::fromViewProj(draw.viewProj), offset);
+        const Frustum frustum = Frustum::fromViewProj(draw.viewProj);
+        cullViews(*this, buckets, meshCount, &frustum, 1, boundsOf, m->shadowCull);
+        drawCasters(frustum, offset, 0);
         cmd.endTarget(target);
     }
     m->vsm.draws.clear();
@@ -2761,9 +2777,16 @@ void Renderer::drawShadows(const DrawList& list) {
         cmd.useTextures(nullptr, 0);
         cmd.setPipeline(m->shadowPipeline);
         const f32 size = static_cast<f32>(m->localTargetSize);
-        for (const Impl::LocalShadow& ls : m->localShadows) {
-            cmd.setViewport(size * static_cast<f32>(ls.tile % 4), size * static_cast<f32>(ls.tile / 4), size, size);
-            drawCasters(Frustum::fromViewProj(ls.viewProj), ls.frameOffset);
+        Frustum tiles[8];
+        for (size_t first = 0; first < m->localShadows.size(); first += std::size(tiles)) {
+            const u32 count = static_cast<u32>(std::min(std::size(tiles), m->localShadows.size() - first));
+            for (u32 i = 0; i < count; ++i) tiles[i] = Frustum::fromViewProj(m->localShadows[first + i].viewProj);
+            cullViews(*this, buckets, meshCount, tiles, count, boundsOf, m->shadowCull);
+            for (u32 i = 0; i < count; ++i) {
+                const Impl::LocalShadow& ls = m->localShadows[first + i];
+                cmd.setViewport(size * static_cast<f32>(ls.tile % 4), size * static_cast<f32>(ls.tile / 4), size, size);
+                drawCasters(tiles[i], ls.frameOffset, i);
+            }
         }
         cmd.endTarget(m->localTarget);
     }

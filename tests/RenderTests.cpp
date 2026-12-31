@@ -237,6 +237,14 @@ void testCulling() {
     cullInstances(renderer, buckets, 2, f, [](size_t) { return BoundingSphere{{0, 0, 0}, 0.5f}; }, scratch);
     check(scratch.visible[0].size() == 2 && scratch.visible[1].empty(), "cullInstances keeps the instances inside");
     static_assert(sizeof(InstanceData) == 64 && sizeof(Particle) == 32 && sizeof(Sprite) == 112 && sizeof(UiQuad) == 112);
+    // Two views at once: each gets the same lists as alone
+    const Frustum behind = Frustum::fromViewProj(lookAtLH({0, 0, 0}, {0, 0, -1}, {0, 1, 0}) * perspectiveReversedZ(1.5707963f, 1.0f, 0.1f, 100.0f));
+    const Frustum views[] = {f, behind};
+    cullViews(renderer, buckets, 2, views, 2, [](size_t) { return BoundingSphere{{0, 0, 0}, 0.5f}; }, scratch);
+    gatherVisible(buckets, 2, 1, scratch);
+    check(scratch.visible[0].size() == 1 && scratch.visible[1].size() == 1, "several views: the one behind");
+    gatherVisible(buckets, 2, 0, scratch);
+    check(scratch.visible[0].size() == 2 && scratch.visible[1].empty(), "several views: the one in front");
 }
 
 // The pixel inspector's decoder for the HDR targets' R11G11B10F texels (bits worked out by hand)

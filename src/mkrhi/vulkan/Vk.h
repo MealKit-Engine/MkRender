@@ -5,6 +5,7 @@
 // Built without the SDK: headers in third_party/vulkan-headers, the loader (vulkan-1.dll, libvulkan.so.1, libvulkan.dylib/MoltenVK on macOS) loaded at runtime by volk, memory via VMA.
 #include "../PipelineBatch.h"
 #include "../PipelineCopy.h"
+#include "../WaitTimer.h"
 #include "mkrhi/Rhi.h"
 
 #include <volk.h>
@@ -158,6 +159,7 @@ struct Device::Impl {
     f64 timestampMsPerTick = 0.0;
     u64 timestampMask = ~0ull; // timestampValidBits
     GpuTimes gpuTimes;
+    f64 waitMs = 0.0; // Device::waitMs
     // Render passes and framebuffers made on first use (renderPass/beginPass); framebuffers go with their views (forgetView)
     struct RenderPassEntry {
         VkFormat color, depth;

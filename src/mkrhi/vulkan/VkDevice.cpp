@@ -1786,6 +1786,14 @@ bool waitFence(VkDevice device, VkFence fence, const char* what) {
 }
 } // namespace
 
+void Device::waitForFrame() {
+    if (!m || m->inFrame || !m->swapchain || m->swapchainDirty) return;
+    const detail::WaitTimer timer(m->waitMs);
+    waitFence(m->device, m->frames[m->frameIndex].fence, "waitForFrame");
+}
+
+f64 Device::waitMs() const { return m ? m->waitMs : 0.0; }
+
 bool Device::beginFrame() {
     if (!m || m->width == 0 || m->height == 0) return false;
     if (m->swapchainDirty || !m->swapchain) {
@@ -1795,9 +1803,12 @@ bool Device::beginFrame() {
         if (!made) return false;
     }
     Impl::Frame& frame = m->frames[m->frameIndex];
-    if (!waitFence(m->device, frame.fence, "beginFrame")) return false;
-    const VkResult acquired =
-        vkAcquireNextImageKHR(m->device, m->swapchain, 1'000'000'000ull, frame.imageAcquired, VK_NULL_HANDLE, &m->imageIndex);
+    VkResult acquired = VK_NOT_READY;
+    {
+        const detail::WaitTimer timer(m->waitMs);
+        if (!waitFence(m->device, frame.fence, "beginFrame")) return false;
+        acquired = vkAcquireNextImageKHR(m->device, m->swapchain, 1'000'000'000ull, frame.imageAcquired, VK_NULL_HANDLE, &m->imageIndex);
+    }
     if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY) { // no image in 1 s: drop this frame and rebuild the swap chain
         MKRHI_WARN("[Vulkan] vkAcquireNextImageKHR timed out, recreating the swap chain");
         m->swapchainDirty = true;
@@ -1946,7 +1957,11 @@ void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCo
     present.swapchainCount = 1;
     present.pSwapchains = &m->swapchain;
     present.pImageIndices = &m->imageIndex;
-    const VkResult presented = vkQueuePresentKHR(m->queue, &present);
+    VkResult presented = VK_SUCCESS;
+    {
+        const detail::WaitTimer timer(m->waitMs); // blocks on some drivers while the screen is behind
+        presented = vkQueuePresentKHR(m->queue, &present);
+    }
 #if defined(__ANDROID__)
     // Android says suboptimal whenever the swap chain isn't pre-rotated to the screen (preTransform != currentTransform): that's
     // the compositor rotating it, not a reason to rebuild

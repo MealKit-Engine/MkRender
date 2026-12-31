@@ -605,6 +605,7 @@ struct RenderStats {
     bool gpuValid = false;
     f32 gpuFrameMs = 0.0f;
     f32 gpuPassMs[kGpuPassCount] = {};
+    f32 waitMs = 0.0f;          // of the time since the last beginFrame, how long the processor stood waiting for the GPU or the screen
     f32 resolutionScale = 1.0f; // main view 3D scale this frame (dynamic resolution)
 };
 
@@ -895,6 +896,9 @@ public:
     void endReflection();
 
     // If false, this frame isn't drawn (minimized etc.).
+    // Waits until beginFrame can start right away. Called at the top of the frame, before input is read, it shortens the time from a key press to the screen
+    // by the time beginFrame would have waited. Optional
+    void waitForFrame();
     bool beginFrame(const FrameParams& params);
     // Split screen: finishes the view drawn so far and starts another one in the same frame, in its own FrameParams::viewport (views must not overlap;
     // what no view covers is black). Then submit that view's DrawList; the first view's list has to live until the frame ends. UI and other overlays come once,

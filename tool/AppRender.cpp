@@ -711,6 +711,7 @@ void App::frame(f64 dt) {
     drawLookDev();
     m_matGraph.iconFont = iconFont;
     m_matGraph.draw(*m_renderer, m_assets, m_project, m_time, m_showMatGraph);
+    drawProblems();
     drawStats();
     if (!viewCovered) {
         drawOverlay();

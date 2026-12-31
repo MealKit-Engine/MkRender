@@ -64,6 +64,7 @@ inline constexpr const char* kIconClear = "\xEE\x97\xA4";   // eraser
 inline constexpr const char* kIconOpenFile = "\xEF\x90\xB0";    // folder_open_vertical open a scene file
 inline constexpr const char* kIconOpenProject = "\xEF\x90\x98"; // folder Folder: open a project folder
 inline constexpr const char* kIconCopy = "\xEF\x8C\xAB";        // copy copy, duplicate
+inline constexpr const char* kIconCheckAll = "\xEE\x8D\xA1"; // clipboard_task_list_ltr check all files
 inline constexpr const char* kIconDelete = "\xEF\x8D\x8C";      // delete
 inline constexpr const char* kIconHide = "\xEE\x97\xB5";        // eye_off
 inline constexpr const char* kIconShow = "\xEE\x97\xB2";        // eye

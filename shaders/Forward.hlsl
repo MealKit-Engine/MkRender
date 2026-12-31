@@ -616,6 +616,41 @@ float3 ambientLight(FrameConstants f, float3 n)
 
 // Probe volume GI (Renderer::setProbeGi): the ambient cube of the 8 probes around worldPos, blended trilinearly (probes not written yet count for nothing), weighted by the
 // normal squared per axis. weight = how much of the result to trust: 1 inside the volume, fading to 0 one probe spacing outside it and where probes are still empty
+// How much of probe `probe` reaches point p (Chebyshev bound on the distances the probe saw in that direction, ProbeGi.hlsl)
+float giVisibility(uint buffer, uint probe, float3 toPoint, float margin)
+{
+    float dist = length(toPoint);
+    float3 a = abs(toPoint);
+    uint face;
+    float2 uv; // the face cameras of ProbeGi.hlsl kForward / kUp
+    if (a.x >= a.y && a.x >= a.z)
+    {
+        face = toPoint.x >= 0.0 ? 0u : 1u;
+        uv = float2(toPoint.x >= 0.0 ? -toPoint.z : toPoint.z, -toPoint.y) / a.x;
+    }
+    else if (a.y >= a.z)
+    {
+        face = toPoint.y >= 0.0 ? 2u : 3u;
+        uv = float2(toPoint.x, toPoint.y >= 0.0 ? toPoint.z : -toPoint.z) / a.y;
+    }
+    else
+    {
+        face = toPoint.z >= 0.0 ? 4u : 5u;
+        uv = float2(toPoint.z >= 0.0 ? toPoint.x : -toPoint.x, -toPoint.y) / a.z;
+    }
+    float2 tile = clamp((uv * 0.5 + 0.5) * 8.0 - 0.5, 0.0, 7.0);
+    uint2 t0 = uint2(min(floor(tile), 6.0));
+    float2 k = tile - float2(t0);
+    uint base = 256u * 96u + probe * 3072u + face * 512u + (t0.y * 8u + t0.x) * 8u;
+    float4 top = asfloat(mkBufferLoad4(buffer, base)), bottom = asfloat(mkBufferLoad4(buffer, base + 64u));
+    float2 moments = lerp(lerp(top.xy, top.zw, k.x), lerp(bottom.xy, bottom.zw, k.x), k.y);
+    if (dist <= moments.x + margin)
+        return 1.0;
+    float variance = max(moments.y - moments.x * moments.x, margin * margin);
+    float over = dist - moments.x - margin;
+    float p = variance / (variance + over * over);
+    return p * p * p;
+}
 float3 giAmbient(FrameConstants f, float3 worldPos, float3 n, out float weight)
 {
     weight = 0.0;
@@ -634,7 +669,8 @@ float3 giAmbient(FrameConstants f, float3 worldPos, float3 n, out float weight)
     float3 nn = n * n;
     uint sx = n.x >= 0.0 ? 0u : 1u, sy = n.y >= 0.0 ? 2u : 3u, sz = n.z >= 0.0 ? 4u : 5u;
     float3 sum = 0.0;
-    float valid = 0.0, total = 0.0;
+    float valid = 0.0, total = 0.0, seen = 0.0;
+    float margin = 0.08 * min(f.giSpacing.x, min(f.giSpacing.y, f.giSpacing.z));
     [unroll]
     for (uint i = 0; i < 8; ++i)
     {
@@ -645,12 +681,18 @@ float3 giAmbient(FrameConstants f, float3 worldPos, float3 n, out float weight)
         uint offset = ((c.z * f.giGrid.z + c.y) * f.giGrid.y + c.x) * 96u;
         float4 ax = asfloat(mkBufferLoad4(buffer, offset + sx * 16u)), ay = asfloat(mkBufferLoad4(buffer, offset + sy * 16u)), az = asfloat(mkBufferLoad4(buffer, offset + sz * 16u));
         float written = ax.w;
-        sum += (ax.rgb * nn.x + ay.rgb * nn.y + az.rgb * nn.z) * (w * written);
+        float3 probePos = f.giOrigin.xyz + (base + corner + 0.5) * f.giSpacing.xyz;
+        float3 toPoint = worldPos + n * (2.0 * margin) - probePos;
+        // probes behind the surface count less, and probes that can't see the point almost not at all
+        float facing = dot(-normalize(toPoint), n) * 0.5 + 0.5;
+        float v = w * written * (facing * facing + 0.05) * max(giVisibility(buffer, (c.z * f.giGrid.z + c.y) * f.giGrid.y + c.x, toPoint, margin), 0.001);
+        sum += (ax.rgb * nn.x + ay.rgb * nn.y + az.rgb * nn.z) * v;
+        seen += v;
         valid += w * written;
         total += w;
     }
     weight = fade * saturate(valid / max(total, 1e-4));
-    return sum / max(valid, 1e-4) * f.giOrigin.w;
+    return sum / max(seen, 1e-6) * f.giOrigin.w;
 }
 
 // Ambient at a surface point: the sky ambient, replaced by the probe volume's where it has data

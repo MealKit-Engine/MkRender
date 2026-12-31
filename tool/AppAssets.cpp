@@ -297,6 +297,7 @@ void App::drawAssetRename() {
     if (m_assetRename.isOpen() && coeditBlocks("Renaming an asset")) m_assetRename = {}; // the others have the old files
     const auto result = m_assetRename.draw(m_dirtyNow, iconFont);
     if (result.kind == Kind::Renamed) {
+        takeImportsAlong(result.done.moves);
         assetsRenamed(result.done);
         post(mkkit::AssetRename::sentence(result.done), mkkit::AssetRename::sentence(result.done)); // the last one is shown
     } else if (result.kind == Kind::Open) {
@@ -310,7 +311,10 @@ void App::undoAssetRename() {
     mkcontract::AssetRename done;
     std::string notice;
     const bool ok = mkkit::AssetRename::undo(m_project, done, notice);
-    if (ok) assetsRenamed(done);
+    if (ok) {
+        takeImportsAlong(done.moves); // done is the way back: its moves lead to the old names
+        assetsRenamed(done);
+    }
     post(notice, notice);
 }
 
@@ -328,6 +332,8 @@ void App::assetFilesChanged() {
     m_assets.rescan();
     m_assetLists.clear();
     m_modelProblems.clear();
+    m_imports.clear();
+    m_importUndo.clear();
     m_prefabs.clear();
     m_prefabTimes.clear();
     m_prefabCheck = 0.0;
@@ -363,6 +369,7 @@ void App::moveAsset(const std::string& asset, const std::string& folder) {
         say(trn("Cannot move %s: %s"), asset.c_str(), error.c_str());
         return;
     }
+    takeImportsAlong(plan.moves);
     assetsRenamed(plan);
     post(mkkit::AssetRename::sentence(plan), mkkit::AssetRename::sentence(plan));
 }

@@ -41,6 +41,7 @@ struct ModelEntry {
     u32 pieceCount = 0;
     PickMesh pick; // its triangles, for clicking in the view
     std::vector<Vec3> hull; // edges of the collision hull in model space, two points each (CollisionShape.h)
+    std::vector<Vec3> triangleEdges; // the same of its triangles, empty when skinned ("collision mesh")
     bool skinned() const { return skeleton.valid(); }
 };
 

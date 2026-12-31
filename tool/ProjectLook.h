@@ -17,6 +17,14 @@ struct ProjectLook {
     f32 shadowDistance = 40.0f;
     u32 shadowLocalSlots = 0, shadowLocalSize = 512;
     f32 shadowSunSoftness = 0.0f;
+    f32 shadowCascadeBlend = 0.0f, shadowSplitLambda = 0.8f;
+    bool shadowSmoothFilter = false;
+    bool physicalShading = false;
+    bool autoExposure = false;
+    f32 autoExposureMin = -3.0f, autoExposureMax = 3.0f, autoExposureSpeedBright = 3.0f, autoExposureSpeedDark = 1.0f;
+    bool proceduralSky = false;
+    f32 proceduralSkyIntensity = 1.0f, proceduralSkyHaze = 1.0f, proceduralSkySunSize = 0.53f;
+    bool proceduralSkyFog = true;
     bool shadowCache = false;
     std::string forwardPlus = "Auto";
     u32 forwardPlusAutoLights = 64, forwardPlusMaxLights = 4096, forwardPlusMaxPerCluster = 32;
@@ -56,5 +64,8 @@ ProjectLook parseProjectLook(const std::string& projectText);
 // Everything but the lighting model and the toon ramp (the app has its own choice of the model). lens: depth of field and motion blur too:
 // their focus is meant for the game's camera, so in an editor they are asked for separately
 void applyProjectLook(const ProjectLook& look, Renderer& renderer, bool lens);
+
+// The settings that live in each frame (procedural sky, automatic exposure), as game::applyViewStyle: call after the scene's environment and post values
+void applyProjectViewStyle(const ProjectLook& look, FrameParams& frame);
 
 } // namespace mkrender::tool

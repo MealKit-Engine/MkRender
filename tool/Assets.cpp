@@ -239,10 +239,12 @@ const ModelEntry& Assets::model(const std::string& path) {
         d.normalTexture = tex(d.normalTexture);
         d.metallicRoughnessTexture = tex(d.metallicRoughnessTexture);
         d.emissiveTexture = tex(d.emissiveTexture);
+        d.occlusionTexture = tex(d.occlusionTexture);
         materials.push_back(r.createMaterial(d));
     }
     entry.pick = PickMesh(data.mesh, data.materials);
     entry.hull = hullEdges(collisionHullPoints(data.mesh));
+    if (data.skeleton.joints.empty()) entry.triangleEdges = meshEdges(data.mesh);
     for (MeshData* mesh : {&data.mesh, &data.pieces})
         for (Vertex& v : mesh->vertices) v.material = static_cast<u16>(v.material < materials.size() ? materials[v.material] : 0);
     for (const MeshData& lod : makeLods(data.mesh)) entry.lods.push_back(r.createMesh(lod));

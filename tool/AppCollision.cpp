@@ -1,0 +1,133 @@
+// MkRender window: a model's collision shape (ImportSettings.h), in the Inspector.
+#include "AppShared.h"
+
+#include "CollisionShape.h"
+
+namespace mkrender::tool {
+
+App::ImportView& App::importOf(const std::string& model) {
+    ImportView& view = m_imports[model];
+    if (view.checked != 0.0 && m_time - view.checked < 1.0) return view;
+    view.checked = std::max(m_time, 1.0e-6);
+    std::error_code ec;
+    const std::string file = m_assets.resolve(model);
+    auto time = std::filesystem::last_write_time(pathOf(file + kImportSuffix), ec);
+    if (ec) time = {};
+    if (time == view.time && (time != std::filesystem::file_time_type{} || view.text.empty())) return view;
+    view.time = time; // written by hand or another program meanwhile, or gone
+    view.text = readImportText(file);
+    view.settings = parseImport(view.text);
+    return view;
+}
+
+void App::saveImport(const std::string& model) {
+    ImportView& view = importOf(model);
+    const std::string text = importText(view.settings), file = m_assets.resolve(model);
+    if (text == view.text) return;
+    if (!writeImportText(file, text)) {
+        say(trn("Cannot write %s"), (model + kImportSuffix).c_str());
+        view.settings = parseImport(view.text);
+        return;
+    }
+    m_importUndo.emplace_back(model, view.text);
+    view.text = text;
+    std::error_code ec;
+    view.time = std::filesystem::last_write_time(pathOf(file + kImportSuffix), ec);
+    if (ec) view.time = {};
+}
+
+void App::takeImportsAlong(const std::vector<mkcontract::AssetRename::Move>& moves) {
+    const std::string stayed = moveImports(m_project, moves);
+    if (!stayed.empty()) say(trn("%s stayed where it was: there is one at the new place already"), stayed.c_str());
+}
+
+void App::drawCollisionSettings(const std::string& model, const ModelEntry& entry) {
+    ImportView& view = importOf(model);
+    ImportSettings& s = view.settings;
+    ImGui::PushID(model.c_str()); // a value still being typed must not reach the next model's field
+    ImGui::BeginDisabled(m_coedit.active()); // the others don't get the file
+    const char* names[] = {tr("Convex hull"), tr("Box"), tr("Sphere"), tr("Capsule"), tr("Triangle mesh"), tr("None (no collision)"), tr("Placed by hand")};
+    const Vec3 lo = entry.boundsMin, hi = entry.boundsMax;
+    bool save = false;
+    int kind = static_cast<int>(s.kind);
+    row(tr("Collision"));
+    if (ImGui::Combo("##kind", &kind, names, 7) && kind != static_cast<int>(s.kind)) {
+        s.kind = static_cast<CollisionKind>(kind);
+        if (s.kind != CollisionKind::Shapes) s.shapes.clear();
+        else if (s.shapes.empty()) s.shapes.push_back(fittedShape(ShapeType::Box, lo, hi));
+        save = true;
+    }
+    ImGui::SetItemTooltip("%s", tr("What a solid object with this model collides with. Saved next to the model at once, for every object that uses it"));
+    if (s.kind == CollisionKind::Mesh)
+        ImGui::TextDisabled("%s", entry.skinned() ? tr("A skinned model gets the convex hull instead.") : tr("A moving body gets the convex hull instead."));
+    if (s.kind == CollisionKind::Shapes) {
+        int removed = -1;
+        for (size_t i = 0; i < s.shapes.size(); ++i) {
+            ImportShape& p = s.shapes[i];
+            ImGui::PushID(static_cast<int>(i));
+            const char* title = p.type == ShapeType::Box ? tr("Box") : p.type == ShapeType::Sphere ? tr("Sphere") : tr("Capsule");
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%s %zu", title, i + 1);
+            ImGui::SameLine();
+            if (iconButton(kIconDelete, tr("Remove this shape"))) removed = static_cast<int>(i);
+            const auto edited = [&] { save = save || ImGui::IsItemDeactivatedAfterEdit(); };
+            row(tr("Center"));
+            ImGui::DragFloat3("##center", &p.center.x, 0.01f, 0.0f, 0.0f, "%.3f");
+            edited();
+            if (p.type == ShapeType::Box) {
+                row(tr("Size"));
+                ImGui::DragFloat3("##size", &p.size.x, 0.01f, 0.01f, 10000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                edited();
+            } else {
+                row(tr("Radius"));
+                ImGui::DragFloat("##radius", &p.radius, 0.01f, 0.01f, 10000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                edited();
+            }
+            if (p.type == ShapeType::Capsule) {
+                row(tr("Height"));
+                ImGui::DragFloat("##height", &p.height, 0.01f, 0.01f, 10000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::SetItemTooltip("%s", tr("Of the whole capsule, the round ends included"));
+                edited();
+            }
+            if (p.type != ShapeType::Sphere) {
+                row(tr("Rotation"));
+                ImGui::DragFloat3("##rotation", &p.rotation.x, 0.5f, 0.0f, 0.0f, "%.1f");
+                edited();
+            }
+            ImGui::PopID();
+        }
+        if (removed >= 0) {
+            s.shapes.erase(s.shapes.begin() + removed);
+            if (s.shapes.empty()) s.kind = CollisionKind::Hull;
+            save = true;
+        }
+        ImGui::BeginDisabled(s.shapes.size() >= 64);
+        const auto add = [&](const char* label, ShapeType type) {
+            if (!ImGui::Button(label)) return;
+            s.kind = CollisionKind::Shapes;
+            s.shapes.push_back(fittedShape(type, lo, hi));
+            save = true;
+        };
+        add(tr("Add box"), ShapeType::Box);
+        ImGui::SameLine();
+        add(tr("Add sphere"), ShapeType::Sphere);
+        ImGui::SameLine();
+        add(tr("Add capsule"), ShapeType::Capsule);
+        ImGui::EndDisabled();
+    }
+    if (save) saveImport(model);
+    if (!m_importUndo.empty() && m_importUndo.back().first == model) {
+        if (ImGui::Button(tr("Undo collision change"))) {
+            const std::string before = m_importUndo.back().second;
+            if (writeImportText(m_assets.resolve(model), before)) {
+                m_importUndo.pop_back();
+                view = {};
+            } else say(trn("Cannot write %s"), (model + kImportSuffix).c_str());
+        }
+    }
+    if (!m_showCollision && ImGui::Button(tr("Show collision shapes"))) m_showCollision = true;
+    ImGui::EndDisabled();
+    ImGui::PopID();
+}
+
+} // namespace mkrender::tool

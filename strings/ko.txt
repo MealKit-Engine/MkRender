@@ -873,3 +873,24 @@ Nothing to place: the path is shorter than one copy = 놓을 것이 없어요. �
 That is more than %u objects: use a larger spacing = 오브젝트가 %u개를 넘어요. 간격을 늘리세요
 Placed %u objects along %s (%u replaced) = 오브젝트 %u개를 %s 경로에 놓았어요(%u개 교체)
 Select a path and choose a model or prefab in the Inspector first = 먼저 경로를 선택하고 인스펙터에서 모델이나 프리팹을 고르세요
+
+# Collision shape of a model (Inspector)
+Convex hull = 볼록 껍질
+Box = 상자
+Capsule = 캡슐
+Triangle mesh = 삼각형 메시
+None (no collision) = 없음 (충돌 안 함)
+Placed by hand = 직접 배치
+What a solid object with this model collides with. Saved next to the model at once, for every object that uses it = 이 모델을 쓴 단단한 오브젝트가 부딪히는 모양이에요. 모델 옆에 바로 저장하고, 이 모델을 쓰는 모든 오브젝트에 적용돼요
+A skinned model gets the convex hull instead. = 스킨 모델은 대신 볼록 껍질을 써요.
+A moving body gets the convex hull instead. = 움직이는 물체는 대신 볼록 껍질을 써요.
+Remove this shape = 이 모양 지우기
+Size = 크기
+Radius = 반지름
+Of the whole capsule, the round ends included = 둥근 끝까지 포함한 캡슐 전체 높이예요
+Add box = 상자 추가
+Add sphere = 구 추가
+Add capsule = 캡슐 추가
+Undo collision change = 충돌 변경 되돌리기
+Show collision shapes = 충돌 모양 보기
+%s stayed where it was: there is one at the new place already = 새 위치에 이미 파일이 있어 %s 파일은 그대로 두었어요

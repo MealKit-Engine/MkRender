@@ -28,7 +28,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 - [ ] **RD5. Terrain and foliage**: holes, more than 4 layers, terrain LOD in the tool; scatter aligned to the ground, several models per layer (alignment needs a scene format change). Meshes along a `path` are placed as separate objects (Place along path): one mesh bent along the curve is not covered.
 - [ ] **RD6. Materials and assets**: a material chosen per object, subgraphs, instances with their own parameters, a material library; import settings per texture and model; tags in the asset browser (references: engine ROADMAP CON2).
 - [ ] **RD7. Animation view**: attach points saved with a model or clip (row first: the engine has no format for them; the window previews a model held at a joint without saving); several skins per model and more than 64 joints. Morph targets are the engine's G20.
-- [ ] **RD8. Baking**: collision shapes made, lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
+- [ ] **RD8. Baking**: lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
 - [ ] **RD9. Blockout** (decided): the blockout boxes exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).
 - [ ] **RD10. Large scenes and teams**: scenes made of sub-scenes, a scene diff and merge that understand objects, a problems list for the whole project.
 - [ ] **RD11. Measuring and capture**: a shader cost view, a RenderDoc capture button, a turntable as one video file (it writes pictures now).
@@ -39,7 +39,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 The user asked for MkRender to reach a commercial engine's level in three stages, in this order: Godot, then Unity, then Unreal. Work a stage through before starting the next. This picks the order of the lines above; lines marked "row first" still need their decision. Modeling, camera moves and animation keys stay in Blender (decided). The graphics lines are kept by the graphics work and are only listed here.
 
 ### Stage 1: Godot level
-- [ ] **Editor**: import settings, a material per object (RD6); attach points saved (RD7, row first); collision shapes made (RD8); terrain holes and more than 4 layers (RD5).
+- [ ] **Editor**: import settings, a material per object (RD6); attach points saved (RD7, row first); terrain holes and more than 4 layers (RD5).
 - [x] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling (edge and temporal, 0.43.0), probe blending (0.43.0).
 - Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.
 

@@ -413,6 +413,7 @@ private:
         std::string name;                  // of assets/cutscenes/<name>.cutscene
         std::string path, text;            // the picked file
         std::string model, error;          // the camera file the clips are from
+        std::filesystem::file_time_type modelTime{}; // of that file as read: exported again, it is read again
         std::vector<CameraClip> clips;
         f32 time = 0.0f;
         bool playing = false, look = true; // look: the view is the cutscene's camera

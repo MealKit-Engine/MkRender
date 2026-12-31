@@ -570,8 +570,11 @@ void App::loadCutscene() {
     if (!readText(m_cut.path, m_cut.text)) m_cut.text.clear();
     const std::string model = cutsceneValue(m_cut.text, "file");
     const std::string file = model.empty() ? std::string() : utf8Of(assets / pathOf(model));
-    if (file == m_cut.model) return;
+    std::error_code timeError;
+    const std::filesystem::file_time_type time = file.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(pathOf(file), timeError);
+    if (file == m_cut.model && time == m_cut.modelTime) return;
     m_cut.model = file;
+    m_cut.modelTime = time;
     m_cut.clips.clear();
     m_cut.error.clear();
     if (!file.empty()) loadCameraClips(file, m_cut.clips, m_cut.error);

@@ -50,4 +50,17 @@ struct SideView {
     void zoom(const SideAxes& axes, f32 factor, f32 sx, f32 sy); // what is under the mouse stays there
 };
 
+// ---- Blockout: plain solid boxes to build a level's shape with, before there are models. `at` is the middle of the floor they stand on.
+// The boxes come with names and one folder, without ids
+struct BlockoutStairs {
+    int steps = 8;
+    float width = 2.0f, rise = 0.25f, run = 0.4f; // of one step; they climb toward +z
+};
+struct BlockoutRoom {
+    float width = 8.0f, depth = 8.0f, height = 3.0f, wall = 0.25f;
+    bool door = true; // a doorway in the wall toward -z
+};
+std::vector<Entity> blockoutStairs(Vec3 at, const BlockoutStairs& stairs);
+std::vector<Entity> blockoutRoom(Vec3 at, const BlockoutRoom& room);
+
 } // namespace mkrender::tool

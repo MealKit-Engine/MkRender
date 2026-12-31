@@ -707,3 +707,17 @@ The camera file or its animation is missing = 카메라 파일이나 애니메�
 Undo cutscene change = 컷신 변경 되돌리기
 Blend in = 시작 블렌드
 Blend out = 끝 블렌드
+
+# Blockout and collision
+Stairs = 계단
+Room = 방
+Steps = 단 수
+Width = 너비
+Step height = 단 높이
+Step depth = 단 깊이
+Add the stairs = 계단 추가
+Depth = 깊이
+Height = 높이
+Doorway = 문 구멍
+Add the room = 방 추가
+Collision boxes = 충돌 상자

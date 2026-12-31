@@ -418,6 +418,11 @@ private:
     void assetsRenamed(const mkcontract::AssetRename& done); // reads what is open here again
     void undoAssetRename();
     void drawAddMenu(const Vec3* at = nullptr); // at: where the new object goes (the view centre without it)
+    void drawBlockoutMenu(const Vec3* at);      // stairs and rooms of solid boxes
+    void addBlockout(std::vector<Entity> boxes);
+    BlockoutStairs m_stairs;
+    BlockoutRoom m_room;
+    bool m_showCollision = false; // the edges of what the game collides with: solid objects' boxes
     void openSceneDialog();
     void openProjectDialog();
     void takePick(mkkit::ProjectPick pick); // from the start screen or the project menu

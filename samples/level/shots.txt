@@ -1,0 +1,2 @@
+# name scene eye(x y z) yaw pitch (degrees): rendered and compared by tests/LevelPicture.cmake
+level scenes/level.scene 0 9 20 180 -24

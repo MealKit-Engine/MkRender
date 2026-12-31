@@ -287,6 +287,9 @@ private:
     std::filesystem::file_time_type m_matTime{};
     bool m_showMatInstance = false, m_matFocused = false, m_matNewPopup = false;
     char m_matNewName[64] = {};
+    void drawNameScene(); // where no file dialog can open: the name of a new scene
+    bool m_nameScene = false;
+    char m_sceneName[64] = {};
     // Compare Versions (AppDiff.cpp): what differs between the scene as it is now and another version of its file
     void compareWithFile(const std::string& path);
     void compareWithCommit(); // the scene file as the last git commit has it

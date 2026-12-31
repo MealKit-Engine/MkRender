@@ -259,6 +259,8 @@ inline bool inputString(const char* label, std::string& value) {
 inline void row(const char* label) { form::label(label); }
 
 inline bool readText(const std::string& path, std::string& out) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(pathOf(path), ec)) return false;
     std::ifstream in(pathOf(path), std::ios::binary);
     if (!in) return false;
     out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());

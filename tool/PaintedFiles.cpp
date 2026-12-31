@@ -23,6 +23,8 @@ bool writeAll(const fs::path& path, const std::string& bytes) {
 }
 
 bool readAll(const fs::path& path, std::string& out) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) return false;
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
     out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());

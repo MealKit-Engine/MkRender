@@ -317,6 +317,18 @@ if(MKRENDER_BUILD_TESTS)
         target_compile_options(mkrender_terraintools_test PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME mkrender_terraintools_test COMMAND mkrender_terraintools_test)
+
+    # The sample level made by hand (samples/level) still looks the same (tests/LevelPicture.cmake)
+    if(NOT CMAKE_CROSSCOMPILING)
+        if(NOT TARGET mkkit_golden_compare)
+            add_executable(mkkit_golden_compare ../third_party/mkkit/cmake/GoldenCompare.cpp)
+            target_link_libraries(mkkit_golden_compare PRIVATE SDL3::SDL3-static)
+        endif()
+        add_test(NAME mkrender_level_picture COMMAND ${CMAKE_COMMAND} "-DTOOL=$<TARGET_FILE:MkRender>" "-DCOMPARE=$<TARGET_FILE:mkkit_golden_compare>"
+            "-DSAMPLE=${CMAKE_CURRENT_SOURCE_DIR}/../samples/level" "-DPICTURE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/level_picture.png"
+            "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/level_picture" -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/LevelPicture.cmake")
+        set_tests_properties(mkrender_level_picture PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:" TIMEOUT 240)
+    endif()
 endif()
 install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)
 # Language files, read from beside the executable

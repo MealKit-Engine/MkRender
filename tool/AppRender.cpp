@@ -818,6 +818,7 @@ void App::frame(f64 dt) {
     drawProblems();
     drawCompare();
     drawDiff();
+    drawNameScene();
     drawMaterialLibrary();
     drawMaterialInstance();
     drawStats();

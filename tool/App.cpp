@@ -675,6 +675,7 @@ void App::loadPrefs() {
         else if (key == "grid") m_showGrid = value == "true";
         else if (key == "alwaysSnap") m_alwaysSnap = value == "true";
         else if (key == "markers") m_showMarkers = value != "false";
+        else if (key == "hiddenIcon") m_hiddenIcons.insert(value);
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
         else if (key == "gameLook") m_gameLook = value != "false";
         else if (key == "lensEffects") m_lensEffects = value == "true";
@@ -701,6 +702,7 @@ void App::savePrefs() const {
         << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false")
         << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false")
         << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
+    for (const std::string& kind : m_hiddenIcons) out << "hiddenIcon " << kind << "\n";
     for (const std::string& r : m_recent) out << "recent " << r << "\n";
 }
 
@@ -922,6 +924,8 @@ bool App::isMarker(const Entity& e) const {
     return k && k->marker;
 }
 
+bool App::iconShown(const Entity& e) const { return m_showMarkers && !m_hiddenIcons.count(e.kind); }
+
 bool App::isArea(const Entity& e) const {
     const KindInfo* k = findKind(e.kind);
     if (!k || (k->game && !m_kindsLoaded)) return e.model.empty(); // a game kind without a model: often a trigger volume, so lines
@@ -1122,7 +1126,7 @@ u32 App::pick(f32 mx, f32 my, f32* hitDistance) {
     u32 best = 0;
     f32 bestT = 1e30f;
     for (const Entity& e : m_scene.entities) {
-        if (isHidden(e) || isLocked(e)) continue;
+        if (isHidden(e) || isLocked(e) || (m_hiddenIcons.count(e.kind) && !isSelected(e.id))) continue;
         const Transform w = worldTransform(m_scene, e);
         if (isMarker(e) || e.is(kKindScatter)) {
             if (!m_showMarkers) continue;

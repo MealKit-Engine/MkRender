@@ -550,13 +550,13 @@ u32 App::pickSide(const SideAxes& axes, const SideView& view, f32 mx, f32 my) {
     u32 best = 0;
     f32 nearest = 1e30f;
     for (const Entity& e : m_scene.entities) {
-        if (isHidden(e) || isLocked(e)) continue;
+        if (isHidden(e) || isLocked(e) || (m_hiddenIcons.count(e.kind) && !isSelected(e.id))) continue;
         f32 d = -1.0f;
         if (isMarker(e) || e.is(kKindScatter)) {
             f32 x, y;
             const Vec3 at = worldTransform(m_scene, e).position;
             view.project(axes, at, x, y);
-            if (m_showMarkers && std::hypot(x - mx, y - my) < 10.0f) d = 0.0f; // drawn over everything
+            if (iconShown(e) && std::hypot(x - mx, y - my) < 10.0f) d = 0.0f; // drawn over everything
         } else {
             d = rayEntity(e, eye, axes.forward, true);
         }
@@ -665,7 +665,7 @@ void App::drawSideViews() {
                 const bool selected = isSelected(e.id);
                 Vec3 lo, hi;
                 const bool shape = worldBox(e, lo, hi);
-                if (!selected && (shape || !m_showMarkers)) continue;
+                if (!selected && (shape || !iconShown(e))) continue;
                 f32 x0, y0, x1, y1;
                 view.project(axes, lo, x0, y0);
                 view.project(axes, hi, x1, y1);

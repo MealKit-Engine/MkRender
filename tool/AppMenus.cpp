@@ -428,6 +428,7 @@ void App::drawMenu() {
             ImGui::SetItemTooltip("%s", tr("While N is held and an object is dragged: its up axis turns to the surface"));
             c.menuItem("Measure", m_measuring);
             c.menuItem("Markers and areas", m_showMarkers);
+            drawIconKindMenu();
             c.menuItem("Grid", m_showGrid);
             if (ImGui::BeginMenu(tr("Grid and snap"))) {
                 c.menuItem("Always snap", m_alwaysSnap);
@@ -565,6 +566,31 @@ void App::drawAddMenu(const Vec3* at) {
     ImGui::TextDisabled(tr("Game"));
     for (const KindInfo& k : kinds())
         if (k.game && ImGui::MenuItem(k.label.c_str())) addEntity(k.name, at);
+}
+
+// The kinds that are drawn as icons or lines: those the scene holds, and switched-off ones so they can come back
+void App::drawIconKindMenu() {
+    if (!ImGui::BeginMenu(tr("Icons by kind"), m_showMarkers)) return;
+    // From the scene, not from kinds(): a game's kinds are areas here even before its kinds file is built
+    std::set<std::string> names = m_hiddenIcons;
+    for (const Entity& e : m_scene.entities)
+        if (isMarker(e) || isArea(e) || e.is(kKindScatter)) names.insert(e.kind);
+    for (const std::string& name : names) {
+        const KindInfo* kind = findKind(name);
+        const bool hidden = m_hiddenIcons.count(name) != 0;
+        if (ImGui::MenuItem(((kind ? kind->label : name) + "##" + name).c_str(), nullptr, !hidden)) {
+            if (hidden) m_hiddenIcons.erase(name);
+            else m_hiddenIcons.insert(name);
+            savePrefs();
+        }
+    }
+    if (names.empty()) ImGui::TextDisabled("%s", tr("Nothing in this scene has an icon"));
+    ImGui::Separator();
+    if (ImGui::MenuItem(tr("Show all kinds"), nullptr, false, !m_hiddenIcons.empty())) {
+        m_hiddenIcons.clear();
+        savePrefs();
+    }
+    ImGui::EndMenu();
 }
 
 // ---------------------------------------------------------------- Hierarchy

@@ -381,6 +381,9 @@ private:
     bool entityBounds(const Entity& e, Vec3& lo, Vec3& hi); // model-space box drawn for e
     bool isMarker(const Entity& e) const;
     bool isArea(const Entity& e) const;
+    // View icons and lines per kind: the master switch is "Markers and areas", m_hiddenIcons turns single kinds off
+    bool iconShown(const Entity& e) const;
+    void drawIconKindMenu();
     // Distance to e's surface, -1 if missed: a model's triangles, terrain heights, the box of everything else. posed: a skinned model
     // as its animation shows it now, else its box
     f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false, Vec3* normal = nullptr); // normal: of the surface, towards the eye
@@ -550,6 +553,7 @@ private:
     bool m_gizmoLocal = false;
     bool m_gizmoUsing = false;
     bool m_showMarkers = true;
+    std::set<std::string> m_hiddenIcons; // kind names
     bool m_showGrid = true;
     bool m_alwaysSnap = false;
     f32 m_gridStep = 1.0f, m_snapMove = 0.5f, m_snapRotate = 15.0f, m_snapScale = 0.1f;

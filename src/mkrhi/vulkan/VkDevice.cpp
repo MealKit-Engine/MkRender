@@ -1562,6 +1562,12 @@ void Device::destroyTexture(Texture texture) {
 
 u32 Device::textureIndex(Texture texture) const { return m->textures[texture.id - 1].slot; }
 
+VkRenderPass Device::Impl::pipelinePass(Target target, VkFormat color) {
+    const bool shadow = target == Target::Shadow;
+    return renderPass(shadow ? VK_FORMAT_UNDEFINED : color, target == Target::Scene || shadow ? kDepthFormat : VK_FORMAT_UNDEFINED, VK_ATTACHMENT_LOAD_OP_CLEAR,
+                      VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE);
+}
+
 VkPipeline Device::Impl::buildPipeline(const PipelineDesc& desc, VkFormat colorFormat) {
     Impl* m = this;
     auto module = [&](const ShaderCode& code) {
@@ -1652,8 +1658,7 @@ VkPipeline Device::Impl::buildPipeline(const PipelineDesc& desc, VkFormat colorF
     dynamic.dynamicStateCount = 2;
     dynamic.pDynamicStates = dynamics;
     // Any render pass with the same attachment formats is compatible (load/store operations don't matter)
-    const VkRenderPass pass = m->renderPass(shadow ? VK_FORMAT_UNDEFINED : colorFormat, scene || shadow ? kDepthFormat : VK_FORMAT_UNDEFINED,
-                                            VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE);
+    const VkRenderPass pass = m->pipelinePass(desc.target, colorFormat);
 
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     ci.renderPass = pass;
@@ -1679,10 +1684,13 @@ VkPipeline Device::Impl::buildPipeline(const PipelineDesc& desc, VkFormat colorF
     return pipeline;
 }
 
+VkFormat Device::Impl::colorFormat(Target target) const {
+    return target == Target::Overlay ? swapchainFormat : target == Target::Present ? presentFormat : kHdrFormat;
+}
+
 Pipeline Device::createPipeline(const PipelineDesc& desc) {
-    m->pipelines.push_back(m->buildPipeline(desc, desc.target == Target::Overlay ? m->swapchainFormat
-                                                  : desc.target == Target::Present ? m->presentFormat
-                                                                                   : kHdrFormat));
+    if (m->batch.open) m->batch.items.push_back({m->pipelines.size(), false, desc, {}});
+    m->pipelines.push_back(m->batch.open ? VK_NULL_HANDLE : m->buildPipeline(desc, m->colorFormat(desc.target)));
     m->pipelineIsCompute.push_back(0);
     std::unique_ptr<Impl::OverlayPipeline> overlay;
     if (desc.target == Target::Overlay) {
@@ -1694,22 +1702,42 @@ Pipeline Device::createPipeline(const PipelineDesc& desc) {
     return {static_cast<u32>(m->pipelines.size())};
 }
 
-Pipeline Device::createComputePipeline(const ComputePipelineDesc& desc) {
+VkPipeline Device::Impl::buildComputePipeline(const ComputePipelineDesc& desc) {
     VkShaderModuleCreateInfo mci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     mci.codeSize = desc.cs.size;
     mci.pCode = static_cast<const u32*>(desc.cs.data);
     VkShaderModule mod = VK_NULL_HANDLE;
-    VK(vkCreateShaderModule(m->device, &mci, nullptr, &mod));
+    VK(vkCreateShaderModule(device, &mci, nullptr, &mod));
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "CSMain"};
-    ci.layout = m->pipelineLayout;
+    ci.layout = pipelineLayout;
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VK(vkCreateComputePipelines(m->device, m->pipelineCache, 1, &ci, nullptr, &pipeline));
-    vkDestroyShaderModule(m->device, mod, nullptr);
-    m->pipelines.push_back(pipeline);
+    VK(vkCreateComputePipelines(device, pipelineCache, 1, &ci, nullptr, &pipeline));
+    vkDestroyShaderModule(device, mod, nullptr);
+    return pipeline;
+}
+
+Pipeline Device::createComputePipeline(const ComputePipelineDesc& desc) {
+    if (m->batch.open) m->batch.items.push_back({m->pipelines.size(), true, {}, desc});
+    m->pipelines.push_back(m->batch.open ? VK_NULL_HANDLE : m->buildComputePipeline(desc));
     m->pipelineIsCompute.push_back(1);
     m->overlayPipelines.push_back(nullptr);
     return {static_cast<u32>(m->pipelines.size())};
+}
+
+void Device::beginPipelines() {
+    if (m) m->batch.open = true;
+}
+
+void Device::endPipelines() {
+    if (!m || !m->batch.open) return;
+    m->batch.open = false;
+    const std::vector<detail::PipelineBatch::Item> items = std::exchange(m->batch.items, {});
+    for (const auto& item : items) // the render passes are made here, so the threads only look them up
+        if (!item.compute) m->pipelinePass(item.graphics.target, m->colorFormat(item.graphics.target));
+    detail::PipelineBatch::run(items, [this](const detail::PipelineBatch::Item& item) {
+        m->pipelines[item.slot] = item.compute ? m->buildComputePipeline(item.cs) : m->buildPipeline(item.graphics, m->colorFormat(item.graphics.target));
+    });
 }
 
 bool Device::recreatePipeline(Pipeline pipeline, const ComputePipelineDesc& desc) {
@@ -1758,6 +1786,14 @@ bool waitFence(VkDevice device, VkFence fence, const char* what) {
 }
 } // namespace
 
+void Device::waitForFrame() {
+    if (!m || m->inFrame || !m->swapchain || m->swapchainDirty) return;
+    const detail::WaitTimer timer(m->waitMs);
+    waitFence(m->device, m->frames[m->frameIndex].fence, "waitForFrame");
+}
+
+f64 Device::waitMs() const { return m ? m->waitMs : 0.0; }
+
 bool Device::beginFrame() {
     if (!m || m->width == 0 || m->height == 0) return false;
     if (m->swapchainDirty || !m->swapchain) {
@@ -1767,9 +1803,12 @@ bool Device::beginFrame() {
         if (!made) return false;
     }
     Impl::Frame& frame = m->frames[m->frameIndex];
-    if (!waitFence(m->device, frame.fence, "beginFrame")) return false;
-    const VkResult acquired =
-        vkAcquireNextImageKHR(m->device, m->swapchain, 1'000'000'000ull, frame.imageAcquired, VK_NULL_HANDLE, &m->imageIndex);
+    VkResult acquired = VK_NOT_READY;
+    {
+        const detail::WaitTimer timer(m->waitMs);
+        if (!waitFence(m->device, frame.fence, "beginFrame")) return false;
+        acquired = vkAcquireNextImageKHR(m->device, m->swapchain, 1'000'000'000ull, frame.imageAcquired, VK_NULL_HANDLE, &m->imageIndex);
+    }
     if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY) { // no image in 1 s: drop this frame and rebuild the swap chain
         MKRHI_WARN("[Vulkan] vkAcquireNextImageKHR timed out, recreating the swap chain");
         m->swapchainDirty = true;
@@ -1918,7 +1957,11 @@ void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCo
     present.swapchainCount = 1;
     present.pSwapchains = &m->swapchain;
     present.pImageIndices = &m->imageIndex;
-    const VkResult presented = vkQueuePresentKHR(m->queue, &present);
+    VkResult presented = VK_SUCCESS;
+    {
+        const detail::WaitTimer timer(m->waitMs); // blocks on some drivers while the screen is behind
+        presented = vkQueuePresentKHR(m->queue, &present);
+    }
 #if defined(__ANDROID__)
     // Android says suboptimal whenever the swap chain isn't pre-rotated to the screen (preTransform != currentTransform): that's
     // the compositor rotating it, not a reason to rebuild

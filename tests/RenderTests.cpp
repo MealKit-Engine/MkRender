@@ -212,6 +212,19 @@ void testCulling() {
     const Mat4 vp = lookAtLH({0, 0, 0}, {0, 0, 1}, {0, 1, 0}) * perspectiveReversedZ(1.5707963f, 1.0f, 0.1f, 100.0f);
     const Frustum f = Frustum::fromViewProj(vp);
     check(f.sphereVisible({0, 0, 10}, 0.5f) && !f.sphereVisible({0, 0, -10}, 0.5f) && !f.sphereVisible({50, 0, 10}, 0.5f), "frustum planes");
+
+    // Shadow casters: against random receivers in the slice, whatever lies upstream of one along the light must stay
+    const Vec3 light = normalize({0.6f, -0.7f, 0.2f}), ahead{0, 0, 1};
+    Frustum casters;
+    casters.addCasterPlanes(f, {}, ahead, 5.0f, 20.0f, light, 0.1f);
+    u32 random = 1, lost = 0;
+    const auto next = [&](f32 lo, f32 hi) { return random = random * 1664525u + 1013904223u, lo + (hi - lo) * static_cast<f32>(random >> 8) / 16777216.0f; };
+    for (u32 i = 0; i < 20000; ++i) {
+        const Vec3 receiver{next(-20, 20), next(-20, 20), next(5, 20)};
+        if (f.sphereVisible(receiver, 0.0f) && !casters.sphereVisible(receiver - light * next(0, 60), 0.0f)) ++lost;
+    }
+    check(casters.count > 1 && lost == 0, "shadow casters: nothing that darkens the view is left out");
+    check(!casters.sphereVisible({30, 0, 10}, 0.5f) && casters.sphereVisible({-30, 35, 2}, 0.5f), "shadow casters: downstream of the view is left out, upstream stays");
     // cullInstances without a device: the renderer's parallel-for runs serially, the result keeps bucket order
     Renderer renderer;
     std::vector<std::vector<InstanceData>> buckets(2);
@@ -224,6 +237,14 @@ void testCulling() {
     cullInstances(renderer, buckets, 2, f, [](size_t) { return BoundingSphere{{0, 0, 0}, 0.5f}; }, scratch);
     check(scratch.visible[0].size() == 2 && scratch.visible[1].empty(), "cullInstances keeps the instances inside");
     static_assert(sizeof(InstanceData) == 64 && sizeof(Particle) == 32 && sizeof(Sprite) == 112 && sizeof(UiQuad) == 112);
+    // Two views at once: each gets the same lists as alone
+    const Frustum behind = Frustum::fromViewProj(lookAtLH({0, 0, 0}, {0, 0, -1}, {0, 1, 0}) * perspectiveReversedZ(1.5707963f, 1.0f, 0.1f, 100.0f));
+    const Frustum views[] = {f, behind};
+    cullViews(renderer, buckets, 2, views, 2, [](size_t) { return BoundingSphere{{0, 0, 0}, 0.5f}; }, scratch);
+    gatherVisible(buckets, 2, 1, scratch);
+    check(scratch.visible[0].size() == 1 && scratch.visible[1].size() == 1, "several views: the one behind");
+    gatherVisible(buckets, 2, 0, scratch);
+    check(scratch.visible[0].size() == 2 && scratch.visible[1].empty(), "several views: the one in front");
 }
 
 // The pixel inspector's decoder for the HDR targets' R11G11B10F texels (bits worked out by hand)

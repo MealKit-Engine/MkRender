@@ -397,6 +397,7 @@ bool Device::init(const DeviceDesc& desc) {
     HR(swapchain1.As(&m->swapchain));
     HR(m->swapchain->SetMaximumFrameLatency(kFramesInFlight));
     m->frameLatencyWaitable = m->swapchain->GetFrameLatencyWaitableObject();
+    m->frameWaited = false;
 
     D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
     rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
@@ -1080,12 +1081,17 @@ ComPtr<ID3D12PipelineState> Device::Impl::buildPipeline(const PipelineDesc& desc
     ComPtr<ID3D12PipelineState> pso;
     wchar_t name[17] = {};
     const u64 key = m->library ? pipelineKey(desc) ^ (colorFormat == kOverlayFormat || colorFormat == kHdrFormat ? 0u : static_cast<u64>(colorFormat) << 32) : 0;
-    const bool stored = m->library && std::find(m->libraryKeys.begin(), m->libraryKeys.end(), key) != m->libraryKeys.end();
+    bool stored = false;
+    if (m->library) {
+        const std::lock_guard lock(m->libraryMutex);
+        stored = std::find(m->libraryKeys.begin(), m->libraryKeys.end(), key) != m->libraryKeys.end();
+    }
     if (m->library) swprintf(name, 17, L"%016llx", static_cast<unsigned long long>(key));
     if (stored && FAILED(m->library->LoadGraphicsPipeline(name, &pd, IID_PPV_ARGS(&pso)))) pso.Reset();
     if (!pso) {
         HR(m->device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso)));
         if (m->library && !stored && SUCCEEDED(m->library->StorePipeline(name, pso.Get()))) {
+            const std::lock_guard lock(m->libraryMutex);
             m->libraryKeys.push_back(key);
             m->libraryDirty = true;
         }
@@ -1093,10 +1099,13 @@ ComPtr<ID3D12PipelineState> Device::Impl::buildPipeline(const PipelineDesc& desc
     return pso;
 }
 
+DXGI_FORMAT Device::Impl::colorFormat(Target target) const {
+    return target == Target::Overlay ? kOverlayFormat : target == Target::Present ? presentFormat : kHdrFormat;
+}
+
 Pipeline Device::createPipeline(const PipelineDesc& desc) {
-    m->pipelines.push_back(m->buildPipeline(desc, desc.target == Target::Overlay ? kOverlayFormat
-                                                  : desc.target == Target::Present ? m->presentFormat
-                                                                                   : kHdrFormat));
+    if (m->batch.open) m->batch.items.push_back({m->pipelines.size(), false, desc, {}});
+    m->pipelines.push_back(m->batch.open ? nullptr : m->buildPipeline(desc, m->colorFormat(desc.target)));
     m->pipelineIsCompute.push_back(0);
     std::unique_ptr<Impl::OverlayPipeline> overlay;
     if (desc.target == Target::Overlay) {
@@ -1108,16 +1117,34 @@ Pipeline Device::createPipeline(const PipelineDesc& desc) {
     return {static_cast<u32>(m->pipelines.size())};
 }
 
-Pipeline Device::createComputePipeline(const ComputePipelineDesc& desc) {
+ComPtr<ID3D12PipelineState> Device::Impl::buildComputePipeline(const ComputePipelineDesc& desc) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
-    pd.pRootSignature = m->rootSignature.Get();
+    pd.pRootSignature = rootSignature.Get();
     pd.CS = {desc.cs.data, desc.cs.size};
     ComPtr<ID3D12PipelineState> pso;
-    HR(m->device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso))); // not stored in the pipeline library (graphics only)
-    m->pipelines.push_back(std::move(pso));
+    HR(device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso))); // not stored in the pipeline library (graphics only)
+    return pso;
+}
+
+Pipeline Device::createComputePipeline(const ComputePipelineDesc& desc) {
+    if (m->batch.open) m->batch.items.push_back({m->pipelines.size(), true, {}, desc});
+    m->pipelines.push_back(m->batch.open ? nullptr : m->buildComputePipeline(desc));
     m->pipelineIsCompute.push_back(1);
     m->overlayPipelines.push_back(nullptr);
     return {static_cast<u32>(m->pipelines.size())};
+}
+
+void Device::beginPipelines() {
+    if (m) m->batch.open = true;
+}
+
+void Device::endPipelines() {
+    if (!m || !m->batch.open) return;
+    m->batch.open = false;
+    const std::vector<detail::PipelineBatch::Item> items = std::exchange(m->batch.items, {});
+    detail::PipelineBatch::run(items, [this](const detail::PipelineBatch::Item& item) {
+        m->pipelines[item.slot] = item.compute ? m->buildComputePipeline(item.cs) : m->buildPipeline(item.graphics, m->colorFormat(item.graphics.target));
+    });
 }
 
 bool Device::recreatePipeline(Pipeline pipeline, const ComputePipelineDesc& desc) {
@@ -1146,14 +1173,22 @@ bool Device::recreatePipeline(Pipeline pipeline, const PipelineDesc& desc) {
     return true;
 }
 
-bool Device::beginFrame() {
-    if (!m || m->width == 0 || m->height == 0) return false;
-
+void Device::waitForFrame() {
+    if (!m || m->inFrame || m->frameWaited || m->width == 0 || m->height == 0) return;
+    const detail::WaitTimer timer(m->waitMs);
     // Waits for the present queue to drain: keeps the CPU from running too far ahead of the GPU and piling up input latency.
     WaitForSingleObjectEx(m->frameLatencyWaitable, 1000, TRUE);
+    m->frameWaited = true;
+    m->waitForFence(m->frames[m->frameIndex].fenceValue);
+}
 
+f64 Device::waitMs() const { return m ? m->waitMs : 0.0; }
+
+bool Device::beginFrame() {
+    if (!m || m->width == 0 || m->height == 0) return false;
+    waitForFrame();
+    m->frameWaited = false;
     Impl::Frame& frame = m->frames[m->frameIndex];
-    m->waitForFence(frame.fenceValue);
     if (frame.timed) m->readGpuTimes(frame, m->queryBase());
     frame.timed = false;
     frame.timerMask = 0;
@@ -1296,7 +1331,10 @@ void Device::endFrame(bool vsync, Capture* capture, PixelRead* reads, u32 readCo
 
     const UINT syncInterval = vsync ? 1 : 0;
     const UINT presentFlags = (!vsync && m->tearingSupported) ? DXGI_PRESENT_ALLOW_TEARING : 0;
-    HR(m->swapchain->Present(syncInterval, presentFlags));
+    {
+        const detail::WaitTimer timer(m->waitMs); // blocks while the screen is behind
+        HR(m->swapchain->Present(syncInterval, presentFlags));
+    }
 
     frame.fenceValue = m->signal();
 #if defined(TRACY_ENABLE)

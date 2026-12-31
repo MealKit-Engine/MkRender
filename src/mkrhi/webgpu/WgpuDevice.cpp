@@ -1276,6 +1276,9 @@ wgpu::RenderPipeline buildPipeline(Device::Impl& m, const PipelineDesc& desc) {
 }
 } // namespace
 
+void Device::beginPipelines() {}
+void Device::endPipelines() {}
+
 Pipeline Device::createPipeline(const PipelineDesc& desc) {
     m->pipelines.push_back(buildPipeline(*m, desc));
     m->computePipelines.emplace_back();
@@ -1289,6 +1292,9 @@ bool Device::recreatePipeline(Pipeline pipeline, const PipelineDesc& desc) {
 }
 
 // ---------------------------------------------------------------- frame
+
+void Device::waitForFrame() {} // the browser paces the frames
+f64 Device::waitMs() const { return 0.0; }
 
 bool Device::beginFrame() {
     if (!m || m->width == 0 || m->height == 0) return false;

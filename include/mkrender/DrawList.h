@@ -12,18 +12,17 @@ namespace mkrender {
 // Culling work buffers, reused between frames: visible[mesh] = that bucket's instances inside the frustum (in bucket order)
 struct CullScratch {
     std::vector<std::vector<InstanceData>> visible;
-    std::vector<u8> inside;   // one flag per instance, all buckets back to back
+    std::vector<u8> inside;   // per instance, all buckets back to back: a bit for each view it is inside (cullViews)
     std::vector<size_t> first; // first flag of each bucket (+ total at the end)
     std::vector<u8> skip;      // buckets another path culls (Renderer::cullOnGpu): left empty here. Shorter than the buckets = none
 };
 
-// Frustum culling of the first meshCount buckets on the host's workers (RendererDesc::parallelFor; serial without one).
-// The flags are computed in parallel over all instances (balanced even when one bucket holds most of them, e.g. scatter grass),
-// then each bucket is compacted in order, so the result is the same as a serial loop.
+// Tests the instances of the first meshCount buckets against up to 8 frustums at once, on the host's workers (RendererDesc::parallelFor; serial without one):
+// bit v of an instance's flag in out.inside = inside views[v]. Placing an instance's bounds costs more than testing them, and waking the workers more than
+// either, so everything that culls the same list (the shadow cascades) asks in one go. gatherVisible then makes one view's lists
 template <class BoundsOf>
-void cullInstances(const Renderer& renderer, const std::vector<std::vector<InstanceData>>& buckets, size_t meshCount, const Frustum& frustum,
-                   BoundsOf&& boundsOf, CullScratch& out, const OcclusionBuffer* occlusion = nullptr) {
-    out.visible.resize(std::max(out.visible.size(), meshCount));
+void cullViews(const Renderer& renderer, const std::vector<std::vector<InstanceData>>& buckets, size_t meshCount, const Frustum* views, u32 viewCount,
+               BoundsOf&& boundsOf, CullScratch& out, const OcclusionBuffer* occlusion = nullptr) {
     out.first.resize(meshCount + 1);
     size_t total = 0;
     for (size_t mesh = 0; mesh < meshCount; ++mesh) {
@@ -34,29 +33,65 @@ void cullInstances(const Renderer& renderer, const std::vector<std::vector<Insta
     out.inside.resize(total);
     const f32 minRatio = renderer.probeFaceRatio(); // probe faces drop what covers less than about a texel (0 = off)
     const Vec3 eye = renderer.cameraPos();
-    constexpr u32 kChunk = 512; // const-ok: instances per job (smaller isn't worth a job)
+    constexpr u32 kChunk = 2048; // const-ok: instances per job (about 20 µs; waking a worker for less costs more than it saves)
     renderer.parallelFor(static_cast<u32>(total), kChunk, [&](u32 begin, u32 end) {
         size_t mesh = static_cast<size_t>(std::upper_bound(out.first.begin(), out.first.end(), begin) - out.first.begin()) - 1;
         BoundingSphere b = boundsOf(mesh);
-        for (u32 i = begin; i < end; ++i) {
-            while (i >= out.first[mesh + 1]) b = boundsOf(++mesh);
-            const InstanceData& inst = buckets[mesh][i - out.first[mesh]];
-            const Vec3 s = inst.scale;
-            const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
-            const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
-            const f32 radius = b.radius * scale + b.margin;
-            const bool big = minRatio <= 0.0f || radius * radius > minRatio * minRatio * lengthSq(c - eye);
-            out.inside[i] = big && frustum.sphereVisible(c, radius) && (!occlusion || occlusion->sphereVisible(c, radius)) ? 1 : 0;
+        constexpr u32 kBlock = 64; // const-ok: spheres side by side, so the compiler tests several with one instruction
+        f32 x[kBlock], y[kBlock], z[kBlock], r[kBlock];
+        u32 ok[kBlock];
+        for (u32 at = begin; at < end; at += kBlock) {
+            const u32 count = std::min(kBlock, end - at);
+            u8* flags = &out.inside[at];
+            for (u32 k = 0; k < count; ++k) {
+                while (at + k >= out.first[mesh + 1]) b = boundsOf(++mesh);
+                const InstanceData& inst = buckets[mesh][at + k - out.first[mesh]];
+                const Vec3 s = inst.scale;
+                const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
+                const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
+                x[k] = c.x, y[k] = c.y, z[k] = c.z;
+                r[k] = b.radius * scale + b.margin;
+                flags[k] = 0;
+            }
+            for (u32 v = 0; v < viewCount; ++v) {
+                for (u32 k = 0; k < count; ++k) ok[k] = 1;
+                for (u32 i = 0; i < views[v].count; ++i) { // Frustum::sphereVisible
+                    const f32* p = views[v].planes[i];
+                    const f32 nx = p[0], ny = p[1], nz = p[2], d = p[3];
+                    for (u32 k = 0; k < count; ++k) ok[k] &= static_cast<u32>(!(nx * x[k] + ny * y[k] + nz * z[k] + d < -r[k]));
+                }
+                for (u32 k = 0; k < count; ++k) flags[k] = static_cast<u8>(flags[k] | ok[k] << v);
+            }
+            if (minRatio <= 0.0f && !occlusion) continue;
+            for (u32 k = 0; k < count; ++k) {
+                const Vec3 c{x[k], y[k], z[k]};
+                if (flags[k] && ((minRatio > 0.0f && !(r[k] * r[k] > minRatio * minRatio * lengthSq(c - eye))) || (occlusion && !occlusion->sphereVisible(c, r[k]))))
+                    flags[k] = 0;
+            }
         }
     });
+}
+
+// out.visible = what cullViews found inside views[view]. Each bucket stays in order, so the result is the same as a serial loop's
+inline void gatherVisible(const std::vector<std::vector<InstanceData>>& buckets, size_t meshCount, u32 view, CullScratch& out) {
+    out.visible.resize(std::max(out.visible.size(), meshCount));
     for (size_t mesh = 0; mesh < meshCount; ++mesh) {
         std::vector<InstanceData>& visible = out.visible[mesh];
         visible.clear();
         const auto& bucket = buckets[mesh];
+        const u8* flags = out.inside.data() + out.first[mesh];
         const size_t tested = out.first[mesh + 1] - out.first[mesh];
         for (size_t k = 0; k < tested; ++k)
-            if (out.inside[out.first[mesh] + k]) visible.push_back(bucket[k]);
+            if (flags[k] >> view & 1u) visible.push_back(bucket[k]);
     }
+}
+
+// Frustum culling of the first meshCount buckets for one view
+template <class BoundsOf>
+void cullInstances(const Renderer& renderer, const std::vector<std::vector<InstanceData>>& buckets, size_t meshCount, const Frustum& frustum,
+                   BoundsOf&& boundsOf, CullScratch& out, const OcclusionBuffer* occlusion = nullptr) {
+    cullViews(renderer, buckets, meshCount, &frustum, 1, boundsOf, out, occlusion);
+    gatherVisible(buckets, meshCount, 0, out);
 }
 
 // Gathers instances to draw in one frame per mesh. submit() issues one draw call per mesh.

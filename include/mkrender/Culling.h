@@ -32,9 +32,11 @@ inline BoundingSphere boundingSphere(const Vec3* points, size_t count) {
     return s;
 }
 
-// 6 planes (positive inside, unit-length normals). Planes without a normal (infinitely far planes) are skipped
+// A view's 6 planes (positive inside, unit-length normals). Planes without a normal (infinitely far planes) are skipped. A shadow cascade adds up to 6 more
+// (addCasterPlanes)
 struct Frustum {
-    f32 planes[6][4] = {};
+    static constexpr u32 kMaxPlanes = 12;
+    f32 planes[kMaxPlanes][4] = {};
     u32 count = 0;
 
     // Row vector convention (clip = v * viewProj), clip space -w<=x,y<=w, 0<=z<=w (both DX12 and reversed-Z)
@@ -54,6 +56,25 @@ struct Frustum {
             ++f.count;
         }
         return f;
+    }
+
+    void add(Vec3 normal, f32 d) {
+        if (count == kMaxPlanes) return; // one plane less only keeps more
+        f32* p = planes[count++];
+        p[0] = normal.x, p[1] = normal.y, p[2] = normal.z, p[3] = d;
+    }
+
+    // Leaves out what cannot throw a shadow into the visible part of a cascade: `view` is the camera's frustum, start..end the cascade's range along `ahead`
+    // from `eye`, `light` the direction the light travels, margin how far past the visible surfaces the shadow map is read (filter and normal offset).
+    // A caster lies upstream of what it darkens, so a plane of the visible volume that the light travels out through bounds the casters too: a caster beyond
+    // it only darkens things further beyond. Planes the light enters through say nothing and are dropped. No caster that matters is lost
+    void addCasterPlanes(const Frustum& view, Vec3 eye, Vec3 ahead, f32 start, f32 end, Vec3 light, f32 margin) {
+        const auto keep = [&](Vec3 n, f32 d) {
+            if (dot(n, light) <= 0.0f) add(n, d + margin);
+        };
+        for (u32 i = 0; i < std::min(view.count, 4u); ++i) keep({view.planes[i][0], view.planes[i][1], view.planes[i][2]}, view.planes[i][3]); // the four sides
+        keep(ahead, -dot(ahead, eye) - start);
+        keep(ahead * -1.0f, dot(ahead, eye) + end);
     }
 
     // A world-space sphere overlaps the frustum (counts as visible when straddling the boundary)

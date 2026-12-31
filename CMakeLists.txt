@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.57.2 LANGUAGES C CXX)
+project(mkrender VERSION 0.58.0 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -86,6 +86,8 @@ set(mkrhi_sources
     src/mkrhi/Log.cpp
     src/mkrhi/Files.h
     src/mkrhi/Files.cpp
+    src/mkrhi/PipelineBatch.h
+    src/mkrhi/WaitTimer.h
     src/mkrhi/PipelineCache.h
     include/mkrhi/BcDecode.h
     src/mkrhi/BcDecode.cpp)
@@ -532,6 +534,7 @@ if(MKRENDER_BUILD_TESTS)
             target_compile_options(mkrender_golden PRIVATE /W4 /permissive- /utf-8)
         endif()
         add_test(NAME mkrender_golden COMMAND mkrender_golden WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(mkrender_golden PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP mkrender_golden") # no window or GPU: not a pass
     endif()
     # RHI compute (tests/ComputeTest.cpp): compute pipelines, storage buffers/textures, barriers on a hidden window. Skips without a GPU.
     if((WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR EMSCRIPTEN) AND TARGET mkrender)

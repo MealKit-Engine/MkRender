@@ -368,11 +368,18 @@ public:
     Texture renderTargetTexture(RenderTarget target) const; // color (depth for depth-only targets, initial state ShaderRead)
     Pipeline createPipeline(const PipelineDesc& desc);
     Pipeline createComputePipeline(const ComputePipelineDesc& desc);
+    // Between the two, createPipeline and createComputePipeline only hand out handles; endPipelines builds them all on every core and returns when they are
+    // usable. The shader code must live until then. For the many pipelines of a start-up, outside a frame (WebGPU builds each one at once: the browser does it in the background)
+    void beginPipelines();
+    void endPipelines();
     // Replaces the pipeline of the same handle with a new desc (shader hot reload). Waits for the GPU, so call only outside a frame
     bool recreatePipeline(Pipeline pipeline, const PipelineDesc& desc);
     bool recreatePipeline(Pipeline pipeline, const ComputePipelineDesc& desc);
 
     // Frame: if false, this frame isn't drawn (minimized, swap chain recreated, etc.)
+    // Waits until beginFrame can start right away (the GPU keeps up, the present queue has room). Called before the input is read, what the player does reaches
+    // the screen up to a frame sooner than when beginFrame does the waiting. Optional: beginFrame waits by itself
+    void waitForFrame();
     bool beginFrame();
     CommandList& cmd();
     // Carves from this frame's upload ring (CPU write, GPU read). nullptr if out of space. offset is the byte position in the ring buffer
@@ -387,6 +394,8 @@ public:
     void waitIdle();
 
     const GpuTimes& gpuTimes() const;
+    // Milliseconds the frame functions have spent blocked on the GPU or the screen since the start (0 in browsers). The rest of a frame's time is the processor's
+    f64 waitMs() const;
     GpuMemory gpuMemory() const;
 
     struct Impl;

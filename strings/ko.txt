@@ -678,3 +678,32 @@ Check again = 다시 검사
 Nothing is wrong with the project's scenes and prefabs. = 프로젝트의 씬과 프리팹에 문제가 없어요.
 Line %d: %s = %d번째 줄: %s
 Click: open the scene = 클릭: 씬 열기
+
+# Animation window
+Remove = 제거
+Animation = 애니메이션
+Select an object whose model has animations = 애니메이션이 있는 모델의 오브젝트를 선택하세요
+Pause = 일시정지
+Play = 재생
+One frame back = 한 프레임 뒤로
+One frame on = 한 프레임 앞으로
+Loop = 반복
+Playback speed = 재생 속도
+%.2f of %.2f s, frame %d of %d = %.2f / %.2f초, 프레임 %d / %d
+Drag to look at a moment = 끌어서 원하는 순간 보기
+Double-click adds an event = 두 번 누르면 이벤트 추가
+No animation state plays this clip. Events are written in assets/animation/<set>.anim. = 이 클립을 재생하는 애니메이션 상태가 없어요. 이벤트는 assets/animation/<set>.anim에 적혀요.
+State = 상태
+Event = 이벤트
+the feedback reaction it plays = 재생할 피드백 반응
+Undo event change = 이벤트 변경 되돌리기
+
+# Cutscene window
+Cutscene = 컷신
+This project has no cutscenes. One is a file assets/cutscenes/<name>.cutscene that names a glTF with an animated camera. = 이 프로젝트에는 컷신이 없어요. 컷신은 애니메이션 카메라가 든 glTF를 가리키는 assets/cutscenes/<name>.cutscene 파일이에요.
+Look through the camera = 카메라로 보기
+%.2f of %.2f s = %.2f / %.2f초
+The camera file or its animation is missing = 카메라 파일이나 애니메이션이 없어요
+Undo cutscene change = 컷신 변경 되돌리기
+Blend in = 시작 블렌드
+Blend out = 끝 블렌드

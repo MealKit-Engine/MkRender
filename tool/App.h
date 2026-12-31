@@ -1,5 +1,8 @@
 #pragma once
 
+#include "AnimFile.h"
+#include "CameraClip.h"
+
 #include "Assets.h"
 #include "MatGraphPanel.h"
 #include "ProjectLook.h"
@@ -343,9 +346,59 @@ private:
     // Composition (only for projects with assets/game.compose): the systems of each object kind and their settings, written to
     // the file at once. The systems to choose from come from build/editor/systems.txt.
     void drawComposition();
+    // The Animation window (AppAnim.cpp): the selected character's clips with a scrubber, and the events that the animation state files
+    // (assets/animation/*.anim) play along them. It only poses the view; events are written to their file at once, with their own undo
+    void drawAnimation();
+    void loadAnimFiles();
+    bool writeAnimFile(const std::string& path, const std::string& text);
+    struct AnimView {
+        u32 entity = 0;          // posed by the window while it is open, 0: none
+        std::string clip;
+        f32 time = 0.0f, speed = 1.0f;
+        bool playing = false, loop = true;
+        int event = -1;          // picked, index into `events` of the window's state
+        std::string state;       // "file state"
+        char name[64] = "";      // of the picked or the next event
+    } m_anim;
+    struct AnimFile {
+        std::string path, text;
+    };
+    std::vector<AnimFile> m_animFiles;
+    std::vector<AnimFile> m_animUndo; // the files as they were before each change
+    f64 m_animFilesAt = 0.0;
+    bool m_showAnim = false;
+    // The Cutscene window: the project's cutscene files with their camera moving the view, and their events along the time
+    void drawCutscene();
+    void loadCutscene();
+    struct CutsceneView {
+        std::string name;                  // of assets/cutscenes/<name>.cutscene
+        std::string path, text;            // the picked file
+        std::string model, error;          // the camera file the clips are from
+        std::vector<CameraClip> clips;
+        f32 time = 0.0f;
+        bool playing = false, look = true; // look: the view is the cutscene's camera
+        int event = -1;
+        char event_name[64] = "";
+    } m_cut;
+    std::vector<std::string> m_cutNames;
+    std::vector<AnimFile> m_cutUndo;
+    f64 m_cutAt = 0.0;
+    bool m_showCutscene = false;
+    bool m_cutLook = false; // m_cutKey is the view's camera this frame
+    CameraKey m_cutKey;
+    // The events of a state or a cutscene on a track under a ruler. What the mouse asked for; place: 0..1 along the track
+    struct EventEdit {
+        enum Kind { None, Add, Move } kind = None;
+        int index = -1;
+        f32 place = 0.0f;
+    };
+    static EventEdit eventTrack(const std::vector<AnimFileEvent>& events, f32 unit, f32 left, f32 top, f32 width, f32 length, bool editable, f32& time, f32 last,
+                                bool& playing, int& picked, char (&name)[64]);
     MatGraphPanel m_matGraph; // the Material Graph window (MatGraphPanel.h)
     bool m_showMatGraph = false;
 public:
+    void showAnimation() { m_showAnim = true; } // --animation
+    void showCutscene() { m_showCutscene = true; } // --cutscene
     void showMatGraph(const std::string& name) { m_matGraph.openGraph(m_project, name), m_showMatGraph = true; } // --graph
 private:
     void drawComposeSetting(const std::string& kind, const ComposeUse& use, const KindField& field);

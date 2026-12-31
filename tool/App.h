@@ -240,6 +240,9 @@ private:
     char m_layerRename[64] = {};
     // Top, front and side views in a panel: the scene straight on, objects picked and moved in them
     void drawSideViews();
+    // Project problems: what --check-files finds in every scene and prefab, listed in a window (AppProblems.cpp)
+    void checkProject();
+    void drawProblems();
     void prepareSideViews();
     struct SidePicture {
         mkrhi::RenderTarget target{};
@@ -469,6 +472,18 @@ private:
     SDL_Window* m_window = nullptr;
     Renderer* m_renderer = nullptr;
     Assets m_assets;
+    struct Problem {
+        std::string file; // under assets
+        bool error = false;
+        int line = 0;
+        std::string text;
+    };
+    bool m_showProblems = false;
+    std::vector<std::string> m_checkFiles; // still to read, one a frame (the object kinds are global: not on another thread)
+    size_t m_checkNext = 0;
+    std::vector<Problem> m_problems;
+    u32 m_problemObject = 0;               // to select once its scene is open
+    std::string m_problemScene;
 
     // Project and scene
     std::string m_project; // folder with mealkit.project (may be empty)

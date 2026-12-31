@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <sstream>
 
 namespace mkrender::tool {
 
@@ -40,6 +42,92 @@ bool rayPlane(Vec3 eye, Vec3 dir, Vec3 point, Vec3 normal, Vec3& out) {
     if (t < 0.0f) return false;
     out = eye + dir * t;
     return true;
+}
+
+CameraView cameraView(const Scene& scene, const Entity& camera) {
+    constexpr f32 kToRad = 3.14159265f / 180.0f;
+    const auto number = [&](const char* name, f32 fallback) {
+        const std::string text = camera.field(name);
+        char* end = nullptr;
+        const f32 v = std::strtof(text.c_str(), &end);
+        return end != text.c_str() && std::isfinite(v) ? v : fallback;
+    };
+    const auto find = [&](const std::string& name, Vec3& out) {
+        for (const Entity& e : scene.entities)
+            if (e.name == name) return out = worldTransform(scene, e).position, true;
+        return false;
+    };
+    const Transform placed = worldTransform(scene, camera);
+    CameraView view;
+    if (const f32 fov = number("fov", 0.0f); fov > 0.0f) view.fov = fov;
+
+    const std::string body = camera.field("body"), follow = camera.field("follow"), lookAt = camera.field("lookAt");
+    Vec3 target = placed.position;
+    bool followed = !follow.empty() && find(follow, target);
+    if (follow.empty())
+        for (const Entity& e : scene.entities)
+            if (e.is(kKindSpawn)) {
+                target = worldTransform(scene, e).position;
+                followed = view.fromSpawn = true;
+                break;
+            }
+    const Vec3 focus = target + Vec3{0.0f, number("height", 0.8f), 0.0f};
+    Vec3 lookPoint = focus;
+    const bool hasLookAt = !lookAt.empty() && find(lookAt, lookPoint);
+    const f32 yaw = number("yaw", 45.0f) * kToRad, pitch = number("pitch", 30.0f) * kToRad;
+    const Vec3 arm{std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
+    const f32 distance = std::clamp(number("distance", 18.0f), number("minDistance", 4.0f), std::max(number("minDistance", 4.0f), number("maxDistance", 80.0f)));
+    const auto looking = [&](Vec3 from, Vec3 at) {
+        view.eye = from;
+        const Vec3 d = at - from;
+        view.forward = length(d) > 1e-4f ? normalize(d) : Vec3{0, 0, 1};
+    };
+
+    if (body == "FirstPerson" || body == "Free") {
+        view.eye = body == "Free" ? placed.position : focus;
+        view.forward = arm * -1.0f;
+        view.fromSpawn = view.fromSpawn && body == "FirstPerson";
+    } else if (body == "TopDown") {
+        looking(focus + arm * distance, hasLookAt ? lookPoint : focus);
+    } else if (body == "Orbit") {
+        const Vec3 center = followed ? focus : placed.position;
+        looking(center + arm * distance, hasLookAt ? lookPoint : center);
+    } else if (body == "Rail") {
+        std::vector<std::string> names;
+        std::istringstream in(camera.field("rail"));
+        for (std::string name; in >> name;) names.push_back(name);
+        std::vector<Vec3> path;
+        if (names.size() == 1) // one path object: the engine walks its points (world positions of the smooth curve)
+            for (const Entity& e : scene.entities) {
+                if (e.name != names[0] || !e.is(kKindPath)) continue;
+                const Transform w = worldTransform(scene, e);
+                for (const Vec3& p : parsePathPoints(e.field("points"))) path.push_back(w.position + rotate(w.rotation, {p.x * w.scale.x, p.y * w.scale.y, p.z * w.scale.z}));
+                const bool closed = e.field("closed") == "true" && path.size() >= 3;
+                if (e.field("smooth") == "true") path = smoothPathPoints(path, closed, std::atoi(e.field("smoothSteps").empty() ? "8" : e.field("smoothSteps").c_str()));
+                if (closed) path.push_back(path.front());
+            }
+        if (path.empty())
+            for (const std::string& name : names)
+                if (Vec3 p; find(name, p)) path.push_back(p);
+        Vec3 at = path.empty() ? placed.position : path.front();
+        for (size_t i = 0; i + 1 < path.size(); ++i) { // the closest point to the follow point
+            const Vec3 a = path[i], ab = path[i + 1] - path[i];
+            const f32 len = dot(ab, ab);
+            const Vec3 q = a + ab * (len > 1e-8f ? std::clamp(dot(focus - a, ab) / len, 0.0f, 1.0f) : 0.0f);
+            if (length(focus - q) < length(focus - at)) at = q;
+        }
+        looking(at, hasLookAt ? lookPoint : focus);
+    } else if (body == "Fixed") {
+        view.fromSpawn = view.fromSpawn && !hasLookAt && !lookAt.empty(); // only a lost target falls back to the player
+        view.eye = placed.position;
+        view.forward = rotate(placed.rotation, {0, 0, 1});
+        // As the engine: any target makes it aim at the look point
+        if (!follow.empty() || !lookAt.empty()) looking(placed.position, lookPoint);
+    } else { // ThirdPerson, the default
+        if (hasLookAt) looking(focus + arm * distance, lookPoint);
+        else view.eye = focus + arm * distance, view.forward = arm * -1.0f;
+    }
+    return view;
 }
 
 const std::array<SideAxes, 3>& sideAxes() {

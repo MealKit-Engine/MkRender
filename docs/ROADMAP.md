@@ -13,12 +13,12 @@ The editor's scene editing left in MkRender step 10, so these items of the engin
 
 - [ ] **Scene tree**: 19. color tags (in the existing `.view` file), connecting lines and row stripes. 22. favorite objects. 23. hover link between hierarchy rows and the view. Left from done items: select by condition such as `power > 10` (21, deferred, engine `docs/DECISIONS.md`), separators (18).
 - [ ] **Inspector**: 10. pinned and multiple inspectors for comparing objects, and remembering which sections are collapsed. Left from done items: tabs in field groups (2), drag and drop and a preview button in asset/event pickers (4), `validate` rules (6).
-- [ ] **View**: 31. a small preview window for the selected virtual camera (today "Look through selected camera" goes through a running editor). Left from done items: `gizmo=point` (29; `gizmo=radius` exists).
+- [ ] **View**: Left from done items: `gizmo=point` (29; `gizmo=radius` exists).
 
 ## 5. What MkRender does not cover (2026-11-22)
 
 By design it stays with MkEditor, which MkRender reaches over the live link (checked on Linux with `--editor-play`): playing (solo, from here, multi-player, game code hot reload, sim debug), the look-through and cutscene previews drawn by the running game's camera brain, the feedback, tables and tuning panels, event light previews, and building and exporting.
-Not covered yet and not scheduled: viewing the scene through a virtual camera or a cutscene with no editor running (item 31 would cover the camera), and the items of section 4.
+Not covered yet and not scheduled: viewing the scene through a cutscene with no editor running (virtual cameras have a preview since 0.37.0), and the items of section 4.
 
 ## 6. Commercial level (proposed 2026-12-25)
 

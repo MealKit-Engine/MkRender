@@ -675,6 +675,7 @@ void App::loadPrefs() {
         else if (key == "grid") m_showGrid = value == "true";
         else if (key == "alwaysSnap") m_alwaysSnap = value == "true";
         else if (key == "markers") m_showMarkers = value != "false";
+        else if (key == "cameraPreview") m_showCameraPreview = value != "false";
         else if (key == "hiddenIcon") m_hiddenIcons.insert(value);
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
         else if (key == "gameLook") m_gameLook = value != "false";
@@ -697,7 +698,7 @@ void App::savePrefs() const {
     std::ofstream out(pathOf(path), std::ios::binary);
     out << "# MkRender preferences\n";
     out << "grid " << (m_showGrid ? "true" : "false") << "\ngridStep " << floatText(m_gridStep) << "\nalwaysSnap " << (m_alwaysSnap ? "true" : "false")
-        << "\nmarkers " << (m_showMarkers ? "true" : "false") << "\nsnapMove " << floatText(m_snapMove) << "\nsnapRotate " << floatText(m_snapRotate)
+        << "\nmarkers " << (m_showMarkers ? "true" : "false") << "\ncameraPreview " << (m_showCameraPreview ? "true" : "false") << "\nsnapMove " << floatText(m_snapMove) << "\nsnapRotate " << floatText(m_snapRotate)
         << "\nsnapScale " << floatText(m_snapScale) << "\nautosaveMinutes " << floatText(m_autosaveMinutes)
         << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false")
         << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false")
@@ -1072,7 +1073,7 @@ bool App::groundPoint(f32 mx, f32 my, Vec3& out) {
     Vec3 eye, dir;
     mouseRay(mx, my, eye, dir);
     f32 dist = 0.0f;
-    const u32 hit = pick(mx, my, &dist);
+    const u32 hit = pick(mx, my, &dist, false); // icons are not surfaces
     const Entity* e = m_scene.find(hit);
     if (e && !isMarker(*e) && !isArea(*e) && !e->is(kKindScatter)) {
         out = eye + dir * dist;
@@ -1120,20 +1121,20 @@ Vec3 App::spriteSize(const Entity& e) {
     return {s.cellWidth / ppu, s.cellHeight / ppu, 1};
 }
 
-u32 App::pick(f32 mx, f32 my, f32* hitDistance) {
+u32 App::pick(f32 mx, f32 my, f32* hitDistance, bool icons) {
     Vec3 eye, dir;
     mouseRay(mx, my, eye, dir);
-    u32 best = 0;
-    f32 bestT = 1e30f;
+    u32 best = 0, icon = 0; // icon: a marker under the mouse; it is drawn over everything, so it wins the click
+    f32 bestT = 1e30f, iconT = 1e30f;
     for (const Entity& e : m_scene.entities) {
         if (isHidden(e) || isLocked(e) || (m_hiddenIcons.count(e.kind) && !isSelected(e.id))) continue;
         const Transform w = worldTransform(m_scene, e);
         if (isMarker(e) || e.is(kKindScatter)) {
-            if (!m_showMarkers) continue;
+            if (!m_showMarkers || !icons) continue;
             f32 sx, sy;
             if (project(w.position, sx, sy) && std::hypot(sx - mx, sy - my) < 12.0f) {
                 const f32 d = length(w.position - eye);
-                if (d < bestT) bestT = d, best = e.id;
+                if (d < iconT) iconT = d, icon = e.id;
             }
             continue;
         }
@@ -1141,6 +1142,7 @@ u32 App::pick(f32 mx, f32 my, f32* hitDistance) {
         if (dist < 0.0f) continue;
         if (dist < bestT) bestT = dist, best = e.id;
     }
+    if (icon) best = icon, bestT = iconT;
     if (hitDistance) *hitDistance = bestT;
     return best;
 }

@@ -244,6 +244,9 @@ private:
     void checkProject();
     void drawProblems();
     void prepareSideViews();
+    // The selected virtual camera's picture, in a small window in the view's corner
+    void prepareCameraPreview();
+    void drawCameraPreview();
     struct SidePicture {
         mkrhi::RenderTarget target{};
         bool visible = false, drawn = false;
@@ -258,6 +261,10 @@ private:
     Vec3 m_sideGrab;
     std::vector<std::pair<u32, Transform>> m_sideStart;
     DrawList m_sideList;
+    bool m_showCameraPreview = true, m_camWanted = false, m_camDrawn = false, m_camFromSpawn = false;
+    mkrhi::RenderTarget m_camTarget{};
+    DrawList m_camList;
+    FrameParams m_camFrame;
     FrameParams m_sideFrame;
     u32 pickSide(const SideAxes& axes, const SideView& view, f32 mx, f32 my);
 
@@ -376,7 +383,7 @@ private:
     Mat4 viewMatrix() const;
     Mat4 projMatrix() const;
     bool project(Vec3 world, f32& x, f32& y) const; // ImGui coordinates
-    u32 pick(f32 mouseX, f32 mouseY, f32* hitDistance = nullptr); // ImGui coordinates, 0 if nothing
+    u32 pick(f32 mouseX, f32 mouseY, f32* hitDistance = nullptr, bool icons = true); // ImGui coordinates, 0 if nothing; icons: markers can be hit
     void mouseRay(f32 mouseX, f32 mouseY, Vec3& eye, Vec3& dir) const;
     bool entityBounds(const Entity& e, Vec3& lo, Vec3& hi); // model-space box drawn for e
     bool isMarker(const Entity& e) const;

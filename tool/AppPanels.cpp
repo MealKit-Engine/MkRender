@@ -818,7 +818,7 @@ void App::drawOverlay() {
         if (e.is(kKindCamera) && (iconShown(e) || selected)) { // frustum: looks along +z of the object
             f32 fov = 0.0f;
             parseFloat(e.field("fov"), fov);
-            if (fov <= 0.0f) fov = 50.0f;
+            if (fov <= 0.0f) fov = 60.0f; // the engine's default player setting
             const f32 len = 2.0f, hy = std::tan(fov * kDeg * 0.5f) * len, hx = hy * 16.0f / 9.0f;
             const Vec3 corners[4] = {{-hx, -hy, len}, {hx, -hy, len}, {hx, hy, len}, {-hx, hy, len}};
             ImVec2 sc[4];

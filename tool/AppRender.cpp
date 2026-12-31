@@ -237,6 +237,14 @@ void App::renderOffscreen() {
         }
         m_sideDraw = -1;
     }
+    if (m_camWanted) {
+        if (!m_camTarget) m_camTarget = r.createRenderTarget(kCameraPreviewWidth, kCameraPreviewHeight);
+        if (m_camTarget) {
+            r.drawToTarget(m_camTarget, m_camFrame, m_camList, m_lighting);
+            m_camDrawn = true;
+        }
+        m_camWanted = false;
+    }
     if (!m_probeQueue.empty() && m_bakeListReady) {
         const Entity* e = m_scene.find(m_probeQueue.front());
         if (!e) {
@@ -313,6 +321,7 @@ void App::fill(DrawList& list) {
     prepareSheet();
     prepareLookDev(m_lastDt);
     prepareSideViews();
+    prepareCameraPreview();
     // Probe faces and the grading capture draw the scene without selection highlight
     m_bakeListReady = false;
     const bool grade = m_gradeRequested && m_time > 0.25; // after the first frames, when the dock layout gives the view its size
@@ -725,6 +734,7 @@ void App::frame(f64 dt) {
     viewportInput();
     if (!viewCovered) {
         drawViewportMenu();
+        drawCameraPreview();
         drawEmptyView();
     }
     drawAssetRename();

@@ -146,6 +146,12 @@ void App::buildCommands(const std::string& userDir) {
              savePrefs();
          },
          .section = trn("View")},
+        {.name = trn("Camera preview"),
+         .run = [this] {
+             m_showCameraPreview = !m_showCameraPreview;
+             savePrefs();
+         },
+         .section = trn("View")},
         {.name = trn("Grid"), .chord = ImGuiKey_G,
          .run = [this] {
              m_showGrid = !m_showGrid;
@@ -429,6 +435,7 @@ void App::drawMenu() {
             c.menuItem("Measure", m_measuring);
             c.menuItem("Markers and areas", m_showMarkers);
             drawIconKindMenu();
+            c.menuItem("Camera preview", m_showCameraPreview);
             c.menuItem("Grid", m_showGrid);
             if (ImGui::BeginMenu(tr("Grid and snap"))) {
                 c.menuItem("Always snap", m_alwaysSnap);

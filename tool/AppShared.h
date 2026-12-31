@@ -221,6 +221,7 @@ inline bool parseVec3(const std::string& text, Vec3& v) {
 }
 
 inline constexpr u32 kSideSize = 1024; // a side view's target, pixels: the picture fills it and is stretched back to the view's shape
+inline constexpr u32 kCameraPreviewWidth = 640, kCameraPreviewHeight = 360; // the selected camera's picture
 
 inline bool inputString(const char* label, std::string& value) {
     char buf[512];

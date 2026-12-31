@@ -746,6 +746,7 @@ void App::frame(f64 dt) {
         drawEmptyView();
     }
     drawAssetRename();
+    drawAssetDialogs();
     drawSaveDialog();
     drawCaptureWindow();
     keepUnsaved();

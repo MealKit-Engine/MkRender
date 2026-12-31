@@ -434,6 +434,13 @@ private:
     void drawAssetRename();
     void assetsRenamed(const mkcontract::AssetRename& done); // reads what is open here again
     void undoAssetRename();
+    // Folders and deleting (AssetTrash.h): the dialogs, moving by drag, and reading again what files changed
+    void openNewFolder(const std::string& parent);
+    void openAssetDelete(const std::string& asset);
+    void drawAssetDialogs();
+    void moveAsset(const std::string& asset, const std::string& folder);
+    void undoAssetDelete();
+    void assetFilesChanged();
     void drawAddMenu(const Vec3* at = nullptr); // at: where the new object goes (the view centre without it)
     void drawBlockoutMenu(const Vec3* at);      // stairs, rooms, ramps and cylinders of solid boxes
     void addBlockout(std::vector<Entity> boxes);
@@ -786,6 +793,17 @@ private:
     mkcontract::ProjectInfo m_info; // of m_project
     mkkit::ProjectPicker m_picker;
     mkkit::AssetRename m_assetRename;
+    struct AssetList {
+        f64 scanned = 0.0;
+        std::vector<std::string> files, folders; // of one kind, and the folders its tab shows
+    };
+    std::map<std::string, AssetList> m_assetLists; // by extension, read when the tab is shown
+    std::string m_deleteAsset;                     // the delete dialog is about this; empty: closed
+    std::vector<std::string> m_deleteFiles;
+    std::vector<mkcontract::AssetUse> m_deleteUses;
+    char m_folderName[256] = {};                   // the new folder dialog
+    bool m_folderPopup = false;
+    std::string m_folderError;
     std::map<std::string, u64> m_projectIcons; // by directory; "" the logo
     bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
     bool m_hideUiThisFrame = false;

@@ -624,6 +624,7 @@ Turn = 회전
 Zoom = 확대
 Flash = 번쩍임
 Dissolve = 디졸브
+Glow = 빛남
 Reference objects = 기준 물체
 A grey ball, a chrome ball and a color chart beside the model = 모델 옆에 회색 공, 크롬 공, 색상표를 놓습니다
 Compare = 비교

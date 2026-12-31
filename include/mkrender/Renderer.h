@@ -46,7 +46,8 @@ inline constexpr u32 kInstanceChecker = 1u;   // checker pattern for floors
 inline constexpr u32 kInstanceHighlight = 2u; // editor selection highlight
 inline constexpr u32 kInstancePrev = 4u;        // prevPosition / prevRotation hold last frame's transform (setPreviousTransform)
 inline constexpr u32 kInstanceLodShift = 8;    // editor view mode Lod: bits 8~9 = drawn LOD level
-// Per-instance style values (upper 16 bits of flags): changed by view/ from tick events
+// Per-instance style values (upper 22 bits of flags): changed by view/ from tick events
+inline constexpr u32 kInstanceGlowShift = 10;     // bits 10~15: glow 0..1 in 64 steps (instanceGlow, all opaque materials)
 inline constexpr u32 kInstanceFlashShift = 16;    // bits 16~23: flash 0..1 (blended toward white, all materials)
 inline constexpr u32 kInstanceDissolveShift = 24; // bits 24~31: dissolve progress 0..1 (kMaterialDissolve materials only)
 inline constexpr u32 kNoHighlight = 0xFFFFFFFFu;   // FrameParams::highlightMaterial: no material tinted
@@ -69,6 +70,12 @@ inline u32 instanceUnit8(f32 amount) { return static_cast<u32>((amount < 0.0f ? 
 inline u32 instanceFlash(u32 flags, f32 amount) { return (flags & ~(0xFFu << kInstanceFlashShift)) | (instanceUnit8(amount) << kInstanceFlashShift); }
 inline u32 instanceDissolve(u32 flags, f32 progress) {
     return (flags & ~(0xFFu << kInstanceDissolveShift)) | (instanceUnit8(progress) << kInstanceDissolveShift);
+}
+
+// Lights the object up in its own colors: its emissive gets up to four times as bright, and its edges and surface glow (in the rim color of a rim
+// material, else its base color toward white). Bloom spreads it. Not in water and translucent magic
+inline u32 instanceGlow(u32 flags, f32 amount) {
+    return (flags & ~(0x3Fu << kInstanceGlowShift)) | ((instanceUnit8(amount) >> 2) << kInstanceGlowShift);
 }
 
 // Editor view modes (what's expensive in the scene view, by color). Pipelines exist only in builds with debug UI; shipping builds have only None

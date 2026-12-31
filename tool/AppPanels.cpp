@@ -416,6 +416,8 @@ void App::drawInspector() {
             Entity e = *found; // the widgets edit this copy; update() turns what changed into edit ops
             const Entity base = e;
             ImGui::TextDisabled(tr("id %u"), e.id);
+            ImGui::SameLine();
+            if (iconButton(kIconPin, tr("Pin"), tr("Shows this object in Compare Objects, next to the selected one"))) pinObject(e.id);
             row(tr("Name"));
             inputString("##name", e.name);
             row(tr("Kind"));

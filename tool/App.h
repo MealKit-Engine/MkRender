@@ -255,6 +255,12 @@ private:
     // Project problems: what --check-files finds in every scene and prefab, listed in a window (AppProblems.cpp)
     void checkProject();
     void drawProblems();
+    // Compare Objects (AppCompare.cpp): pinned objects side by side with the selected one
+    void pinObject(u32 id);
+    void drawCompare();
+    bool m_showCompare = false;
+    std::vector<u32> m_pinned;
+    std::string m_compareCell, m_compareText; // the value being typed
     void prepareSideViews();
     // The selected virtual camera's picture, in a small window in the view's corner
     void prepareCameraPreview();

@@ -82,7 +82,7 @@ struct FrameConstants // 880 bytes (Renderer.cpp FrameConstants)
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
-struct Material // 208 bytes (Renderer.cpp MaterialGpu)
+struct Material // 224 bytes (Renderer.cpp MaterialGpu)
 {
     float4 baseColor;
     float3 emissive;
@@ -103,6 +103,10 @@ struct Material // 208 bytes (Renderer.cpp MaterialGpu)
     float3 sssTint; // kMaterialSubsurface: color of the wrapped light
     float sssWrap;  // how far past the terminator the light wraps (0..1)
     float4 surfaceParams[4]; // surface shaders' input.params
+    uint occlusionTexture;   // R = ambient occlusion (kNoTexture = none); it and the clear coat are read only with physically based shading
+    float occlusionStrength;
+    float clearcoat;         // 0 = none
+    float clearcoatRoughness;
 };
 
 struct PushConstants
@@ -169,7 +173,7 @@ FrameConstants loadFrame()
 Material loadMaterial(FrameConstants frame, uint index)
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
-    uint o = frame.materials.x + min(index, frame.materials.y - 1) * 208;
+    uint o = frame.materials.x + min(index, frame.materials.y - 1) * 224;
     Material m;
     m.baseColor = loadFloat4(b, o);
     float4 e = loadFloat4(b, o + 16);
@@ -195,6 +199,11 @@ Material loadMaterial(FrameConstants frame, uint index)
     m.sssWrap = sss.w;
     [unroll] for (uint i = 0; i < 4; ++i)
         m.surfaceParams[i] = loadFloat4(b, o + 144 + i * 16);
+    uint4 extra = b.Load4(o + 208);
+    m.occlusionTexture = extra.x;
+    m.occlusionStrength = asfloat(extra.y);
+    m.clearcoat = asfloat(extra.z);
+    m.clearcoatRoughness = asfloat(extra.w);
     return m;
 }
 
@@ -711,6 +720,67 @@ float localShadow(FrameConstants f, ByteAddressBuffer b, uint slot, float3 light
 #endif
 }
 
+#if LIGHTING_MODEL == 0
+// Physically based shading (Renderer::setPhysicalShading; frame.water2.y). PSMain fills these for its pixel, the light functions read them.
+static bool g_physical = false;
+static float3 g_energy = 1.0;     // specular energy lost between microfacets, given back (multiple scattering)
+static float g_coat = 0.0;        // clear coat: a second, smooth layer on top
+static float g_coatRoughness = 0.1;
+static float3 g_coatNormal = float3(0, 1, 0); // the mesh's normal: the coat is flat over the normal map's detail
+
+float ggxD(float ndh, float a2)
+{
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / (3.14159265 * d * d);
+}
+
+// Height-correlated Smith visibility (Heitz 2014), including 1 / (4 ndl ndv)
+float ggxVisibility(float ndl, float ndv, float a2)
+{
+    float gv = ndl * sqrt(ndv * ndv * (1.0 - a2) + a2);
+    float gl = ndv * sqrt(ndl * ndl * (1.0 - a2) + a2);
+    return 0.5 / max(gv + gl, 1e-5);
+}
+
+// Disney's diffuse (Burley 2012): flatter than Lambert on rough surfaces seen at grazing angles. 1 where Lambert is 1
+float burley(float ndl, float ndv, float ldh, float roughness)
+{
+    float f90 = 0.5 + 2.0 * ldh * ldh * roughness;
+    float light = 1.0 + (f90 - 1.0) * pow(1.0 - ndl, 5.0);
+    float view = 1.0 + (f90 - 1.0) * pow(1.0 - ndv, 5.0);
+    return light * view;
+}
+
+// The clear coat's highlight from one light, times its n.l, and the share it reflects (what the layers under it don't get)
+float coatLight(float3 v, float3 l, out float reflected)
+{
+    float3 h = normalize(l + v);
+    float ndl = saturate(dot(g_coatNormal, l)), ndv = max(dot(g_coatNormal, v), 1e-4);
+    float a = g_coatRoughness * g_coatRoughness, a2 = max(a * a, 1e-7);
+    reflected = g_coat * (0.04 + 0.96 * pow(1.0 - saturate(dot(l, h)), 5.0));
+    return ggxD(saturate(dot(g_coatNormal, h)), a2) * ggxVisibility(ndl, ndv, a2) * 3.14159265 * reflected * ndl;
+}
+
+// One direct light on a physically based surface, times n.l: diffuse and specular apart (the view modes want them so), the clear coat over both.
+// radiance uses the renderer's convention (a white Lambert surface facing the light has that brightness), so the specular lobes are multiplied by pi
+void physicalLight(float3 n, float3 v, float3 l, float3 diffuseColor, float3 f0, float roughness, out float3 diffuse, out float3 specular)
+{
+    float3 h = normalize(l + v);
+    float ndl = saturate(dot(n, l)), ndv = max(dot(n, v), 1e-4), ndh = saturate(dot(n, h)), ldh = saturate(dot(l, h));
+    float a = roughness * roughness, a2 = max(a * a, 1e-7);
+    float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - ldh, 5.0);
+    diffuse = diffuseColor * (burley(ndl, ndv, ldh, roughness) * ndl);
+    specular = fresnel * g_energy * (ggxD(ndh, a2) * ggxVisibility(ndl, ndv, a2) * 3.14159265 * ndl);
+    if (g_coat > 0.0)
+    {
+        float reflected;
+        float coat = coatLight(v, l, reflected);
+        diffuse *= 1.0 - reflected;
+        specular = specular * (1.0 - reflected) + coat;
+    }
+}
+#endif
+
 // One point light's contribution: distance attenuation is inverse square times a window function (0 at range). Diffuse is Lambert, PBR also GGX specular
 float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worldPos, float3 n, float3 v, float3 diffuseColor, float3 f0, float roughness)
 {
@@ -759,6 +829,14 @@ float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worl
     float k = a * 0.5;
     float vis = 1.0 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k) * 4.0);
     float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+#if LIGHTING_MODEL == 0
+    if (g_physical)
+    {
+        float3 diffuse, specular;
+        physicalLight(n, v, l, diffuseColor, f0, roughness, diffuse, specular);
+        return (diffuse + specular) * radiance * atten;
+    }
+#endif
     color += (diffuseColor + d * vis * fresnel) * radiance * (atten * ndl);
 #endif
     return color;
@@ -1386,15 +1464,53 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float3 diffuse = albedo * (1.0 - metallic);
     float3 ambientSpecular = hasReflection(frame, input.probe) ? reflection(frame, reflect(-v, n), roughness, input.probe) * envBrdf(f0, roughness, ndv)
                                               : f0 * ambient * (1.0 - roughness * 0.7); // old approximation without an HDRI
+    float3 sunDiffuse = diffuse * (frame.sunColor.rgb * (halfLambert * halfLambert * shadow));
+    float3 sunSpecular = specular * frame.sunColor.rgb * shadow;
+    float3 ambientDiffuse = diffuse * ambient;
+    g_physical = frame.water2.y != 0u;
+    if (g_physical)
+    {
+        // Specular antialiasing (Tokuyoshi and Kaplanyan 2019): normals that change within a pixel widen the highlight instead of sparkling
+        float3 dx = ddx(n), dy = ddy(n);
+        float kernel = min(0.5 * (dot(dx, dx) + dot(dy, dy)), 0.18);
+        roughness = sqrt(sqrt(saturate(a2 + kernel)));
+        float3 ab = envBrdf(1.0, roughness, ndv); // reflected share of white light by one bounce
+        g_energy = 1.0 + f0 * (1.0 / max(ab.x, 0.1) - 1.0);
+        g_coat = saturate(mat.clearcoat);
+        g_coatRoughness = clamp(mat.clearcoatRoughness, 0.04, 1.0);
+        g_coatNormal = terrain ? n : normalize(input.normal) * (isFront ? 1.0 : -1.0);
+        float occlusion = 1.0;
+        if (!terrain && mat.occlusionTexture != kNoTexture)
+            occlusion = saturate(1.0 + mat.occlusionStrength * (sampleTexture(mat.occlusionTexture, input.uv, float4(1, 1, 1, 1)).r - 1.0));
+        float3 specularColor = envBrdf(f0, roughness, ndv) * g_energy;
+        float specularOcclusion = saturate(pow(ndv + occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + occlusion); // Lagarde
+        ambientSpecular = (hasReflection(frame, input.probe) ? reflection(frame, reflect(-v, n), roughness, input.probe) * specularColor
+                                                             : f0 * ambient * (1.0 - roughness * 0.7)) * specularOcclusion;
+        ambientDiffuse = diffuse * (1.0 - saturate(specularColor)) * ambient * occlusion;
+        physicalLight(n, v, l, diffuse, f0, roughness, sunDiffuse, sunSpecular);
+        sunDiffuse *= frame.sunColor.rgb * shadow;
+        sunSpecular *= frame.sunColor.rgb * shadow;
+        if (g_coat > 0.0)
+        {
+            // What the coat reflects of the surroundings, taken from what is under it
+            float cndv = max(dot(g_coatNormal, v), 1e-4);
+            float under = 1.0 - g_coat * (0.04 + 0.96 * pow(1.0 - cndv, 5.0));
+            float3 coatEnv = hasReflection(frame, input.probe)
+                                 ? reflection(frame, reflect(-v, g_coatNormal), g_coatRoughness, input.probe) * (envBrdf(0.04, g_coatRoughness, cndv).x * g_coat)
+                                 : ambient * (1.0 - under);
+            ambientDiffuse *= under;
+            ambientSpecular = ambientSpecular * under + coatEnv * specularOcclusion;
+        }
+    }
 #if DEBUG_VIEWS
     if (pc.debugView == 10) // sun only: diffuse and specular with the shadow
-        return float4(diffuse * frame.sunColor.rgb * (halfLambert * halfLambert * shadow) + specular * frame.sunColor.rgb * shadow, 1.0);
+        return float4(sunDiffuse + sunSpecular, 1.0);
     if (pc.debugView == 11) // ambient only
-        return float4(diffuse * ambient, 1.0);
+        return float4(ambientDiffuse, 1.0);
     if (pc.debugView == 12) // reflections only
         return float4(ambientSpecular, 1.0);
 #endif
-    float3 color = diffuse * (frame.sunColor.rgb * (halfLambert * halfLambert * shadow) + ambient) + specular * frame.sunColor.rgb * shadow +
+    float3 color = sunDiffuse + ambientDiffuse + sunSpecular +
                    ambientSpecular + emissive + pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, diffuse, f0, roughness);
 #elif LIGHTING_MODEL == 1
     // Toon: diffuse via ramp texture (half Lambert → color steps), highlight is a single hard-edged spot. Metals tint highlights/environment

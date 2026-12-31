@@ -577,12 +577,10 @@ struct Loader {
         const std::string name = m.name ? m.name : "?";
         const auto warn = [&](const char* what) { out.warnings.push_back("material " + name + ": " + what + " is not supported (ignored)"); };
         if (m.has_pbr_specular_glossiness) warn("specular-glossiness");
-        if (m.has_clearcoat) warn("clearcoat");
         if (m.has_transmission || m.has_diffuse_transmission || m.has_volume) warn("transmission");
         if (m.has_sheen) warn("sheen");
         if (m.alpha_mode == cgltf_alpha_mode_blend) warn("alpha blend (translucent magic, static meshes only)");
         if (m.double_sided) warn("double sided (back faces are culled)");
-        if (m.occlusion_texture.texture) warn("occlusion texture");
     }
 };
 
@@ -667,6 +665,12 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
             md.emissiveTexture = loader.texture(m->emissive_texture, 0);
             md.normalTexture = loader.texture(m->normal_texture, 2);
             md.normalScale = m->normal_texture.scale;
+            md.occlusionTexture = loader.texture(m->occlusion_texture, 1); // linear data, like metallicRoughness
+            if (m->occlusion_texture.texture) md.occlusionStrength = m->occlusion_texture.scale;
+            if (m->has_clearcoat) {
+                md.clearcoat = m->clearcoat.clearcoat_factor;
+                md.clearcoatRoughness = m->clearcoat.clearcoat_roughness_factor;
+            }
             if (m->alpha_mode == cgltf_alpha_mode_mask) md.alphaCutoff = std::max(m->alpha_cutoff, 1e-3f);
             if (m->alpha_mode == cgltf_alpha_mode_blend) md.features |= kMaterialBlend;
             std::vector<std::string> problems;

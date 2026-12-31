@@ -176,6 +176,7 @@ Mat4 orthographicReversedZ(f32 halfHeight, f32 aspect, f32 zNear, f32 zFar) {
 // ---------------------------------------------------------------- scene
 
 struct SceneIds {
+    u32 metalMaterial = 0;
     u32 gpuParticles[2] = {}; // gpu_particles: made for that shot
     MeshId quadOne = kNoMesh, quadTwo = kNoMesh, quadMixed = kNoMesh; // back faces: single-sided, double-sided, one mesh with both
     MeshId skinBox = kNoMesh; // a box skinned to one joint (skin_mover)
@@ -221,6 +222,7 @@ SceneIds makeScene(Renderer& r) {
     metal.metallic = 1.0f;
     metal.roughness = 0.3f;
     const u16 metalId = static_cast<u16>(r.createMaterial(metal));
+    ids.metalMaterial = metalId;
     MaterialData toon;
     toon.baseColor[0] = 0.3f, toon.baseColor[1] = 0.6f, toon.baseColor[2] = 0.9f;
     toon.features = kMaterialOutline | kMaterialRim;
@@ -632,6 +634,7 @@ struct Shot {
     bool uiBlur = false;          // uiBlurQuads
     u32 looks = 0;                // 3D: 1 = particles with a look (ParticleLook), 2 = the plain ones drawn as looks (the same picture as lit_pbr),
                                   // 3 = two emitters of GPU particles that hit the floor and the boxes, 4 = 1 in fog
+    bool physical = false;        // 3D: Renderer::setPhysicalShading(true), the metal with a clear coat
 };
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
     Shot s{name, LightingModel::Pbr, false, view};
@@ -693,6 +696,7 @@ constexpr Shot kShots[] = {
     {"mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, true},
     {"skin_mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, 2},
     {"skin_mover_blur", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, true, false, false, 2, false, 2},
+    {.name = "pbr_physical", .lighting = LightingModel::Pbr, .sprites = false, .physical = true}, // lit_pbr shaded physically, one material with a clear coat
     {.name = "skin_offsets", .lighting = LightingModel::Pbr, .sprites = false, .movers = 4}, // vertex offsets (faces, cloth): shape, light and shadow
     {.name = "skin_offsets_blur", .lighting = LightingModel::Pbr, .sprites = false, .mblur = true, .movers = 3},
     {"quality_low", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2, false, false, 0, false, true, 0, false, true, true, true, false, true, false, 0},
@@ -1209,6 +1213,20 @@ int main(int argc, char** argv) {
         renderer.setEdgeOutline(shot.outline);
         renderer.setContactShadows(shot.contact, 0.8f, 1.0f);
         renderer.setHatching(shot.hatch);
+        renderer.setPhysicalShading(shot.physical);
+        { // the physical shot puts a clear coat on the metal, the others have it plain
+            MaterialData metal;
+            metal.baseColor[0] = 0.95f, metal.baseColor[1] = 0.75f, metal.baseColor[2] = 0.35f;
+            metal.metallic = 1.0f;
+            metal.roughness = 0.3f;
+            if (shot.physical) {
+                metal.baseColor[0] = 0.6f, metal.baseColor[1] = 0.05f, metal.baseColor[2] = 0.05f;
+                metal.roughness = 0.5f;
+                metal.clearcoat = 1.0f;
+                metal.clearcoatRoughness = 0.05f;
+            }
+            renderer.updateMaterial(ids.metalMaterial, metal);
+        }
         renderer.setMaterialSurface(ids.roughMaterial, std::strcmp(shot.name, "surface") == 0 ? stripes : std::strcmp(shot.name, "surface_vertex") == 0 ? waves : 0);
         ShadowSettings shadows = renderer.shadows();
         shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;

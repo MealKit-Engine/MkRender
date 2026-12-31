@@ -122,7 +122,7 @@ struct FrameConstants {
     f32 shadowOrigin[4];  // the camera the sun shadow cascades were planned for (cascade selection: forward distance from here), 0. The probe faces use the main view's
     u32 water[4];         // water ripple table ring offset, count, water area table ring offset, count
     f32 waterView[4];     // the view's viewport in scene target pixels x, y, width, height (water refraction)
-    u32 water2[4];        // planar reflection texture (bindless index + 1, 0 = none), 0, 0, 0
+    u32 water2[4];        // planar reflection texture (bindless index + 1, 0 = none), physically based shading (setPhysicalShading), 0, 0
     f32 waterPlane[4];    // planar reflection: mirror height, 1 in the mirrored pass (pixels below the height are dropped), 0, 0
 };
 static_assert(sizeof(FrameConstants) == 880);
@@ -181,7 +181,7 @@ void invert(const f32 m[16], f32 out[16]) {
     for (int i = 0; i < 16; ++i) out[i] = inv[i] / det;
 }
 
-// shaders/Forward.hlsl Material (208 bytes)
+// shaders/Forward.hlsl Material (224 bytes)
 struct MaterialGpu {
     f32 baseColor[4];
     f32 emissive[3];
@@ -200,8 +200,10 @@ struct MaterialGpu {
     f32 subsurfaceTint[3];                 // kMaterialSubsurface
     f32 subsurfaceWrap;
     f32 surfaceParams[kSurfaceParamFloats]; // setMaterialSurfaceParams
+    u32 occlusionTexture;                  // physically based shading only
+    f32 occlusionStrength, clearcoat, clearcoatRoughness;
 };
-static_assert(sizeof(MaterialGpu) == 208);
+static_assert(sizeof(MaterialGpu) == 224);
 
 // Pixel shader variants (LightingModel order, mkrender_shader LIGHTING_MODEL=n in CMakeLists.txt)
 const mkrhi::ShaderCode kLightingPS[kLightingModelCount] = {
@@ -870,6 +872,7 @@ struct Renderer::Impl {
     f32 shaftIntensity = 0.5f, shaftLength = 0.8f;
     mkrhi::RenderTarget shaftTarget; // quarter resolution of the main chain (created on first use, destroyed with the chain)
     u32 shaftSize[2] = {};
+    bool physicalShading = false; // setPhysicalShading
     bool edge = false; // setEdgeOutline: the scene pass keeps its depth for the edge pass
     f32 edgeWidth = 1.0f, edgeThreshold = 0.5f, edgeOpacity = 1.0f;
     Vec3 edgeColor{0.02f, 0.02f, 0.03f};
@@ -1526,6 +1529,9 @@ void Renderer::setLightingModel(LightingModel model) {
     if (m && static_cast<u32>(model) < kLightingModelCount) m->lighting = model;
 }
 
+void Renderer::setPhysicalShading(bool enabled) {
+    if (m) m->physicalShading = enabled;
+}
 LightingModel Renderer::lightingModel() const { return m ? m->lighting : LightingModel::Pbr; }
 
 void Renderer::setToonRamp(const Image* ramp) {
@@ -1590,6 +1596,10 @@ MaterialGpu toGpu(const MaterialData& d) {
     g.glowFlicker = d.glowFlicker;
     std::memcpy(g.subsurfaceTint, d.subsurfaceTint, sizeof(g.subsurfaceTint));
     g.subsurfaceWrap = d.subsurfaceWrap;
+    g.occlusionTexture = d.occlusionTexture;
+    g.occlusionStrength = d.occlusionStrength;
+    g.clearcoat = d.clearcoat;
+    g.clearcoatRoughness = d.clearcoatRoughness;
     if (d.features & kMaterialWater) { // water reuses the style slots (Forward.hlsl waterShade); the features that read them are off
         std::memcpy(g.outlineColor, d.waterDeepColor, sizeof(g.outlineColor));
         g.outlineWidth = d.waterDepth;
@@ -2569,6 +2579,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     }
     fc.waterPlane[0] = p.reflectionHeight;
     fc.waterPlane[1] = reflectionClip ? 1.0f : 0.0f;
+    fc.water2[1] = physicalShading ? 1u : 0u;
     if (mainView && reflectionPending) fc.water2[0] = device.textureIndex(device.renderTargetTexture(mainChain.reflection)) + 1;
     const f32 heightFog[4] = {std::max(p.heightFogDensity, 0.0f), p.heightFogBase, std::max(p.heightFogFalloff, 1e-3f),
                               std::clamp(p.heightFogMaxOpacity, 0.0f, 1.0f)};

@@ -626,6 +626,10 @@ public:
     u32 createProbe(u32 size, u32 mips, const u32* reflect);
     // Lighting model. All pipelines are prebuilt by init, so it switches immediately
     void setLightingModel(LightingModel model);
+    // Physically based shading of the PBR lighting model (off by default; Toon and Unlit don't change): Disney diffuse instead of the wrapped one,
+    // specular highlights with multiple scattering energy, height-correlated visibility and antialiasing, and each material's ambient occlusion map
+    // and clear coat (MaterialData). The picture changes: rough metals keep their brightness, the shaded side of objects gets darker
+    void setPhysicalShading(bool enabled);
     LightingModel lightingModel() const;
     // Toon ramp: colors from the left (dark side) → right (lit side) of a horizontal image multiplied into diffuse lighting (only the first row is used). nullptr = default 3 steps
     void setToonRamp(const Image* ramp);

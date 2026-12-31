@@ -772,7 +772,7 @@ const char* App::entityIcon(const Entity& e) const {
     if (e.is(kKindPointLight)) return kIconLight;
     if (e.is(kKindCamera)) return kIconCamera;
     if (e.is(kKindProbe)) return kIconProbe;
-    if (e.is(kKindSprite)) return kIconImage;
+    if (e.is(kKindSprite) || e.is(kKindDecal)) return kIconImage;
     if (isArea(e)) return kIconArea;
     if (isMarker(e)) return kIconPin;
     if (!e.model.empty()) return kIconModel;

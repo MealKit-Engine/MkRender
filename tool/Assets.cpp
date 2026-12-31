@@ -343,6 +343,7 @@ void Assets::reloadAll() {
     m_variants.clear();
     m_terrains.clear();
     m_images.clear();
+    m_decalPictures.clear();
     m_sprites.clear();
     m_environments.clear();
     m_luts.clear();
@@ -452,6 +453,32 @@ Assets::ImageEntry& Assets::image(const std::string& path) {
 }
 
 u32 Assets::picture(const std::string& path) { return image(path).texture; }
+
+u32 Assets::decalPicture(const std::string& path) {
+    const auto [it, added] = m_decalPictures.try_emplace(path, 0u);
+    if (!added) return it->second;
+    std::string bytes;
+    if (!readBytes(resolve(path), bytes)) return 0;
+    int w = 0, h = 0, comp = 0;
+    stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &w, &h, &comp, 4);
+    if (!pixels) return 0;
+    TextureImage t;
+    t.width = static_cast<u32>(w);
+    t.height = static_cast<u32>(h);
+    t.rgba.assign(pixels, pixels + static_cast<size_t>(w) * h * 4);
+    stbi_image_free(pixels);
+    for (size_t i = 0; i < t.rgba.size(); i += 4) { // linear light times alpha, back to sRGB: with a 2.2 curve that is c * a^(1 / 2.2)
+        const f32 k = std::pow(static_cast<f32>(t.rgba[i + 3]) / 255.0f, 1.0f / 2.2f);
+        for (size_t c = 0; c < 3; ++c) t.rgba[i + c] = static_cast<u8>(static_cast<f32>(t.rgba[i + c]) * k + 0.5f);
+    }
+    mkrhi::TextureInit init;
+    const std::vector<u8> mips = buildMips(t, init.mipLevels);
+    init.width = t.width;
+    init.height = t.height;
+    init.format = mkrhi::Format::Rgba8Srgb;
+    init.data = mips.data();
+    return it->second = m_renderer->createTexture(init);
+}
 
 const SpriteEntry& Assets::sprite(const std::string& image, int columns, int rows, int cell, f32 pivotX, f32 pivotY, bool flipX, bool flipY) {
     columns = std::max(columns, 1);

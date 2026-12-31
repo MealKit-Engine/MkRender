@@ -252,7 +252,7 @@ void App::drawFields(Entity& e) {
                     if (ImGui::Selectable(name.c_str(), name == value)) value = name;
                 ImGui::EndCombo();
             }
-        } else if (key == "cookie" && e.is(kKindPointLight)) {
+        } else if ((key == "cookie" && e.is(kKindPointLight)) || (key == "image" && e.is(kKindDecal))) {
             const float width = form::label(kf && !kf->label.empty() ? kf->label.c_str() : key.c_str(), key.c_str());
             ImGui::SetNextItemWidth(std::max(width - removeWidth, 1.0f));
             picturePicker("##v", value);

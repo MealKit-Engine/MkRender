@@ -135,6 +135,7 @@ public:
     u32 paintedSettled() const { return m_paintedSettled; } // counts saves and drops: what paintedFiles() gave before is no unsaved work any more
 
     // Sprite quad of one cell of an image sheet (cached per image and cell layout)
+    u32 decalPicture(const std::string& path); // the same with premultiplied alpha, as decals want it
     u32 picture(const std::string& path); // the texture index of a PNG (light cookies); 0: it cannot be read
     const SpriteEntry& sprite(const std::string& image, int columns, int rows, int cell, f32 pivotX, f32 pivotY, bool flipX, bool flipY);
     // Flipbook clips of the project (reread when the table changes on disk, checked once a second); empty without the table
@@ -202,6 +203,7 @@ private:
         std::string error;
     };
     ImageEntry& image(const std::string& path); // read once
+    std::map<std::string, u32> m_decalPictures;
     std::map<std::string, ImageEntry> m_images; // sprite textures by path
     std::map<std::string, SpriteEntry> m_sprites;
     std::vector<SpriteClipRow> m_clips;

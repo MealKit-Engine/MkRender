@@ -46,17 +46,46 @@ struct Link {
     bool operator==(const Link&) const = default;
 };
 
+// A note on the canvas. Comments share the nodes' numbers, so one id names either
+struct Comment {
+    int id = 0;
+    float x = 0.0f, y = 0.0f;
+    std::string text;
+};
+
+// A named frame around nodes and comments, which move together. One of them is in one group at most
+struct Group {
+    std::string name;
+    std::vector<int> members; // sorted
+};
+
 struct Graph {
     std::map<int, Node> nodes;
     std::vector<Link> links;
+    std::map<int, Comment> comments;
+    std::vector<Group> groups;
+    int nextId() const;
+    bool has(int id) const { return nodes.count(id) || comments.count(id); }
+    int addComment(float x, float y, const std::string& text = {});
+    void group(const std::vector<int>& ids, const std::string& name = {}); // takes them out of their old groups
+    void ungroup(const std::vector<int>& ids);                            // every group that has one of them
     int add(const std::string& kind, float x, float y); // the new node's id, 0 for an unknown kind
-    void remove(int id);                                // the output node stays
+    void remove(int id);                                // a node or a comment; the output node stays
     bool connect(const Link& link);                     // replaces what fed the input; false for a cycle or a missing pin
 };
 
 Graph newGraph(); // just the output node
+// Comments and groups are "#@comment" and "#@group" lines: a reader that knows only nodes skips them as remarks
 std::string save(const Graph& graph);
 bool load(const std::string& text, Graph& out, std::string& error);
+// The clipboard: the chosen nodes and comments, the links among them, and the groups chosen whole, as .matgraph text without the
+// output node. "" when there is nothing to copy
+std::string copy(const Graph& graph, const std::vector<int>& ids);
+// The top left corner of a copied text; false when the text holds nothing to paste
+bool clipOrigin(const std::string& clip, float& x, float& y);
+// Adds what was copied, moved by dx, dy, under new numbers: these are returned (none for any other text). Parameter and texture
+// names are kept, so a copy shares its original's parameter
+std::vector<int> paste(Graph& graph, const std::string& clip, float dx, float dy);
 // A preview has no material to read parameters from: their values are written into the code, and textures are the given
 // bindless indices (~0u = none)
 using PreviewTexture = std::function<unsigned(const std::string& path, const std::string& kind)>;

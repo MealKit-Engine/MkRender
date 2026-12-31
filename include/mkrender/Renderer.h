@@ -87,7 +87,7 @@ enum class DebugView : u8 {
     SunOnly,         // sun diffuse + specular with its shadow, no ambient or reflections
     AmbientOnly,     // ambient diffuse (sky/HDRI light on the surface)
     ReflectionsOnly, // environment reflection (probe/HDRI specular)
-    ShadowCascades,  // sun shadow cascade: 0 green, 1 yellow, beyond the shadow distance gray
+    ShadowCascades,  // sun shadow cascade: 0 green, 1 yellow, 2 orange, 3 blue, beyond the shadow distance gray
     MipLevel,        // mip level the base color is sampled from: blue (0) to red (5 or more)
     TexelDensity,    // base color texels per meter: blue 16 or fewer, green 256, red 4096 or more
     LightClusters,   // Forward+: point lights in the pixel's cluster, blue (1) to red (most kept), magenta where a cluster lost lights; gray without Forward+
@@ -335,18 +335,23 @@ struct ForwardPlusSettings {
     f32 zFar = 200.0f;      // view depth where the slices stop shrinking in size (meters)
 };
 
-// Sun shadows (CSM, docs/ROADMAP.md stage 2 "Shadows"): splits up to distance in front of the camera into 1~2 cascades with a size² shadow map each.
+// Sun shadows (CSM, docs/ROADMAP.md stage 2 "Shadows"): splits up to distance in front of the camera into 1~4 cascades with a size² shadow map each.
+// More cascades give sharper shadows over a longer distance, at one more depth pass and size² × 4 bytes each.
 // Spot and point lights cast shadows only when PointLight::castShadow is set and localSlots > 0 (a separate atlas, below)
 struct ShadowSettings {
     bool enabled = true;
-    u32 cascades = 2;     // 1 or 2
+    u32 cascades = 2;     // 1..4 (3 and 4 sit in a 2×2 atlas of 2 size × 2 size)
     u32 size = 1024;      // shadow map size of one cascade (512..4096)
     f32 distance = 40.0f; // shadows up to this distance (meters) from the camera (fading over the last 10%)
     u32 localSlots = 0;   // tiles of the local light shadow atlas (0 = no spot/point shadows, no cost); a spot light needs 1, a point light 6. 0..kMaxLocalShadowSlots
     u32 localSize = 512;  // size of one tile (128..2048); the atlas is 4 tiles wide. Not available on WebGPU (no shadows from local lights there)
     f32 sunSoftness = 0.0f; // soft sun shadow edges: the sun's angular radius in degrees (0 = the plain filter, about 1.5 looks soft). Penumbra grows with the distance to the blocker (PCSS), about +12 shadow reads per pixel in shadowed areas
+    // The three below are off (or unused) by default: 1 and 2 cascades look as before
+    f32 cascadeBlend = 0.0f;   // 0 = one cascade switches to the next at a line; else this fraction of each cascade's depth range crossfades into the next (0..0.5, about 0.15), one more lookup there
+    f32 splitLambda = 0.8f;    // 3 and 4 cascades only: where they split, 0 = evenly, 1 = logarithmically (short cascades near the camera). 2 cascades always split at a quarter of the distance
+    bool smoothFilter = false; // hard shadows (sunSoftness 0) read 6×6 texels with a tent weight instead of 4×4: smoother edges that crawl less, 9 gathers instead of 4
 };
-inline constexpr u32 kMaxShadowCascades = 2;
+inline constexpr u32 kMaxShadowCascades = 4;
 inline constexpr u32 kMaxLocalShadowSlots = 24;
 
 // Post-processing (shaders/Post.hlsl): the host fills in its scene environment's values.
@@ -363,6 +368,15 @@ struct PostParams {
     f32 vignetteSmoothness = 0.5f; // start radius 0..1
     f32 grain = 0.0f;              // film grain 0..1
     f32 chromaticAberration = 0.0f; // chromatic aberration (fraction of region size, 0.01 = 1% at the edge)
+    // Automatic exposure (shaders/AutoExposure.hlsl): the renderer meters the scene and brightens or darkens it toward the level of an ordinary daylight scene, like an eye
+    // getting used to the light. exposure above stays on top of it (compensation). Main view only (every split screen view its own), not
+    // drawToTarget, and only where autoExposureSupported(). It adapts with FrameParams::time: a view starts at its target, and holds its
+    // exposure while the time stands still
+    bool autoExposure = false;
+    f32 autoExposureMin = -3.0f, autoExposureMax = 3.0f; // the automatic part stays between these (EV)
+    f32 autoExposureSpeedBright = 3.0f; // how fast it follows when the scene gets brighter (1/s: about 63% of the way in 1 / speed seconds)
+    f32 autoExposureSpeedDark = 1.0f;   // and darker
+    f32 autoExposureLow = 0.1f, autoExposureHigh = 0.9f; // meters only between these shares of the picture, from dark to bright (0..1)
 };
 
 // Player settings: disabling effects, brightness, color blindness correction. Applied before scene values
@@ -400,6 +414,21 @@ struct ResolutionSettings {
 
 inline constexpr u32 kMaxViews = 4; // views in one frame (Renderer::nextView)
 
+// A sky worked out from the sun (FrameParams::proceduralSky): blue by day, red at sunrise and sunset, dark at night. Off by default. While it is on and
+// there is no sky HDRI (FrameParams::environment == 0), it is the background and it lights the scene: the ambient light and the environment reflections
+// follow sunDirection and sunColor, so a time of day needs nothing baked. skyColor is then unused and groundColor is the ground below the horizon
+struct ProceduralSky {
+    bool enabled = false;
+    f32 intensity = 1.0f;          // brightness of the sky and of the light it gives
+    f32 haze = 1.0f;               // dust and moisture: 0 clear deep blue, 1 an ordinary day, up to 10 milky
+    f32 sunDiskSize = 0.53f;       // degrees across (the real sun), 0 = no disk
+    f32 sunDiskBrightness = 20.0f; // of the disk, times sunColor
+    bool fog = true;               // the distance fog takes the sky's color at the horizon instead of fogColor
+};
+
+// The sky's light (linear) from a direction, without the sun disk: what the shader draws and what lights the scene. All vectors may have any length
+Vec3 proceduralSkyColor(const ProceduralSky& sky, Vec3 sunDirection, Vec3 sunColor, Vec3 groundColor, Vec3 direction);
+
 struct FrameParams {
     Viewport viewport;
     Mat4 viewProj;
@@ -432,6 +461,7 @@ struct FrameParams {
     u32 environment = 0;
     f32 environmentIntensity = 1.0f;
     f32 environmentRotation = 0.0f;
+    ProceduralSky proceduralSky; // used while environment is 0
     // Reflection probes (caller's memory, read only during beginFrame/drawToTarget). Beyond kMaxReflectionProbes, from the front
     const ReflectionProbe* probes = nullptr;
     u32 probeCount = 0;
@@ -553,7 +583,7 @@ inline constexpr u32 kUiMaxAtlasPages = 4;
 // Forward renderer (on top of the RHI, doesn't call graphics APIs directly). Processes 2 frames concurrently, and per-frame data
 // is written to the RHI upload ring. On integrated graphics (UMA) the upload memory is the memory the GPU reads, so there's no copy at all.
 // The pixel the inspector read (Renderer::inspectPixel). linear is the HDR scene color before post (linear, not clamped: bright lights go
-// over 1); exposure is the scale post multiplies it by (2^EV x brightness); srgb is the final output pixel (what the screen shows,
+// over 1); exposure is the scale post multiplies it by (2^EV x brightness, without PostParams::autoExposure's factor, which stays on the GPU); srgb is the final output pixel (what the screen shows,
 // including anything drawn over the scene on the main view). valid is false until a read succeeds
 struct PixelInspect {
     bool valid = false;
@@ -712,6 +742,7 @@ public:
     // and ghosts more. The velocity covers camera motion only, so objects moving on their own trail slightly. About +0.3 ms at 720p. Takes effect from the next frame
     void setTaa(bool enabled, f32 feedback = 0.9f);
     bool taaSupported() const; // same condition as softParticlesSupported()
+    bool autoExposureSupported() const; // PostParams::autoExposure: needs compute. Not on WebGPU
     // Opt-in (off by default, no cost when off): screen-space ambient occlusion (shaders/Ssao.hlsl). Keeps the scene pass's depth, then four fullscreen draws
     // (half resolution occlusion, two blurs, one multiply into the HDR scene) darken creases and contact points. radius is in world units, strength scales the
     // darkening (1 = default), samples (4-16) trades noise for GPU time: about 0.06 ms per sample at 720p on integrated graphics. Main view only (offscreen targets get none). Takes effect from the next frame's scene pass. Its GPU time counts in the opaque pass

@@ -1,7 +1,7 @@
 // MealKit forward shading.
 // Reads instance data (position/rotation/scale/color) from the upload ring and transforms in the vertex shader.
 // The CPU builds no matrices and writes only 48-byte instances. Materials are glTF PBR metallic-roughness (vertex material index →
-// material table in the upload ring → bindless textures). Lighting: sun (1~2 shadow cascades, drawn first by VSShadow/PSShadow) + point lights (up to 8 per object chosen by the CPU, shadows only from lights with a tile in the local shadow atlas)
+// material table in the upload ring → bindless textures). Lighting: sun (1~4 shadow cascades, drawn first by VSShadow/PSShadow) + point lights (up to 8 per object chosen by the CPU, shadows only from lights with a tile in the local shadow atlas)
 // + ambient (SH of the sky HDRI, or a hemisphere gradient without one) + exponential fog.
 // With a sky HDRI, VSSky/PSSky draw the skybox before 3D, and reflections read the baked cube (mip = roughness).
 // With reflection probes, the vertex shader picks the one probe whose influence box contains the instance position and whose center is closest, and reads that cube instead of the sky reflection.
@@ -43,7 +43,7 @@ struct Instance // 64 bytes (render::InstanceData)
     uint prevRotation; // 10:10:10 snorm xyz (render::packRotation)
 };
 
-struct FrameConstants // 880 bytes (Renderer.cpp FrameConstants)
+struct FrameConstants // 1056 bytes (Renderer.cpp FrameConstants)
 {
     float4x4 viewProj;
     float4 cameraPos;
@@ -57,12 +57,12 @@ struct FrameConstants // 880 bytes (Renderer.cpp FrameConstants)
     float4 wind;        // xy = horizontal direction (world xz), z = strength, w = view time (seconds)
     uint4 style;        // x = toon ramp texture (bindless), y = hatch spacing in pixels (float bits), z = hatch strength (0 = off), w = hatch threshold
     float4x4 invViewProj; // skybox: screen → world
-    uint4 env;          // x = sky cube, y = reflection cube (g_cubes), z = reflection mip count, w = present
+    uint4 env;          // x = sky cube, y = reflection cube (g_cubes), z = reflection mip count, w = present (1 sky HDRI, 2 procedural sky)
     float4 envParams;   // x = intensity, y = cos(rotation), z = sin(rotation)
     float4 sh[9];       // ambient SH (rgb)
     uint4 probes;       // y = reflection probe count (the CPU picks one per instance: the per-instance picks)
     uint4 lights;       // x = point light table ring offset, y = count (64-byte entries: position xyz, range, color rgb (× intensity), cookie texture, direction xyz, cone = cos(outer) | cos(inner) << 16 as 16-bit unorm, 0 = point light, shadow tile or 0xFFFFFFFF, 3 spare); z = local shadow table ring offset (96 bytes per tile: viewProj, atlas rect, params), w = local shadow atlas texture (0 = none)
-    float4x4 shadowViewProj[2]; // per cascade world → shadow clip
+    float4x4 shadowViewProj[4]; // per cascade world → shadow clip (2 and 3 are loaded from the end of the buffer)
     float4 shadowForward; // camera forward direction (cascade selection)
     float4 shadowSplits;  // x = cascade 0 end distance, y = last cascade end distance, z/w = world size of a cascade 0/1 texel
     uint4 shadow;         // x = shadow map (bindless), y = cascade count (0 = none), z = size of one cascade
@@ -79,6 +79,9 @@ struct FrameConstants // 880 bytes (Renderer.cpp FrameConstants)
     float4 waterView;     // the view's viewport in scene target pixels x, y, width, height
     uint4 water2;         // x = planar reflection texture (bindless index + 1, 0 = none)
     float4 waterPlane;    // x = mirror height, y = 1 in the mirrored pass (pixels below the height are dropped)
+    float4 shadowFar;     // x/y = cascade 1/2 end distance (3 and 4 cascades), z/w = world size of a cascade 2/3 texel
+    float4 shadowFilter;  // x = cascade blend fraction (0 = off), y = 1: the 6×6 tent filter
+    float4 sky;           // procedural sky: x = haze, y = cos(sun disk radius) (2 = no disk), z = disk brightness, w = intensity
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
@@ -167,6 +170,12 @@ FrameConstants loadFrame()
     f.waterView = loadFloat4(b, o + 832);
     f.water2 = b.Load4(o + 848);
     f.waterPlane = loadFloat4(b, o + 864);
+    [unroll] for (uint c = 0; c < 2; ++c)
+        f.shadowViewProj[2 + c] = float4x4(loadFloat4(b, o + 880 + c * 64), loadFloat4(b, o + 896 + c * 64), loadFloat4(b, o + 912 + c * 64),
+                                           loadFloat4(b, o + 928 + c * 64));
+    f.shadowFar = loadFloat4(b, o + 1008);
+    f.shadowFilter = loadFloat4(b, o + 1024);
+    f.sky = loadFloat4(b, o + 1040);
     return f;
 }
 
@@ -561,7 +570,43 @@ float3 evalSh(FrameConstants f, float3 n)
     return max(c, 0.0);
 }
 
-// Ambient: SH of the HDRI, or a sky/ground hemisphere gradient without one
+// ---- Procedural sky: the same math as src/mkrender/Sky.cpp (which gives its SH), change both together
+float skyAirMass(float y)
+{
+    float h = max(y, 0.0);
+    return 1.0 / (h + 0.025 * exp(-11.0 * h));
+}
+
+// The sky's light from a unit direction, without the sun disk
+float3 skyRadiance(FrameConstants f, float3 d)
+{
+    float3 sun = f.sunDir.xyz;
+    float day = smoothstep(-0.12, 0.08, sun.y), intensity = f.sky.w;
+    float mie = 0.025 * f.sky.x;
+    float c = clamp(dot(d, sun), -1.0, 1.0);
+    float phaseR = 3.0 / (16.0 * 3.14159265) * (1.0 + c * c);
+    float phaseM = (1.0 - 0.76 * 0.76) / (4.0 * 3.14159265 * pow(1.0 + 0.76 * 0.76 - 2.0 * 0.76 * c, 1.5));
+    float mv = skyAirMass(d.y), ms = skyAirMass(sun.y);
+    float3 rayleigh = float3(0.046, 0.108, 0.264);
+    float3 tau = rayleigh + mie * 1.1;
+    float3 path = abs(mv - ms) < 0.01 ? mv * tau * exp(-tau * ms) : (exp(-tau * ms) - exp(-tau * mv)) * mv / (mv - ms);
+    float3 above = f.sunColor.rgb * 30.0 * path * (rayleigh * phaseR + mie * phaseM) / tau * day * intensity + float3(0.002, 0.003, 0.006) * intensity;
+    if (d.y >= 0.0)
+        return above;
+    return lerp(above, f.groundColor.rgb * (max(day, 0.02) * intensity), smoothstep(0.0, 0.03, -d.y));
+}
+
+// The sun's disk, dimmed and reddened by the air in front of it; only above the horizon
+float3 skySunDisk(FrameConstants f, float3 d)
+{
+    float inside = smoothstep(f.sky.y - (1.0 - f.sky.y) * 0.15, f.sky.y + (1.0 - f.sky.y) * 0.15, dot(d, f.sunDir.xyz));
+    if (f.sky.y > 1.0 || inside <= 0.0 || d.y < 0.0)
+        return float3(0.0, 0.0, 0.0);
+    float3 tau = float3(0.046, 0.108, 0.264) + 0.025 * f.sky.x * 1.1;
+    return f.sunColor.rgb * exp(-tau * skyAirMass(f.sunDir.y)) * (f.sky.z * f.sky.w * inside);
+}
+
+// Ambient: SH of the HDRI or the procedural sky, or a sky/ground hemisphere gradient without either
 float3 ambientLight(FrameConstants f, float3 n)
 {
     if (f.env.w != 0)
@@ -628,6 +673,8 @@ float3 reflection(FrameConstants f, float3 r, float roughness, uint probe)
         float probeMips = float(max((probe - 1) >> 24, 1u) - 1);
         return mkSampleCubeLevel(cube, g_linearClamp, r, roughness * probeMips).rgb;
     }
+    if (f.env.w == 2) // procedural sky: sharp where smooth, toward the light on a surface facing that way where rough (the sun's highlight is the sun light's)
+        return lerp(skyRadiance(f, r), evalSh(f, r), saturate(roughness * 1.5));
     float mips = float(max(f.env.z, 1u) - 1);
     return mkSampleCubeLevel(f.env.y, g_linearClamp, envDirection(f, r), roughness * mips).rgb * f.envParams.x;
 }
@@ -879,24 +926,21 @@ float3 pointLights(FrameConstants f, uint2 lights, float2 fragXY, float3 worldPo
 }
 
 // Sun shadow (0 = shade, 1 = lit). Cascade chosen by distance along camera forward; pushed 1.5 texels along the normal to prevent self-shadow acne.
-// Filtered read: four Gathers (4×4 texels) compared with bilinear weights and averaged (reversed-Z: closer to the light = larger depth)
-float sunShadow(FrameConstants f, float3 worldPos, float3 n)
+// Filtered read: four Gathers (4×4 texels) compared with bilinear weights and averaged, or nine with a tent weight (ShadowSettings::smoothFilter)
+// (reversed-Z: closer to the light = larger depth)
+float cascadeShadow(FrameConstants f, uint c, float3 worldPos, float3 n)
 {
-    if (f.shadow.y == 0)
-        return 1.0;
-    float viewDepth = dot(worldPos - f.shadowOrigin.xyz, f.shadowForward.xyz);
-    if (viewDepth >= f.shadowSplits.y)
-        return 1.0;
-    uint c = (viewDepth < f.shadowSplits.x || f.shadow.y == 1) ? 0 : 1;
-    float texelWorld = c == 0 ? f.shadowSplits.z : f.shadowSplits.w;
-    float3 p = worldPos + n * (texelWorld * 1.5);
+    float texelWorld = c == 0 ? f.shadowSplits.z : c == 1 ? f.shadowSplits.w : c == 2 ? f.shadowFar.z : f.shadowFar.w;
+    bool smoothed = f.shadowFilter.y > 0.0;
+    float3 p = worldPos + n * (texelWorld * (smoothed && asfloat(f.shadow.w) <= 0.0 ? 2.0 : 1.5));
     float4 clip = mul(float4(p, 1.0), f.shadowViewProj[c]);
     float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
     float size = float(f.shadow.z);
-    if (any(uv < 2.0 / size) || any(uv > 1.0 - 2.0 / size))
+    float edge = smoothed ? 3.0 : 2.0; // how far the filter reads, in texels
+    if (any(uv < edge / size) || any(uv > 1.0 - edge / size))
         return 1.0;
-    float2 dims = float2(size * float(f.shadow.y), size);
-    float2 texel = (float2(uv.x + float(c), uv.y) * float2(size, size)) - 0.5; // atlas pixels (relative to texel center)
+    float2 dims = float2(size * float(min(f.shadow.y, 2u)), size * float((f.shadow.y + 1u) / 2u));
+    float2 texel = ((uv + float2(float(c & 1u), float(c >> 1u))) * size) - 0.5; // atlas pixels (relative to texel center)
     float receiver = clip.z + 0.0002;
     float tanSun = asfloat(f.shadow.w);
     if (tanSun > 0.0)
@@ -937,10 +981,22 @@ float sunShadow(FrameConstants f, float3 worldPos, float3 n)
             float4 s = mkShadowGather(f.shadow.x, (base + 1.0) / dims, receiver);
             lit += lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y);
         }
-        float fadeSoft = saturate((f.shadowSplits.y - viewDepth) / (f.shadowSplits.y * 0.1));
-        return lerp(1.0, lit / 8.0, fadeSoft);
+        return lit / 8.0;
     }
     float lit = 0.0;
+    if (smoothed)
+    {
+        // Nine bilinear taps two texels apart, weighted 1 2 1 in each direction
+        [unroll] for (int y = -1; y <= 1; ++y)
+            [unroll] for (int x = -1; x <= 1; ++x)
+            {
+                float2 t = texel + float2(x, y) * 2.0;
+                float2 base = floor(t), w = t - base;
+                float4 s = mkShadowGather(f.shadow.x, (base + 1.0) / dims, receiver);
+                lit += lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y) * float((2 - abs(x)) * (2 - abs(y)));
+            }
+        return lit / 16.0;
+    }
     [unroll] for (uint i = 0; i < 4; ++i)
     {
         float2 offset = float2((i & 1u) ? 1.0 : -1.0, (i & 2u) ? 1.0 : -1.0);
@@ -949,7 +1005,43 @@ float sunShadow(FrameConstants f, float3 worldPos, float3 n)
         float4 s = mkShadowGather(f.shadow.x, (base + 1.0) / dims, receiver); // (0,1) (1,1) (1,0) (0,0)
         lit += lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y);
     }
-    lit *= 0.25;
+    return lit * 0.25;
+}
+
+// Where cascade c ends, along camera forward
+float cascadeEnd(FrameConstants f, uint c)
+{
+    if (c + 1 >= f.shadow.y)
+        return f.shadowSplits.y;
+    return c == 0 ? f.shadowSplits.x : (c == 1 ? f.shadowFar.x : f.shadowFar.y);
+}
+
+uint cascadeFor(FrameConstants f, float viewDepth)
+{
+    uint c = 0;
+    [unroll] for (uint i = 0; i < 3; ++i)
+        if (c + 1 < f.shadow.y && viewDepth >= cascadeEnd(f, c))
+            ++c;
+    return c;
+}
+
+float sunShadow(FrameConstants f, float3 worldPos, float3 n)
+{
+    if (f.shadow.y == 0)
+        return 1.0;
+    float viewDepth = dot(worldPos - f.shadowOrigin.xyz, f.shadowForward.xyz);
+    if (viewDepth >= f.shadowSplits.y)
+        return 1.0;
+    uint c = cascadeFor(f, viewDepth);
+    float lit = cascadeShadow(f, c, worldPos, n);
+    if (f.shadowFilter.x > 0.0 && c + 1 < f.shadow.y) // crossfade into the next cascade over the end of this one
+    {
+        float end = cascadeEnd(f, c);
+        float band = (end - (c == 0 ? 0.0 : cascadeEnd(f, c - 1))) * f.shadowFilter.x;
+        float t = saturate((viewDepth - (end - band)) / band);
+        if (t > 0.0)
+            lit = lerp(lit, cascadeShadow(f, c + 1, worldPos, n), t);
+    }
     float fade = saturate((f.shadowSplits.y - viewDepth) / (f.shadowSplits.y * 0.1)); // fades over the last 10%
     return lerp(1.0, lit, fade);
 }
@@ -965,15 +1057,15 @@ float3 heatRamp(float t)
     return lerp(c, float3(0.95, 0.15, 0.1), saturate(t - 3.0));
 }
 
-// The cascade sunShadow reads for this pixel: 0 or 1, 2 beyond the shadow distance or with shadows off
+// The cascade sunShadow reads for this pixel: 0..3, 4 beyond the shadow distance or with shadows off
 uint shadowCascadeAt(FrameConstants f, float3 worldPos)
 {
     if (f.shadow.y == 0)
-        return 2;
+        return 4;
     float viewDepth = dot(worldPos - f.shadowOrigin.xyz, f.shadowForward.xyz);
     if (viewDepth >= f.shadowSplits.y)
-        return 2;
-    return (viewDepth < f.shadowSplits.x || f.shadow.y == 1) ? 0 : 1;
+        return 4;
+    return cascadeFor(f, viewDepth);
 }
 #endif
 
@@ -1403,10 +1495,12 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
             return float4(metallic.xxx, 1.0);
         return float4(emissive, 1.0);
     }
-    if (pc.debugView == 13) // shadow cascades: 0 green, 1 yellow, none gray
+    if (pc.debugView == 13) // shadow cascades: 0 green, 1 yellow, 2 orange, 3 blue, none gray
     {
         uint c = shadowCascadeAt(frame, input.worldPos);
         float3 tint = c == 0 ? float3(0.2, 0.8, 0.25) : (c == 1 ? float3(0.95, 0.8, 0.15) : float3(0.5, 0.5, 0.5));
+        if (c == 2 || c == 3)
+            tint = c == 2 ? float3(0.95, 0.45, 0.15) : float3(0.25, 0.45, 0.95);
         return float4(tint * (0.35 + 0.65 * halfLambert), 1.0);
     }
     if (pc.debugView == 16) // Forward+ light clusters: lights in this pixel's cluster, blue (1) to red (all kept), magenta where lights were dropped, gray = off
@@ -1925,7 +2019,7 @@ void PSShadow(VSOutput input)
 }
 
 // Skybox: one fullscreen triangle (no vertex buffer). Drawn before 3D without depth; 3D covers it. Doesn't get fog
-// Without a sky HDRI it's a gradient of the scene's fog and sky colors
+// Without a sky HDRI it's the procedural sky, or a gradient of the scene's fog and sky colors
 struct SkyOutput
 {
     float4 position : SV_Position;
@@ -1947,7 +2041,9 @@ float4 PSSky(SkyOutput input) : SV_Target
     float4 world = mul(float4(input.clip, 1.0, 1.0), frame.invViewProj); // near plane (reversed-Z)
     float3 d = normalize(world.xyz / world.w - frame.cameraPos.xyz);
     float3 color;
-    if (frame.env.w != 0)
+    if (frame.env.w == 2)
+        color = skyRadiance(frame, d) + skySunDisk(frame, d);
+    else if (frame.env.w != 0)
         color = mkSampleCubeLevel(frame.env.x, g_linearClamp, envDirection(frame, d), 0).rgb * frame.envParams.x;
     else // no HDRI: fog color at the horizon (where fogged 3D meets it) up to the sky color overhead
         color = lerp(frame.fogColor.rgb, frame.skyColor.rgb, sqrt(saturate(d.y)));

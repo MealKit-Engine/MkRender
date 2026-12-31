@@ -8,10 +8,12 @@
 #include "ProjectLook.h"
 #include "CoeditLink.h"
 #include "ComposeFile.h"
+#include "Measure.h"
 #include "SceneEdit.h"
 #include "SceneFile.h"
 #include "SceneFilter.h"
 #include "Strings.h"
+#include "TerrainTools.h"
 #include "Prefab.h"
 #include "ViewTools.h"
 
@@ -351,6 +353,9 @@ private:
     void drawAnimation();
     void loadAnimFiles();
     bool writeAnimFile(const std::string& path, const std::string& text);
+    bool animShownPose(const Entity& e, const ModelEntry& model, std::vector<JointPose>& out) const; // the window's moment of this entity
+    void drawAnimStates(const ModelEntry& model);
+    void drawAnimJoints(const Entity& e, const ModelEntry& model);
     struct AnimView {
         u32 entity = 0;          // posed by the window while it is open, 0: none
         std::string clip;
@@ -359,6 +364,11 @@ private:
         int event = -1;          // picked, index into `events` of the window's state
         std::string state;       // "file state"
         char name[64] = "";      // of the picked or the next event
+        bool states = false, joints = false; // the state preview instead of a clip; joints drawn on the posed character
+        std::string set, stateName; // the previewed file and its state
+        AnimPreview preview;
+        std::map<std::string, float> params; // the blend parameters' sliders
+        std::vector<AnimFileState> shown;    // the previewed file's states
     } m_anim;
     struct AnimFile {
         std::string path, text;
@@ -418,6 +428,11 @@ private:
     void assetsRenamed(const mkcontract::AssetRename& done); // reads what is open here again
     void undoAssetRename();
     void drawAddMenu(const Vec3* at = nullptr); // at: where the new object goes (the view centre without it)
+    void drawBlockoutMenu(const Vec3* at);      // stairs and rooms of solid boxes
+    void addBlockout(std::vector<Entity> boxes);
+    BlockoutStairs m_stairs;
+    BlockoutRoom m_room;
+    bool m_showCollision = false; // the edges of what the game collides with: solid objects' boxes
     void openSceneDialog();
     void openProjectDialog();
     void takePick(mkkit::ProjectPick pick); // from the start screen or the project menu
@@ -448,7 +463,7 @@ private:
     // as its animation shows it now, else its box
     f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false, Vec3* normal = nullptr); // normal: of the surface, towards the eye
     const std::vector<BoneMatrix>& posePalette(const Entity& e, const ModelEntry& model); // the skin as drawn now
-    bool raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance); // nearest solid surface (not markers, areas, scatter, sprites)
+    bool raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance, Vec3* normal = nullptr); // nearest solid surface (not markers, areas, scatter, sprites)
 
     // Brushes (a selected terrain or scatter layer with the brush on): terrain raise/lower/flatten/smooth into its 16-bit PNG,
     // scatter paint/erase into its .scatter file; both saved with the scene, a stroke is one undo step
@@ -456,6 +471,12 @@ private:
     bool brushInput(bool free); // true: the mouse belongs to the brush this frame
     void drawBrushInspector(Entity& e);
     void drawBrushOutline(const Heightmap* map, Vec3 center, Vec3 size, u32 color);
+    // AppTerrain.cpp
+    SampleRect terrainBrushStep(Heightmap& map, const Transform& w, f32 dt); // the picked height brush, one update
+    void placeStamp(Heightmap& map, const std::string& path, const Transform& w, bool inverted);
+    void drawStampSettings();
+    void drawScatterLimits();
+    void drawScatterReadout(u32 layerId);
 
     // Sprites (inspector): image picker, a sheet slicer over a picture of the whole image (click a cell), pivot presets
     void drawSpriteInspector(Entity& e);
@@ -714,6 +735,11 @@ private:
     bool m_brushOn = false;
     int m_brush = 0; // TerrainBrush, or kBrushPaintLayer
     static constexpr int kBrushPaintLayer = 5;
+    static constexpr int kBrushErode = 6, kBrushStamp = 7; // editor only, not TerrainBrush values
+    StampShape m_stampShape = StampShape::Hill;
+    f32 m_stampHeight = 2.0f;
+    u64 m_erodeSeed = 1;
+    ScatterLimits m_scatterLimits; // brush settings, not saved in the scene
     int m_paintLayer = 1; // splat layer the paint brush adds (0..3)
     TerrainLook terrainLook(const Entity& e) const; // the terrain object's look fields
     f32 m_brushRadius = 4.0f, m_brushStrength = 0.5f;
@@ -759,6 +785,33 @@ private:
     bool m_quitConfirmed = false;
     std::string m_pending;
     mkkit::FileDialog m_sceneDialog, m_projectDialog, m_saveDialog;
+
+    // ---- Measuring and capture (AppCapture.cpp, Measure.h)
+    GpuHistory m_gpuHistory;
+    bool m_gpuPaused = false;
+    bool m_gpuSeriesOff[GpuHistory::kSeries] = {};
+    u32 m_gpuSkip = 10; // frames not recorded: at the start (pipelines are built) and after a capture (its times come late)
+    void recordGpuTimes();
+    void drawGpuGraph(); // in the Stats window
+    struct CaptureRun {
+        bool active = false, turntable = false;
+        u32 index = 0, count = 1, viewWidth = 0, viewHeight = 0;
+        PictureSize size;
+        std::string target;             // the PNG, or the turntable's folder
+        Vec3 center;                    // turntable: what is circled, and from where
+        Orbit orbit;
+        Vec3 pivot;                     // the camera as it was
+        f32 yaw = 0.0f, pitch = 0.0f, distance = 0.0f;
+    } m_capture;
+    bool m_showCapture = false;
+    int m_captureWidth = 0, m_captureFrames = 36; // width 0: twice the view's, set when the window first shows
+    u32 pictureMaxScale() const;
+    const char* captureWhyNot() const; // nullptr: pictures can be taken
+    void startCapture(bool turntable);
+    void endCapture();
+    bool prepareCapture(); // fill(): true when this frame is a picture (camera set, no selection highlight)
+    void takePicture(const Image& image);
+    void drawCaptureWindow();
 };
 
 } // namespace mkrender::tool

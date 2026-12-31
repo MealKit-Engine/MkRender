@@ -316,7 +316,8 @@ void App::fill(DrawList& list) {
         const Transform w = worldTransform(m_scene, e);
         m_probeList.push_back({w.position, Vec3{std::fabs(w.scale.x), std::fabs(w.scale.y), std::fabs(w.scale.z)} * 0.5f, g.id});
     }
-    addScene(list);
+    if (prepareCapture()) fillScene(list, false, false); // a picture: without the selection highlight
+    else addScene(list);
     if (m_showThumbs) prepareThumbnail();
     prepareSheet();
     prepareLookDev(m_lastDt);
@@ -461,12 +462,10 @@ void App::prepareThumbnail() {
 
 // The "anim" field: "<clip> [offset seconds]", looping (render::addModel); no clip = rest pose
 const std::vector<BoneMatrix>& App::posePalette(const Entity& e, const ModelEntry& model) {
-    if (m_showAnim && e.id == m_anim.entity) // the Animation window shows its own moment
-        if (const AnimationClip* shown = findClip(model.clips, m_anim.clip)) {
-            samplePose(model.skeleton, *shown, m_anim.time, false, m_pose);
-            skinPalette(model.skeleton, m_pose, m_palette);
-            return m_palette;
-        }
+    if (animShownPose(e, model, m_pose)) { // the Animation window shows its own moment
+        skinPalette(model.skeleton, m_pose, m_palette);
+        return m_palette;
+    }
     const std::string anim = e.field("anim");
     const size_t space = anim.find(' ');
     const AnimationClip* clip = anim.empty() ? nullptr : findClip(model.clips, anim.substr(0, space));
@@ -658,8 +657,9 @@ void App::saveScreenshot(const std::string& path, bool withUi) {
 void App::afterFrame() { m_hideUiThisFrame = false; }
 
 void App::frame(f64 dt) {
-    m_time += dt;
+    if (!(m_capture.active && m_capture.turntable)) m_time += dt; // a turntable is of one moment
     m_lastDt = dt;
+    recordGpuTimes();
     if (m_view2d) m_yaw = m_pitch = 0.0f;
     m_fps = m_fps <= 0.0f ? 60.0f : m_fps * 0.95f + 0.05f / static_cast<f32>(std::max(dt, 1e-4));
     ImGuizmo::BeginFrame();
@@ -747,6 +747,7 @@ void App::frame(f64 dt) {
     }
     drawAssetRename();
     drawSaveDialog();
+    drawCaptureWindow();
     keepUnsaved();
     std::function<void()> baking;
     if (bakingProbes())

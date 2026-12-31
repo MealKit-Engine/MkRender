@@ -157,4 +157,49 @@ void SideView::zoom(const SideAxes& axes, f32 factor, f32 sx, f32 sy) {
     center += before - unproject(axes, sx, sy);
 }
 
+namespace {
+
+Entity block(const char* folder, std::string name, Vec3 center, Vec3 size) {
+    Entity e;
+    e.kind = kKindSolid;
+    e.name = std::move(name);
+    e.folder = folder;
+    e.position = center;
+    e.scale = size;
+    return e;
+}
+
+} // namespace
+
+std::vector<Entity> blockoutStairs(Vec3 at, const BlockoutStairs& s) {
+    std::vector<Entity> out;
+    const int steps = std::clamp(s.steps, 1, 100);
+    const float width = std::max(s.width, 0.1f), rise = std::max(s.rise, 0.02f), run = std::max(s.run, 0.02f);
+    for (int i = 0; i < steps; ++i) { // each a box down to the floor, so nothing hangs in the air
+        const float height = rise * static_cast<float>(i + 1), z = (static_cast<float>(i) - static_cast<float>(steps - 1) * 0.5f) * run;
+        out.push_back(block("Stairs", "Step " + std::to_string(i + 1), at + Vec3{0.0f, height * 0.5f, z}, {width, height, run}));
+    }
+    return out;
+}
+
+std::vector<Entity> blockoutRoom(Vec3 at, const BlockoutRoom& r) {
+    const float t = std::clamp(r.wall, 0.02f, 2.0f), w = std::max(r.width, t * 4.0f), d = std::max(r.depth, t * 4.0f), h = std::max(r.height, 0.5f);
+    std::vector<Entity> out;
+    const auto add = [&](const char* name, Vec3 center, Vec3 size) { out.push_back(block("Room", name, at + center, size)); };
+    add("Floor", {0.0f, -t * 0.5f, 0.0f}, {w, t, d}); // its top is the floor `at` names
+    add("Wall +z", {0.0f, h * 0.5f, (d - t) * 0.5f}, {w, h, t});
+    add("Wall -x", {-(w - t) * 0.5f, h * 0.5f, 0.0f}, {t, h, d - 2.0f * t});
+    add("Wall +x", {(w - t) * 0.5f, h * 0.5f, 0.0f}, {t, h, d - 2.0f * t});
+    const float front = -(d - t) * 0.5f, doorWidth = std::min(1.2f, w - 2.0f * t), doorHeight = std::min(2.2f, h);
+    if (!r.door) {
+        add("Wall -z", {0.0f, h * 0.5f, front}, {w, h, t});
+        return out;
+    }
+    const float side = (w - doorWidth) * 0.5f;
+    add("Wall -z left", {-(doorWidth + side) * 0.5f, h * 0.5f, front}, {side, h, t});
+    add("Wall -z right", {(doorWidth + side) * 0.5f, h * 0.5f, front}, {side, h, t});
+    if (h > doorHeight + 0.01f) add("Over the door", {0.0f, (h + doorHeight) * 0.5f, front}, {doorWidth, h - doorHeight, t});
+    return out;
+}
+
 } // namespace mkrender::tool

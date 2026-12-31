@@ -773,6 +773,7 @@ void App::drawStats() {
         if (s.gpuValid) ImGui::TextWrapped(tr("GPU %.2f ms (opaque %.2f, shadow %.2f, post %.2f)"), s.gpuFrameMs, s.gpuPassMs[0], s.gpuPassMs[1], s.gpuPassMs[2]);
         bool vsync = m_renderer->vsync();
         if (checkbox(tr("VSync"), &vsync)) m_renderer->setVsync(vsync);
+        drawGpuGraph();
         form::section(tr("Log"));
         if (ImGui::BeginChild("log", {0, 0}, ImGuiChildFlags_Borders)) {
             ImGui::PushTextWrapPos(0.0f);
@@ -804,6 +805,9 @@ void App::drawOverlay() {
         }
     };
     const ImU32 selectedColor = IM_COL32(255, 200, 60, 255);
+    if (m_showCollision)
+        for (const Entity& e : m_scene.entities)
+            if (e.is(kKindSolid) && !isHidden(e)) boxLines(worldTransform(m_scene, e), {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, IM_COL32(90, 230, 120, 190), 1.0f);
     if (m_showGrid) { // lines on y = 0 around the pivot, every grid step, brighter every 10
         const f32 step = std::max(m_gridStep, 0.01f) * (m_distance > 400.0f * m_gridStep ? 10.0f : 1.0f);
         const int half = 40;

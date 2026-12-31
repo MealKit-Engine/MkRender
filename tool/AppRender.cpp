@@ -742,6 +742,7 @@ void App::frame(f64 dt) {
     m_matGraph.draw(*m_renderer, m_assets, m_project, m_time, m_showMatGraph);
     drawProblems();
     drawStats();
+    drawShaderCosts();
     if (!viewCovered) {
         drawOverlay();
         drawViewMode();

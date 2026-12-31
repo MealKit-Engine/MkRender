@@ -52,14 +52,40 @@ void MatCost::update(const matgraph::Graph& graph, const std::string& key, const
             if (n.kind == "output" || n.kind == "float" || n.kind == "color" || n.kind == "param_float" || n.kind == "param_color") continue;
             if (matgraph::generate(graph, "cost", code, error, nullptr, nullptr, id)) m_jobs[id] = {wrapped(code), false};
         }
-        m_instructionBudget = 300, m_sampleBudget = 4; // ProjectSettings.h defaults
-        std::ifstream in(std::filesystem::path(project) / "mealkit.project");
-        for (std::string line; std::getline(in, line);) {
-            if (line.rfind("surfaceInstructionBudget ", 0) == 0) m_instructionBudget = std::atoi(line.c_str() + 25);
-            if (line.rfind("surfaceSampleBudget ", 0) == 0) m_sampleBudget = std::atoi(line.c_str() + 20);
-        }
+        readBudgets(project);
         if (m_done.size() > 512) m_done.clear();
     }
+    step();
+}
+
+void MatCost::updateSource(const std::string& code, const std::string& project) {
+    if (code != m_key) {
+        m_key = code;
+        m_jobs.clear();
+        m_jobs[-1] = {kPlain, true};
+        m_jobs[0] = {wrapped(code), true};
+        readBudgets(project);
+    }
+    step();
+}
+
+void MatCost::readBudgets(const std::string& project) {
+    m_instructionBudget = 300, m_sampleBudget = 4; // ProjectSettings.h defaults
+    std::ifstream in(std::filesystem::path(std::u8string(project.begin(), project.end())) / "mealkit.project");
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("surfaceInstructionBudget ", 0) == 0) m_instructionBudget = std::atoi(line.c_str() + 25);
+        if (line.rfind("surfaceSampleBudget ", 0) == 0) m_sampleBudget = std::atoi(line.c_str() + 20);
+    }
+}
+
+bool MatCost::finished() const {
+    if (m_thread.joinable()) return false;
+    for (const auto& [id, job] : m_jobs)
+        if (!job.source.empty() && !m_done.count(job.source)) return false;
+    return true;
+}
+
+void MatCost::step() {
     if (m_thread.joinable()) {
         if (!m_finished) return;
         m_thread.join();

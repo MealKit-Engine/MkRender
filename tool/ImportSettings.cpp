@@ -86,6 +86,17 @@ ImportSettings parseImport(std::string_view text) {
                 if (w[1] == kKindNames[i]) out.kind = static_cast<CollisionKind>(i);
             continue; // one that can't be read is replaced by the next choice
         }
+        if (w[0] == "attach" && w.size() >= 9 && out.attach.size() < kMaxShapes) {
+            f32 n[6] = {};
+            bool good = true;
+            for (size_t i = 0; good && i < 6; ++i) good = number(w[i + 2], n[i]);
+            if (good) {
+                ImportAttach a{w[1], w[8], {n[0], n[1], n[2]}, {n[3], n[4], n[5]}};
+                for (size_t i = 9; i < w.size(); ++i) a.joint += " " + w[i];
+                out.attach.push_back(std::move(a));
+                continue;
+            }
+        }
         f32 v = 0.0f;
         const bool value = w.size() == 2 && number(w[1], v);
         if (w[0] == "scale" && value && v >= 0.001f && v <= 1000.0f) {
@@ -126,6 +137,11 @@ std::string importText(const ImportSettings& s) {
     if (s.scale != 1.0f) body += "scale", put(body, s.scale), body += '\n';
     if (!s.lods) body += "lods off\n";
     if (s.textureSize) body += "texturesize " + std::to_string(s.textureSize) + "\n";
+    for (const ImportAttach& a : s.attach) {
+        body += "attach " + a.name;
+        put(body, a.position), put(body, a.rotation);
+        body += " " + a.joint + "\n";
+    }
     for (const std::string& line : s.others) body += line + "\n";
     return body.empty() ? body : "@format import 1\n" + body;
 }

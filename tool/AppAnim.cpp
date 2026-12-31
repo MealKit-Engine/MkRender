@@ -76,6 +76,14 @@ bool App::animShownPose(const Entity& e, const ModelEntry& model, std::vector<Jo
     return clip != nullptr;
 }
 
+namespace {
+// b first, then a
+Quat combine(Quat a, Quat b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+} // namespace
+
 void App::addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model) {
     // Not in a reflection probe's picture (m_fullDetail)
     if (!m_showAnim || m_fullDetail || e.id != m_anim.entity || m_anim.holdModel.empty()) return;
@@ -88,8 +96,11 @@ void App::addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model)
     const ModelEntry& held = m_assets.model(m_anim.holdModel);
     if (!held.ok) return;
     InstanceData inst;
-    inst.position = at.position;
-    inst.rotation = at.rotation;
+    // The offset and turn in the joint's frame, as the engine's attachPlace
+    const JointPlace local = jointPlace(matrices[static_cast<size_t>(joint)], {}, {}, {1.0f, 1.0f, 1.0f});
+    const Vec3 offset = rotate(local.rotation, m_anim.holdOffset);
+    inst.position = at.position + rotate(w.rotation, {offset.x * w.scale.x, offset.y * w.scale.y, offset.z * w.scale.z});
+    inst.rotation = combine(at.rotation, fromEuler(m_anim.holdTurn));
     inst.scale = w.scale;
     if (held.skinned()) {
         std::vector<JointPose> rest;
@@ -131,7 +142,52 @@ void App::drawAnimHold(const ModelEntry& model) {
         const ModelEntry& held = m_assets.model(m_anim.holdModel);
         if (!held.ok) ImGui::TextColored(mkkit::danger(), "%s", held.error.c_str());
     }
-    ImGui::TextDisabled("%s", tr("A preview only: the engine has no attach points, so nothing is saved."));
+    form::label(tr("Offset"));
+    ImGui::DragFloat3("##holdOffset", &m_anim.holdOffset.x, 0.005f, 0.0f, 0.0f, "%.3f");
+    form::label(tr("Rotation"));
+    ImGui::DragFloat3("##holdTurn", &m_anim.holdTurn.x, 0.5f, 0.0f, 0.0f, "%.1f");
+    drawAttachPoints();
+}
+
+// The named places saved with the character's model (<model>.import): pick one to see it, or save the joint, offset and rotation above as one
+void App::drawAttachPoints() {
+    const Entity* e = m_scene.find(m_anim.entity);
+    if (!e || e->model.empty()) return;
+    const std::string model = e->model;
+    ImportView& view = importOf(model);
+    std::vector<ImportAttach>& points = view.settings.attach;
+    const auto named = std::find_if(points.begin(), points.end(), [&](const ImportAttach& p) { return p.name == m_anim.attachName; });
+    ImGui::PushID("attach");
+    ImGui::BeginDisabled(m_coedit.active()); // the others don't get the file
+    form::label(tr("Attach point"));
+    if (ImGui::BeginCombo("##saved", named != points.end() ? m_anim.attachName : tr("(none)"))) {
+        for (const ImportAttach& p : points)
+            if (ImGui::Selectable(p.name.c_str(), p.name == m_anim.attachName)) {
+                std::snprintf(m_anim.attachName, sizeof(m_anim.attachName), "%s", p.name.c_str());
+                m_anim.holdJoint = p.joint, m_anim.holdIndex = -1;
+                m_anim.holdOffset = p.position, m_anim.holdTurn = p.rotation;
+            }
+        ImGui::EndCombo();
+    }
+    form::label(tr("Name"));
+    ImGui::InputText("##name", m_anim.attachName, sizeof(m_anim.attachName), ImGuiInputTextFlags_CharsNoBlank);
+    ImGui::BeginDisabled(!m_anim.attachName[0] || m_anim.holdJoint.empty());
+    if (ImGui::Button(tr("Save attach point"))) {
+        const ImportAttach point{m_anim.attachName, m_anim.holdJoint, m_anim.holdOffset, m_anim.holdTurn};
+        if (named != points.end()) *named = point;
+        else points.push_back(point);
+        saveImport(model);
+    } else if (named != points.end()) {
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Delete attach point"))) {
+            points.erase(named);
+            saveImport(model);
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("%s", tr("Saved next to the model. Game code asks for it by name; the model held here is only a preview."));
+    ImGui::PopID();
 }
 
 // The joints of the posed character in the view, with their names: the places to attach things to

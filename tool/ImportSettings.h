@@ -19,6 +19,8 @@
 //   scale <factor>                  multiplies every length; hand-placed shapes are in the scaled space
 //   lods off                        no simpler versions for far away
 //   texturesize <pixels>            textures at most this wide and high
+//   attach <name> <x y z> <rotation x y z> <joint>   a named place on a joint where something is held (meters and degrees in the joint's frame;
+//                                                    the joint's name is the rest of the line)
 // A picture a glTF refers to can have its own "<picture>.import" with a texturesize line.
 // Lines this doesn't know are kept. No window, no GPU.
 namespace mkrender::tool {
@@ -38,12 +40,18 @@ struct ImportShape {
     Vec3 rotation;               // box, capsule: degrees
 };
 
+struct ImportAttach {
+    std::string name, joint; // name: one word
+    Vec3 position, rotation; // rotation in degrees
+};
+
 struct ImportSettings {
     CollisionKind kind = CollisionKind::Hull;
     std::vector<ImportShape> shapes;  // used when kind is Shapes
     f32 scale = 1.0f;
     bool lods = true;
     u32 textureSize = 0;              // 0: as in the file
+    std::vector<ImportAttach> attach;
     std::vector<std::string> others;  // comments and lines of other settings, written back as they are
 };
 

@@ -53,14 +53,20 @@ float sunVisibility(ByteAddressBuffer b, float3 p, float viewDepth)
     if (viewDepth >= splits.y)
         return 1.0;
     uint c = (viewDepth < splits.x || shadow.y == 1) ? 0 : 1;
-    float4x4 m = loadMatrix(b, pc.frameOffset + 496 + c * 64);
+    if (c == 1 && shadow.y > 2) // FrameConstants::shadowFar: where cascades 1 and 2 end
+    {
+        float4 far = loadFloat4(b, pc.frameOffset + 1008);
+        if (viewDepth >= far.x)
+            c = (viewDepth < far.y || shadow.y == 3) ? 2 : 3;
+    }
+    float4x4 m = loadMatrix(b, pc.frameOffset + (c < 2 ? 496 + c * 64 : 880 + (c - 2) * 64));
     float4 clip = mul(float4(p, 1.0), m);
     float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
     float size = float(shadow.z);
     if (any(uv < 1.0 / size) || any(uv > 1.0 - 1.0 / size))
         return 1.0;
-    float2 dims = float2(size * float(shadow.y), size);
-    float2 texel = float2(uv.x + float(c), uv.y) * size - 0.5;
+    float2 dims = float2(size * float(min(shadow.y, 2u)), size * float((shadow.y + 1u) / 2u));
+    float2 texel = (uv + float2(float(c & 1u), float(c >> 1u))) * size - 0.5;
     float2 base = floor(texel), w = texel - base;
     float4 s = mkShadowGather(shadow.x, (base + 1.0) / dims, clip.z + 0.0004); // (0,1) (1,1) (1,0) (0,0)
     float lit = lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y);

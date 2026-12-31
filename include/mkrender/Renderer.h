@@ -87,7 +87,7 @@ enum class DebugView : u8 {
     SunOnly,         // sun diffuse + specular with its shadow, no ambient or reflections
     AmbientOnly,     // ambient diffuse (sky/HDRI light on the surface)
     ReflectionsOnly, // environment reflection (probe/HDRI specular)
-    ShadowCascades,  // sun shadow cascade: 0 green, 1 yellow, beyond the shadow distance gray
+    ShadowCascades,  // sun shadow cascade: 0 green, 1 yellow, 2 orange, 3 blue, beyond the shadow distance gray
     MipLevel,        // mip level the base color is sampled from: blue (0) to red (5 or more)
     TexelDensity,    // base color texels per meter: blue 16 or fewer, green 256, red 4096 or more
     LightClusters,   // Forward+: point lights in the pixel's cluster, blue (1) to red (most kept), magenta where a cluster lost lights; gray without Forward+
@@ -335,18 +335,23 @@ struct ForwardPlusSettings {
     f32 zFar = 200.0f;      // view depth where the slices stop shrinking in size (meters)
 };
 
-// Sun shadows (CSM, docs/ROADMAP.md stage 2 "Shadows"): splits up to distance in front of the camera into 1~2 cascades with a size² shadow map each.
+// Sun shadows (CSM, docs/ROADMAP.md stage 2 "Shadows"): splits up to distance in front of the camera into 1~4 cascades with a size² shadow map each.
+// More cascades give sharper shadows over a longer distance, at one more depth pass and size² × 4 bytes each.
 // Spot and point lights cast shadows only when PointLight::castShadow is set and localSlots > 0 (a separate atlas, below)
 struct ShadowSettings {
     bool enabled = true;
-    u32 cascades = 2;     // 1 or 2
+    u32 cascades = 2;     // 1..4 (3 and 4 sit in a 2×2 atlas of 2 size × 2 size)
     u32 size = 1024;      // shadow map size of one cascade (512..4096)
     f32 distance = 40.0f; // shadows up to this distance (meters) from the camera (fading over the last 10%)
     u32 localSlots = 0;   // tiles of the local light shadow atlas (0 = no spot/point shadows, no cost); a spot light needs 1, a point light 6. 0..kMaxLocalShadowSlots
     u32 localSize = 512;  // size of one tile (128..2048); the atlas is 4 tiles wide. Not available on WebGPU (no shadows from local lights there)
     f32 sunSoftness = 0.0f; // soft sun shadow edges: the sun's angular radius in degrees (0 = the plain filter, about 1.5 looks soft). Penumbra grows with the distance to the blocker (PCSS), about +12 shadow reads per pixel in shadowed areas
+    // The three below are off (or unused) by default: 1 and 2 cascades look as before
+    f32 cascadeBlend = 0.0f;   // 0 = one cascade switches to the next at a line; else this fraction of each cascade's depth range crossfades into the next (0..0.5, about 0.15), one more lookup there
+    f32 splitLambda = 0.8f;    // 3 and 4 cascades only: where they split, 0 = evenly, 1 = logarithmically (short cascades near the camera). 2 cascades always split at a quarter of the distance
+    bool smoothFilter = false; // hard shadows (sunSoftness 0) read 6×6 texels with a tent weight instead of 4×4: smoother edges that crawl less, 9 gathers instead of 4
 };
-inline constexpr u32 kMaxShadowCascades = 2;
+inline constexpr u32 kMaxShadowCascades = 4;
 inline constexpr u32 kMaxLocalShadowSlots = 24;
 
 // Post-processing (shaders/Post.hlsl): the host fills in its scene environment's values.

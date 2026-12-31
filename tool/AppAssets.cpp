@@ -66,6 +66,8 @@ void App::drawLookDev() {
         form::slider("##zoom", &m_lookZoom, 0.5f, 3.0f, "%.2f");
         row(tr("Flash"));
         form::slider("##flash", &m_lookFlash, 0.0f, 1.0f, "%.2f");
+        row(tr("Glow"));
+        form::slider("##glow", &m_lookGlow, 0.0f, 1.0f, "%.2f");
         row(tr("Dissolve"));
         form::slider("##dissolve", &m_lookDissolve, 0.0f, 1.0f, "%.2f");
 
@@ -170,7 +172,7 @@ void App::prepareLookDev(f64 dt) {
         InstanceData inst;
         inst.position = rotate(spin, base);
         inst.rotation = spin;
-        inst.flags = instanceDissolve(instanceFlash(0, m_lookFlash), m_lookDissolve);
+        inst.flags = instanceDissolve(instanceFlash(instanceGlow(0, m_lookGlow), m_lookFlash), m_lookDissolve);
         m_lookOffsets.clear();
         if (m_lookApart > 0.0f && model->pieces != kNoMesh) {
             const Vec3 middle = (lo + hi) * 0.5f;

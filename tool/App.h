@@ -629,7 +629,7 @@ private:
     void drawLookCompare();        // the reference and compare switches, and A's lists
     bool drawLookSplit(ImVec2 min, f32 side); // A over the left of the picture; true: the mouse is on the divider
     void lightLook(const LookSide& side, FrameParams& frame, LightingModel& lighting);
-    f32 m_lookYaw = 0.6f, m_lookPitch = 0.25f, m_lookZoom = 1.0f, m_lookFlash = 0.0f, m_lookDissolve = 0.0f;
+    f32 m_lookYaw = 0.6f, m_lookPitch = 0.25f, m_lookZoom = 1.0f, m_lookFlash = 0.0f, m_lookDissolve = 0.0f, m_lookGlow = 0.0f;
     bool m_lookSpin = true;
     std::string m_lookShown;           // the model m_lookWeights are for
     std::vector<f32> m_lookWeights;    // per shape key

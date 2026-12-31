@@ -368,6 +368,15 @@ struct PostParams {
     f32 vignetteSmoothness = 0.5f; // start radius 0..1
     f32 grain = 0.0f;              // film grain 0..1
     f32 chromaticAberration = 0.0f; // chromatic aberration (fraction of region size, 0.01 = 1% at the edge)
+    // Automatic exposure (shaders/AutoExposure.hlsl): the renderer meters the scene and brightens or darkens it toward the level of an ordinary daylight scene, like an eye
+    // getting used to the light. exposure above stays on top of it (compensation). Main view only (every split screen view its own), not
+    // drawToTarget, and only where autoExposureSupported(). It adapts with FrameParams::time: a view starts at its target, and holds its
+    // exposure while the time stands still
+    bool autoExposure = false;
+    f32 autoExposureMin = -3.0f, autoExposureMax = 3.0f; // the automatic part stays between these (EV)
+    f32 autoExposureSpeedBright = 3.0f; // how fast it follows when the scene gets brighter (1/s: about 63% of the way in 1 / speed seconds)
+    f32 autoExposureSpeedDark = 1.0f;   // and darker
+    f32 autoExposureLow = 0.1f, autoExposureHigh = 0.9f; // meters only between these shares of the picture, from dark to bright (0..1)
 };
 
 // Player settings: disabling effects, brightness, color blindness correction. Applied before scene values
@@ -558,7 +567,7 @@ inline constexpr u32 kUiMaxAtlasPages = 4;
 // Forward renderer (on top of the RHI, doesn't call graphics APIs directly). Processes 2 frames concurrently, and per-frame data
 // is written to the RHI upload ring. On integrated graphics (UMA) the upload memory is the memory the GPU reads, so there's no copy at all.
 // The pixel the inspector read (Renderer::inspectPixel). linear is the HDR scene color before post (linear, not clamped: bright lights go
-// over 1); exposure is the scale post multiplies it by (2^EV x brightness); srgb is the final output pixel (what the screen shows,
+// over 1); exposure is the scale post multiplies it by (2^EV x brightness, without PostParams::autoExposure's factor, which stays on the GPU); srgb is the final output pixel (what the screen shows,
 // including anything drawn over the scene on the main view). valid is false until a read succeeds
 struct PixelInspect {
     bool valid = false;
@@ -713,6 +722,7 @@ public:
     // and ghosts more. The velocity covers camera motion only, so objects moving on their own trail slightly. About +0.3 ms at 720p. Takes effect from the next frame
     void setTaa(bool enabled, f32 feedback = 0.9f);
     bool taaSupported() const; // same condition as softParticlesSupported()
+    bool autoExposureSupported() const; // PostParams::autoExposure: needs compute. Not on WebGPU
     // Opt-in (off by default, no cost when off): screen-space ambient occlusion (shaders/Ssao.hlsl). Keeps the scene pass's depth, then four fullscreen draws
     // (half resolution occlusion, two blurs, one multiply into the HDR scene) darken creases and contact points. radius is in world units, strength scales the
     // darkening (1 = default), samples (4-16) trades noise for GPU time: about 0.06 ms per sample at 720p on integrated graphics. Main view only (offscreen targets get none). Takes effect from the next frame's scene pass. Its GPU time counts in the opaque pass

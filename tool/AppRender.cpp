@@ -666,7 +666,25 @@ void App::addScene(DrawList& list) {
             const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale, terrainLook(e));
             if (!t.error.empty()) reportProblem("Terrain " + e.name + ": " + t.error);
             inst.position = w.position;
-            for (MeshId chunk : t.chunks) list.add(chunk, inst);
+            if (!t.map) continue;
+            // Far chunks are simpler, as in the game (never in a probe's picture); those under the brush stay as picked
+            const u32 n = terrainChunks(*t.map);
+            const bool brushed = m_brushHit && e.id == m_selected && brushActive();
+            const f32 cellX = w.scale.x / static_cast<f32>(t.map->size - 1), cellZ = w.scale.z / static_cast<f32>(t.map->size - 1);
+            for (u32 chunk = 0; chunk < t.chunks.size(); ++chunk) {
+                const u32 cx = chunk % n, cz = chunk / n;
+                u32 lod = m_fullDetail || t.holed[chunk] ? 0u : pickTerrainLod(eye, w.position, w.scale, t.map->size, cx, cz);
+                if (lod && brushed) { // the brush circle's square against the chunk's
+                    const f32 x = m_brushPoint.x - (w.position.x - w.scale.x * 0.5f), z = m_brushPoint.z - (w.position.z - w.scale.z * 0.5f);
+                    const f32 wx = cellX * kTerrainChunkCells, wz = cellZ * kTerrainChunkCells;
+                    if (x + m_brushRadius >= static_cast<f32>(cx) * wx && x - m_brushRadius <= static_cast<f32>(cx + 1) * wx &&
+                        z + m_brushRadius >= static_cast<f32>(cz) * wz && z - m_brushRadius <= static_cast<f32>(cz + 1) * wz)
+                        lod = 0;
+                }
+                InstanceData piece = inst;
+                if (lodColors) piece.flags |= lod << kInstanceLodShift;
+                list.add(m_assets.terrainChunk(e.id, chunk, lod), piece);
+            }
             continue;
         }
         MeshId mesh = m_assets.box();

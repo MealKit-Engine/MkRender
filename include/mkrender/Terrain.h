@@ -60,6 +60,7 @@ u32 sampleSplatmap(const Splatmap& map, f32 u, f32 v); // bilinear at u, v in 0.
 inline constexpr u32 kTerrainChunkCells = 32;
 inline constexpr u32 kTerrainLods = 3;
 u32 terrainChunks(const Heightmap& map); // per side
+bool terrainChunkHoled(const Heightmap& map, u32 cx, u32 cz); // a hole sample in or on the edge of the chunk
 // A chunk with holes is built at full detail whatever lod says.
 // With a splat map, vertex colors are its weights and every vertex uses `material` (a kMaterialTerrain material)
 void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod, MeshData& out, const Splatmap* splat = nullptr,

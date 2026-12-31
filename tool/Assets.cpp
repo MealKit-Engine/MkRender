@@ -601,10 +601,7 @@ void Assets::createHeightmap(const std::string& path, Heightmap map) {
     ++h.generation;
 }
 
-void Assets::rebuildChunks(TerrainEntry& t, u32 x0, u32 z0, u32 x1, u32 z1) {
-    if (!t.view.map) return;
-    const u32 n = terrainChunks(*t.view.map);
-    if (t.view.chunks.size() != static_cast<size_t>(n) * n) return;
+void Assets::buildChunk(TerrainEntry& t, u32 x, u32 z, u32 lod, MeshId& id) {
     const Splatmap* splat = nullptr;
     if (t.material && !t.look.splatmap.empty()) {
         SplatFile& s = splatFile(t.look.splatmap);
@@ -613,12 +610,36 @@ void Assets::rebuildChunks(TerrainEntry& t, u32 x0, u32 z0, u32 x1, u32 z1) {
     static const Splatmap kLayer0 = flatSplatmap(2);
     if (t.material && !splat) splat = &kLayer0;
     MeshData mesh;
+    buildTerrainChunk(*t.view.map, t.size, x, z, lod, mesh, splat, static_cast<u16>(t.material));
+    if (id == kNoMesh) id = m_renderer->createMesh(mesh);
+    else m_renderer->replaceMesh(id, mesh);
+}
+
+MeshId Assets::terrainChunk(u32 entityId, u32 chunk, u32 lod) {
+    const auto it = m_terrains.find(entityId);
+    if (it == m_terrains.end() || chunk >= it->second.view.chunks.size()) return kNoMesh;
+    TerrainEntry& t = it->second;
+    if (!t.view.map || lod == 0 || t.view.holed[chunk]) return t.view.chunks[chunk];
+    lod = std::min(lod, kTerrainLods - 1);
+    const size_t i = static_cast<size_t>(chunk) * (kTerrainLods - 1) + lod - 1;
+    if (t.stale[i]) {
+        const u32 n = terrainChunks(*t.view.map);
+        buildChunk(t, chunk % n, chunk / n, lod, t.coarse[i]);
+        t.stale[i] = 0;
+    }
+    return t.coarse[i];
+}
+
+void Assets::rebuildChunks(TerrainEntry& t, u32 x0, u32 z0, u32 x1, u32 z1) {
+    if (!t.view.map) return;
+    const u32 n = terrainChunks(*t.view.map);
+    if (t.view.chunks.size() != static_cast<size_t>(n) * n) return;
     for (u32 z = z0; z <= z1; ++z)
         for (u32 x = x0; x <= x1; ++x) {
-            buildTerrainChunk(*t.view.map, t.size, x, z, 0, mesh, splat, static_cast<u16>(t.material));
-            MeshId& id = t.view.chunks[static_cast<size_t>(z) * n + x];
-            if (id == kNoMesh) id = m_renderer->createMesh(mesh);
-            else m_renderer->replaceMesh(id, mesh);
+            const size_t chunk = static_cast<size_t>(z) * n + x;
+            buildChunk(t, x, z, 0, t.view.chunks[chunk]);
+            t.view.holed[chunk] = terrainChunkHoled(*t.view.map, x, z) ? 1 : 0;
+            for (u32 l = 0; l + 1 < kTerrainLods; ++l) t.stale[chunk * (kTerrainLods - 1) + l] = 1;
         }
 }
 
@@ -871,6 +892,9 @@ const TerrainView& Assets::terrain(u32 entityId, const std::string& heightmap, V
     const u32 n = terrainChunks(*map);
     // Fewer chunks than before (a smaller map): the extra meshes stay allocated but aren't drawn
     t.view.chunks.resize(static_cast<size_t>(n) * n, kNoMesh);
+    t.view.holed.resize(t.view.chunks.size(), 0);
+    t.coarse.resize(t.view.chunks.size() * (kTerrainLods - 1), kNoMesh);
+    t.stale.resize(t.coarse.size(), 1);
     rebuildChunks(t, 0, 0, n - 1, n - 1);
     return t.view;
 }

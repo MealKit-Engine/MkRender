@@ -242,6 +242,15 @@ u32 terrainChunks(const Heightmap& map) {
     return map.valid() ? (map.size - 1 + kTerrainChunkCells - 1) / kTerrainChunkCells : 0;
 }
 
+bool terrainChunkHoled(const Heightmap& map, u32 cx, u32 cz) {
+    if (!map.valid() || !map.hasHoles()) return false;
+    const u32 cells = map.size - 1;
+    for (u32 z = cz * kTerrainChunkCells; z <= std::min((cz + 1) * kTerrainChunkCells, cells); ++z)
+        for (u32 x = cx * kTerrainChunkCells; x <= std::min((cx + 1) * kTerrainChunkCells, cells); ++x)
+            if (map.hole(x, z)) return true;
+    return false;
+}
+
 bool chunksOf(const Heightmap& map, const SampleRect& rect, u32& cx0, u32& cz0, u32& cx1, u32& cz1) {
     const u32 chunks = terrainChunks(map);
     if (rect.empty || chunks == 0) return false;
@@ -376,10 +385,7 @@ void buildTerrainChunk(const Heightmap& map, Vec3 size, u32 cx, u32 cz, u32 lod,
     if (!map.valid()) return;
     const u32 cells = map.size - 1;
     u32 step = 1u << std::min(lod, kTerrainLods - 1);
-    bool holes = false; // in this chunk
-    if (map.hasHoles())
-        for (u32 z = cz * kTerrainChunkCells; z <= std::min((cz + 1) * kTerrainChunkCells, cells) && !holes; ++z)
-            for (u32 x = cx * kTerrainChunkCells; x <= std::min((cx + 1) * kTerrainChunkCells, cells); ++x) holes = holes || map.hole(x, z);
+    const bool holes = terrainChunkHoled(map, cx, cz);
     if (holes) step = 1;
     auto axis = [&](u32 c, std::vector<u32>& list) {
         const u32 a = c * kTerrainChunkCells, b = std::min(a + kTerrainChunkCells, cells);

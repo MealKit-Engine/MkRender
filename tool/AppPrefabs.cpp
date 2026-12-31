@@ -223,7 +223,7 @@ void App::prefabMenuItems(const Entity& e) {
 
 void App::drawPrefabInspector(const Entity& e) {
     if (!e.prefab) return;
-    form::section(tr("Prefab"));
+    if (!inspectorSection("prefab", tr("Prefab"))) return;
     row(tr("File"));
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(e.prefab.file.c_str());

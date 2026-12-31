@@ -412,6 +412,7 @@ Entity App::makeEntity(const std::string& kind, const Vec3* at) {
     if (kind == kKindSpawn) e.color = rgba(255, 220, 90);
     if (kind == kKindProbe || kind == kKindReverb || kind == kKindPostArea) e.scale = {10, 5, 10};
     if (kind == kKindOccluder) e.scale = {6, 3, 0.3f};
+    if (kind == kKindDecal) e.scale = {2, 1, 2}; // lies on the ground: half a meter up and down
     if (kind == kKindWater) e.scale = {8, 2, 8};
     if (kind == kKindTerrain) e.scale = {64, 8, 64};
     return e;
@@ -706,6 +707,7 @@ void App::loadPrefs() {
         else if (key == "markers") m_showMarkers = value != "false";
         else if (key == "cameraPreview") m_showCameraPreview = value != "false";
         else if (key == "closedFolder") m_closedFolders.insert(value);
+        else if (key == "closedSection") m_closedSections.insert(value);
         else if (key == "hiddenIcon") m_hiddenIcons.insert(value);
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
         else if (key == "gameLook") m_gameLook = value != "false";
@@ -734,6 +736,7 @@ void App::savePrefs() const {
         << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false")
         << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
     for (const std::string& folder : m_closedFolders) out << "closedFolder " << folder << "\n";
+    for (const std::string& section : m_closedSections) out << "closedSection " << section << "\n";
     for (const std::string& kind : m_hiddenIcons) out << "hiddenIcon " << kind << "\n";
     for (const std::string& r : m_recent) out << "recent " << r << "\n";
 }

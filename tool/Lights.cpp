@@ -70,6 +70,27 @@ bool lightOf(const Scene& scene, const Entity& e, PointLight& out, const std::fu
     return true;
 }
 
+bool decalOf(const Scene& scene, const Entity& e, Vec3 eye, Decal& out, int& order, const std::function<u32(const std::string& image)>& picture) {
+    const std::string image = e.field("image");
+    f32 opacity = std::clamp(number(e, "opacity", 1.0f), 0.0f, 1.0f);
+    const f32 far = number(e, "fadeDistance", 0.0f);
+    const Transform w = worldTransform(scene, e);
+    if (far > 0.0f) opacity *= std::clamp((far - length(w.position - eye)) / (far * 0.2f), 0.0f, 1.0f); // over the last fifth
+    const Vec3 half = Vec3{std::fabs(w.scale.x), std::fabs(w.scale.y), std::fabs(w.scale.z)} * 0.5f;
+    if (image.empty() || opacity <= 0.0f || half.x <= 0.0f || half.y <= 0.0f || half.z <= 0.0f) return false;
+    out = {};
+    out.texture = picture(image);
+    if (!out.texture) return false;
+    u8 c[4] = {255, 255, 255, 255};
+    parseColorText(e.field("tint"), c);
+    out.position = w.position;
+    out.rotation = w.rotation;
+    out.halfExtents = half;
+    out.color = rgba(c[0], c[1], c[2], static_cast<u8>(opacity * 255.0f + 0.5f));
+    order = static_cast<int>(number(e, "order", 0.0f));
+    return true;
+}
+
 PostArea postAreaOf(const Scene& scene, const Entity& e) {
     const Transform w = worldTransform(scene, e);
     const auto on = [&](const char* key) { return e.field(key) == "true"; };

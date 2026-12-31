@@ -1,4 +1,4 @@
-// MkRender window: a model's collision shape (ImportSettings.h), in the Inspector.
+// MkRender window: a model's import settings and collision shape (ImportSettings.h), in the Inspector.
 #include "AppShared.h"
 
 #include "CollisionShape.h"
@@ -15,8 +15,14 @@ App::ImportView& App::importOf(const std::string& model) {
     if (ec) time = {};
     if (time == view.time && (time != std::filesystem::file_time_type{} || view.text.empty())) return view;
     view.time = time; // written by hand or another program meanwhile, or gone
+    const ImportSettings before = view.settings;
+    const bool first = !view.read;
     view.text = readImportText(file);
     view.settings = parseImport(view.text);
+    view.read = true;
+    // Changed since it was last looked at: the loaded model is of the old settings
+    if (!first && (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize))
+        m_reimport.insert(model);
     return view;
 }
 
@@ -30,10 +36,85 @@ void App::saveImport(const std::string& model) {
         return;
     }
     m_importUndo.emplace_back(model, view.text);
+    const ImportSettings before = parseImport(view.text);
+    if (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize)
+        m_reimport.insert(model);
     view.text = text;
     std::error_code ec;
     view.time = std::filesystem::last_write_time(pathOf(file + kImportSuffix), ec);
     if (ec) view.time = {};
+}
+
+void App::applyImportChanges() {
+    if (m_reimportAll) m_assets.reloadModels();
+    else
+        for (const std::string& model : m_reimport) m_assets.reload(model);
+    m_reimport.clear();
+    m_reimportAll = false;
+}
+
+namespace {
+
+constexpr u32 kTextureSizes[] = {0, 4096, 2048, 1024, 512, 256};
+
+// The choices of a texture size limit; true when another was picked
+bool textureSizeChoices(u32& size) {
+    bool picked = false;
+    for (const u32 choice : kTextureSizes) {
+        const std::string label = choice ? std::to_string(choice) : std::string(tr("As in the file"));
+        if (ImGui::Selectable(label.c_str(), size == choice) && size != choice) size = choice, picked = true;
+    }
+    return picked;
+}
+
+} // namespace
+
+void App::drawModelImport(const std::string& model, const ModelEntry& entry) {
+    ImportView& view = importOf(model);
+    ImportSettings& s = view.settings;
+    ImGui::PushID("import");
+    ImGui::PushID(model.c_str());
+    ImGui::BeginDisabled(m_coedit.active()); // the others don't get the file
+    bool save = false;
+    row(tr("Import scale"));
+    f32 scale = m_importScaleFor == model ? m_importScale : s.scale;
+    ImGui::DragFloat("##scale", &scale, 0.01f, 0.001f, 1000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+    ImGui::SetItemTooltip("%s", tr("Multiplies the size of the model everywhere it is used. Saved next to the model"));
+    if (ImGui::IsItemActive()) m_importScaleFor = model, m_importScale = scale; // applied when the drag ends
+    if (ImGui::IsItemDeactivatedAfterEdit() && scale != s.scale) {
+        const f32 by = scale / s.scale; // shapes placed by hand keep fitting
+        for (ImportShape& p : s.shapes) p.center = p.center * by, p.size = p.size * by, p.radius *= by, p.height *= by;
+        s.scale = scale;
+        save = true;
+    }
+    if (!ImGui::IsItemActive() && m_importScaleFor == model) m_importScaleFor.clear();
+    if (!entry.skinned()) {
+        bool lods = s.lods;
+        row(tr("Far-away versions"));
+        if (checkbox("##lods", &lods)) s.lods = lods, save = true;
+        ImGui::SetItemTooltip("%s", tr("Simpler versions of the model, drawn when it is small on screen"));
+    }
+    row(tr("Texture size"));
+    if (ImGui::BeginCombo("##texturesize", s.textureSize ? std::to_string(s.textureSize).c_str() : tr("As in the file"))) {
+        save = textureSizeChoices(s.textureSize) || save;
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("%s", tr("Larger textures of this model are used at this size: less memory"));
+    ImGui::EndDisabled();
+    if (save) saveImport(model);
+    ImGui::PopID();
+    ImGui::PopID();
+}
+
+void App::drawTextureSizeMenu(const std::string& picture) {
+    if (!ImGui::BeginMenu(tr("Texture size in models"), !m_coedit.active())) return;
+    ImportView& view = importOf(picture);
+    if (textureSizeChoices(view.settings.textureSize)) {
+        saveImport(picture);
+        m_reimport.erase(picture);
+        m_reimportAll = true;
+    }
+    ImGui::EndMenu();
 }
 
 void App::takeImportsAlong(const std::vector<mkcontract::AssetRename::Move>& moves) {
@@ -117,11 +198,12 @@ void App::drawCollisionSettings(const std::string& model, const ModelEntry& entr
     }
     if (save) saveImport(model);
     if (!m_importUndo.empty() && m_importUndo.back().first == model) {
-        if (ImGui::Button(tr("Undo collision change"))) {
+        if (ImGui::Button(tr("Undo import change"))) {
             const std::string before = m_importUndo.back().second;
             if (writeImportText(m_assets.resolve(model), before)) {
                 m_importUndo.pop_back();
                 view = {};
+                m_reimport.insert(model);
             } else say(trn("Cannot write %s"), (model + kImportSuffix).c_str());
         }
     }

@@ -28,6 +28,7 @@ inline constexpr const char* kKindOccluder = "occluder"; // solid box that hides
 inline constexpr const char* kKindWater = "water"; // water volume (engine scene::WaterFields): a box, its top face the surface
 inline constexpr const char* kKindTerrain = "terrain";
 inline constexpr const char* kKindSprite = "sprite";
+inline constexpr const char* kKindDecal = "decal"; // picture projected onto surfaces inside its box, along its y axis (engine scene::DecalFields, Lights.h)
 inline constexpr const char* kKindTilemap = "tilemap";
 inline constexpr const char* kKindPath = "path"; // ordered points an AI patrols (engine scene::PathFields: closed, points "x y z; x y z" in the object's own space)
 

@@ -86,6 +86,20 @@ ImportSettings parseImport(std::string_view text) {
                 if (w[1] == kKindNames[i]) out.kind = static_cast<CollisionKind>(i);
             continue; // one that can't be read is replaced by the next choice
         }
+        f32 v = 0.0f;
+        const bool value = w.size() == 2 && number(w[1], v);
+        if (w[0] == "scale" && value && v >= 0.001f && v <= 1000.0f) {
+            out.scale = v;
+            continue;
+        }
+        if (w[0] == "texturesize" && value && v >= 64.0f && v <= 16384.0f) {
+            out.textureSize = static_cast<u32>(v);
+            continue;
+        }
+        if (w[0] == "lods" && w.size() == 2 && (w[1] == "on" || w[1] == "off")) {
+            out.lods = w[1] == "on";
+            continue;
+        }
         ImportShape shape;
         if (out.shapes.size() < kMaxShapes && readShape(w, shape)) out.shapes.push_back(shape);
         else out.others.push_back(std::move(line));
@@ -109,6 +123,9 @@ std::string importText(const ImportSettings& s) {
     } else if (s.kind != CollisionKind::Hull) {
         body += std::string("collision ") + kKindNames[static_cast<size_t>(s.kind)] + "\n";
     }
+    if (s.scale != 1.0f) body += "scale", put(body, s.scale), body += '\n';
+    if (!s.lods) body += "lods off\n";
+    if (s.textureSize) body += "texturesize " + std::to_string(s.textureSize) + "\n";
     for (const std::string& line : s.others) body += line + "\n";
     return body.empty() ? body : "@format import 1\n" + body;
 }
@@ -123,14 +140,27 @@ bool writeImportText(const std::string& modelFile, const std::string& text) {
     const std::string file = modelFile + kImportSuffix;
     if (!text.empty()) return mkcontract::writeFile(file, text);
     std::error_code ec;
+    // Beside a cooked copy (a mod) the file stays, empty of settings: its new time is what makes the mod cook redo the model
+    if (std::filesystem::exists(mkcontract::pathOf(modelFile + ".mkmodel"), ec) && std::filesystem::exists(mkcontract::pathOf(file), ec))
+        return mkcontract::writeFile(file, "@format import 1\n");
     std::filesystem::remove(mkcontract::pathOf(file), ec);
     return !ec;
+}
+
+ImportSettings readImport(const std::string& file) { return parseImport(readImportText(file)); }
+
+u32 smallerLimit(u32 a, u32 b) { return !a ? b : !b ? a : std::min(a, b); }
+
+bool takesImport(std::string_view file) {
+    for (const char* end : {".glb", ".gltf", ".png", ".jpg", ".jpeg"})
+        if (file.ends_with(end)) return true;
+    return false;
 }
 
 std::string moveImports(const std::string& project, const std::vector<mkcontract::AssetRename::Move>& moves) {
     std::string stayed;
     for (const mkcontract::AssetRename::Move& m : moves) {
-        if (!m.from.ends_with(".glb") && !m.from.ends_with(".gltf")) continue;
+        if (!takesImport(m.from)) continue;
         const std::string from = m.from + kImportSuffix, to = m.to + kImportSuffix;
         const std::filesystem::path source = mkcontract::pathOf(mkcontract::joinPath(project, from)),
                                     target = mkcontract::pathOf(mkcontract::joinPath(project, to));

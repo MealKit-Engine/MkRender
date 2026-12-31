@@ -605,6 +605,11 @@ void App::addScene(DrawList& list) {
             continue;
         }
         if (e.is(kKindPostArea)) m_postAreas.push_back(postAreaOf(m_scene, e));
+        if (e.is(kKindOccluder)) { // as the game has it: a box larger than its wall makes things vanish here too
+            InstanceData box;
+            box.position = w.position, box.rotation = w.rotation, box.scale = w.scale;
+            list.addOccluder(box);
+        }
         if (e.is(kKindWater)) {
             const Vec3 half = Vec3{std::fabs(w.scale.x), std::fabs(w.scale.y), std::fabs(w.scale.z)} * 0.5f;
             WaterArea area;

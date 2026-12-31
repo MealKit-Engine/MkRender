@@ -18,6 +18,18 @@ void App::addSpotLight(const Vec3* at) {
     if (m_look.shadowLocalSlots == 0) say(trn("This project draws no lamp shadows: set shadowLocalSlots in its settings (mealkit.project)"));
 }
 
+void App::addAreaLight(const Vec3* at) {
+    Entity e = makeEntity(kKindPointLight, at);
+    e.name = tr("Area light");
+    e.position.y += 3.0f;
+    e.rotation = {0.70710677f, 0.0f, 0.0f, 0.70710677f}; // its +z, the side that shines, turned down
+    e.setField("intensity", "8");
+    e.setField("range", "8");
+    e.setField("areaWidth", "2");
+    e.setField("areaHeight", "1");
+    addEntity(std::move(e));
+}
+
 // ---------------------------------------------------------------- The list
 
 void App::drawLights() {
@@ -30,6 +42,8 @@ void App::drawLights() {
         if (actionButton(kIconAdd, tr("Point light"))) addEntity(kKindPointLight);
         ImGui::SameLine();
         if (actionButton(kIconAdd, tr("Spot light"))) addSpotLight();
+        ImGui::SameLine();
+        if (actionButton(kIconAdd, tr("Area light"))) addAreaLight();
         std::vector<u32> lights;
         u32 tiles = 0, shadows = 0;
         for (const Entity& e : m_scene.entities) {
@@ -44,7 +58,7 @@ void App::drawLights() {
         if (lights.size() > kMaxPointLights && m_look.forwardPlus == "Off") ImGui::TextColored(mkkit::warning(), "%s", trf("Only the first %d are drawn (forwardPlus is Off)", static_cast<int>(kMaxPointLights)).c_str());
         if (lights.empty()) mkkit::emptyState(tr("No lamps in this scene. The sun is in Environment."));
         const ImGuiTableFlags flags = ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV;
-        if (!lights.empty() && ImGui::BeginTable("lights", 9, flags)) {
+        if (!lights.empty() && ImGui::BeginTable("lights", 11, flags)) {
             const f32 em = ImGui::GetFontSize();
             ImGui::TableSetupScrollFreeze(2, 1);
             ImGui::TableSetupColumn("##see", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize, ImGui::GetFrameHeight());
@@ -54,13 +68,15 @@ void App::drawLights() {
             ImGui::TableSetupColumn(tr("Range"), ImGuiTableColumnFlags_WidthFixed, em * 4.5f);
             ImGui::TableSetupColumn(tr("Cone"), ImGuiTableColumnFlags_WidthFixed, em * 4.5f);
             ImGui::TableSetupColumn(tr("Softness"), ImGuiTableColumnFlags_WidthFixed, em * 4.5f);
+            ImGui::TableSetupColumn(tr("Width"), ImGuiTableColumnFlags_WidthFixed, em * 4.0f);
+            ImGui::TableSetupColumn(tr("Height"), ImGuiTableColumnFlags_WidthFixed, em * 4.0f);
             ImGui::TableSetupColumn(tr("Shadow"), ImGuiTableColumnFlags_WidthFixed, em * 3.5f);
             ImGui::TableSetupColumn(tr("Cookie"), ImGuiTableColumnFlags_WidthFixed, em * 8.0f);
             ImGui::TableHeadersRow();
             for (const u32 id : lights) {
                 Entity e = *m_scene.find(id); // the widgets edit this copy; update() turns what changed into edit ops
                 const Entity base = e;
-                const bool spot = isSpot(e), hidden = m_hidden.count(id) != 0;
+                const bool spot = isSpot(e), area = isAreaLight(e), hidden = m_hidden.count(id) != 0;
                 ImGui::TableNextRow();
                 ImGui::PushID(static_cast<int>(id));
                 ImGui::TableNextColumn();
@@ -88,11 +104,15 @@ void App::drawLights() {
                 };
                 number("intensity", 3.0f, 0.1f, 0.0f, 10000.0f, "%.1f");
                 number("range", 6.0f, 0.1f, 0.0f, 1000.0f, "%.1f m");
+                ImGui::BeginDisabled(area);
                 number("spotAngle", 0.0f, 0.5f, 0.0f, 88.0f, spot ? "%.0f deg" : "-");
-                if (!spot) ImGui::SetItemTooltip("%s", tr("0: a point light. An angle makes it a spot light along its +z axis"));
+                ImGui::EndDisabled();
+                if (!spot && !area) ImGui::SetItemTooltip("%s", tr("0: a point light. An angle makes it a spot light along its +z axis"));
                 ImGui::BeginDisabled(!spot);
                 number("spotSoftness", 0.3f, 0.01f, 0.0f, 1.0f, "%.2f");
                 ImGui::EndDisabled();
+                number("areaWidth", 0.0f, 0.05f, 0.0f, 100.0f, area ? "%.2f m" : "-");
+                number("areaHeight", 0.0f, 0.05f, 0.0f, 100.0f, area ? "%.2f m" : "-");
                 ImGui::TableNextColumn();
                 bool shadow = e.field("castShadow") == "true";
                 if (checkbox("##shadow", &shadow)) e.setField("castShadow", shadow ? "true" : "false");
@@ -135,6 +155,20 @@ void App::drawSpotCone(const Entity& e, unsigned color) {
             had = ok;
         }
     }
+}
+
+void App::drawAreaLight(const Entity& e, unsigned color) {
+    PointLight l;
+    if (!isAreaLight(e) || !lightOf(m_scene, e, l)) return;
+    const Vec3 x = l.areaRight * (l.areaWidth * 0.5f), y = cross(l.direction, l.areaRight) * (l.areaHeight * 0.5f);
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    const auto line = [&](Vec3 a, Vec3 b) {
+        ImVec2 p, q;
+        if (project(a, p.x, p.y) && project(b, q.x, q.y)) dl->AddLine(p, q, color, 1.5f);
+    };
+    const Vec3 corner[4] = {l.position - x - y, l.position + x - y, l.position + x + y, l.position - x + y};
+    for (int i = 0; i < 4; ++i) line(corner[i], corner[(i + 1) % 4]);
+    line(l.position, l.position + l.direction * std::max(0.5f, std::min(l.areaWidth, l.areaHeight))); // the side that shines
 }
 
 // The dot on the cone's edge: dragging it opens and closes the cone

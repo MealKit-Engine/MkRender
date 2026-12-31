@@ -281,7 +281,9 @@ private:
     // ---- Lights and the time of day (AppLights.cpp, Lights.h)
     void drawLights();
     void addSpotLight(const Vec3* at = nullptr);
+    void addAreaLight(const Vec3* at = nullptr);
     void drawSpotCone(const Entity& e, unsigned color);
+    void drawAreaLight(const Entity& e, unsigned color); // the rectangle and the way it faces
     void drawSpotHandle();
     bool m_spotDrag = false;
     void drawTimeOfDay(Environment& env);

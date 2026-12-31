@@ -411,6 +411,7 @@ Entity App::makeEntity(const std::string& kind, const Vec3* at) {
     e.fields = defaultFields(kind);
     if (kind == kKindSpawn) e.color = rgba(255, 220, 90);
     if (kind == kKindProbe || kind == kKindReverb || kind == kKindPostArea) e.scale = {10, 5, 10};
+    if (kind == kKindOccluder) e.scale = {6, 3, 0.3f};
     if (kind == kKindWater) e.scale = {8, 2, 8};
     if (kind == kKindTerrain) e.scale = {64, 8, 64};
     return e;

@@ -123,7 +123,18 @@ void testCameraView() {
     CHECK(isNear(v.eye, {0, 0, 0}) && isNear(v.forward, normalize(Vec3{0, 0.8f, 20})));
 }
 
+static void testBlockout() {
+    const auto stairs = blockoutStairs({1, 2, 3}, {.steps = 4, .width = 2.0f, .rise = 0.25f, .run = 0.5f});
+    CHECK(stairs.size() == 4 && stairs[0].folder == "Stairs" && stairs[0].kind == "solid");
+    CHECK(isNear(stairs[0].position, {1, 2.125f, 2.25f}) && isNear(stairs[3].position, {1, 2.5f, 3.75f}) && isNear(stairs[3].scale, {2, 1, 0.5f}));
+    const auto room = blockoutRoom({0, 0, 0}, {.width = 8, .depth = 6, .height = 3, .wall = 0.25f, .door = true});
+    CHECK(room.size() == 7 && isNear(room[0].position, {0, -0.125f, 0}));
+    CHECK(blockoutRoom({0, 0, 0}, {.door = false}).size() == 5);
+    CHECK(blockoutStairs({}, {.steps = -3}).size() == 1);
+}
+
 int main() {
+    testBlockout();
     testClipboard();
     testSurface();
     testSideViews();

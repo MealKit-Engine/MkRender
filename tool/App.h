@@ -13,6 +13,7 @@
 #include "SceneFile.h"
 #include "SceneFilter.h"
 #include "Strings.h"
+#include "TerrainTools.h"
 #include "Prefab.h"
 #include "ViewTools.h"
 
@@ -462,7 +463,7 @@ private:
     // as its animation shows it now, else its box
     f32 rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed = false, Vec3* normal = nullptr); // normal: of the surface, towards the eye
     const std::vector<BoneMatrix>& posePalette(const Entity& e, const ModelEntry& model); // the skin as drawn now
-    bool raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance); // nearest solid surface (not markers, areas, scatter, sprites)
+    bool raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance, Vec3* normal = nullptr); // nearest solid surface (not markers, areas, scatter, sprites)
 
     // Brushes (a selected terrain or scatter layer with the brush on): terrain raise/lower/flatten/smooth into its 16-bit PNG,
     // scatter paint/erase into its .scatter file; both saved with the scene, a stroke is one undo step
@@ -470,6 +471,12 @@ private:
     bool brushInput(bool free); // true: the mouse belongs to the brush this frame
     void drawBrushInspector(Entity& e);
     void drawBrushOutline(const Heightmap* map, Vec3 center, Vec3 size, u32 color);
+    // AppTerrain.cpp
+    SampleRect terrainBrushStep(Heightmap& map, const Transform& w, f32 dt); // the picked height brush, one update
+    void placeStamp(Heightmap& map, const std::string& path, const Transform& w, bool inverted);
+    void drawStampSettings();
+    void drawScatterLimits();
+    void drawScatterReadout(u32 layerId);
 
     // Sprites (inspector): image picker, a sheet slicer over a picture of the whole image (click a cell), pivot presets
     void drawSpriteInspector(Entity& e);
@@ -728,6 +735,11 @@ private:
     bool m_brushOn = false;
     int m_brush = 0; // TerrainBrush, or kBrushPaintLayer
     static constexpr int kBrushPaintLayer = 5;
+    static constexpr int kBrushErode = 6, kBrushStamp = 7; // editor only, not TerrainBrush values
+    StampShape m_stampShape = StampShape::Hill;
+    f32 m_stampHeight = 2.0f;
+    u64 m_erodeSeed = 1;
+    ScatterLimits m_scatterLimits; // brush settings, not saved in the scene
     int m_paintLayer = 1; // splat layer the paint brush adds (0..3)
     TerrainLook terrainLook(const Entity& e) const; // the terrain object's look fields
     f32 m_brushRadius = 4.0f, m_brushStrength = 0.5f;

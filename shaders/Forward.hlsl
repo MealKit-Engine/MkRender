@@ -663,20 +663,64 @@ float3 ambientAt(FrameConstants f, float3 worldPos, float3 n)
 }
 
 // Reflection cube (mip = roughness): the reflection probe's cube if any (world direction, scene baked brightness as is), otherwise the sky HDRI
-bool hasReflection(FrameConstants f, uint probe) { return probe != 0 || f.env.w != 0; }
+// Probe blending (Renderer::setProbeBlend): the surface being shaded, set by PSMain
+static float3 g_probePoint = 0.0;
 
-float3 reflection(FrameConstants f, float3 r, float roughness, uint probe)
+// How much of probe i the surface gets: 0 outside its box, 1 from the blend distance inward. cube = its cube + 1 | mip count << 24
+float probeWeight(FrameConstants f, uint i, out uint cube)
 {
-    if (probe != 0)
-    {
-        uint cube = (probe - 1) & 0xFFFFFFu;
-        float probeMips = float(max((probe - 1) >> 24, 1u) - 1);
-        return mkSampleCubeLevel(cube, g_linearClamp, r, roughness * probeMips).rgb;
-    }
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    uint o = f.probes.x - 1 + i * 32;
+    float4 a = loadFloat4(b, o);
+    float3 inside = loadFloat4(b, o + 16).xyz - abs(g_probePoint - a.xyz);
+    cube = asuint(a.w);
+    return saturate(min(inside.x, min(inside.y, inside.z)) / asfloat(f.probes.w));
+}
+
+bool hasReflection(FrameConstants f, uint probe)
+{
+    if (f.env.w != 0) return true;
+    if (f.probes.x == 0) return probe != 0;
+    uint cube;
+    for (uint i = 0; i < f.probes.y; ++i)
+        if (probeWeight(f, i, cube) > 0.0) return true;
+    return false;
+}
+
+float3 probeReflection(float3 r, float roughness, uint probe)
+{
+    uint cube = (probe - 1) & 0xFFFFFFu;
+    float probeMips = float(max((probe - 1) >> 24, 1u) - 1);
+    return mkSampleCubeLevel(cube, g_linearClamp, r, roughness * probeMips).rgb;
+}
+
+float3 skyReflection(FrameConstants f, float3 r, float roughness)
+{
     if (f.env.w == 2) // procedural sky: sharp where smooth, toward the light on a surface facing that way where rough (the sun's highlight is the sun light's)
         return lerp(skyRadiance(f, r), evalSh(f, r), saturate(roughness * 1.5));
     float mips = float(max(f.env.z, 1u) - 1);
     return mkSampleCubeLevel(f.env.y, g_linearClamp, envDirection(f, r), roughness * mips).rgb * f.envParams.x;
+}
+
+float3 reflection(FrameConstants f, float3 r, float roughness, uint probe)
+{
+    if (f.probes.x != 0) // every probe the surface is in, by weight; what they leave is the sky's
+    {
+        float3 sum = 0.0;
+        float total = 0.0;
+        for (uint i = 0; i < f.probes.y; ++i)
+        {
+            uint cube;
+            float w = probeWeight(f, i, cube);
+            if (w <= 0.0) continue;
+            sum += probeReflection(r, roughness, cube) * w;
+            total += w;
+        }
+        if (total < 1.0 && f.env.w != 0) return sum + skyReflection(f, r, roughness) * (1.0 - total);
+        return sum / max(total, 1.0e-4);
+    }
+    if (probe != 0) return probeReflection(r, roughness, probe);
+    return skyReflection(f, r, roughness);
 }
 
 // Shadow of a spot or point light from the local shadow atlas (Renderer::planLocalShadows): slot is the light's first tile, a point light picks one of its six cube faces by the
@@ -1381,6 +1425,8 @@ void waterSurroundings(inout FrameConstants frame, float3 p, inout float3 albedo
 float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
 {
     FrameConstants frame = loadFrame();
+    g_probePoint = input.worldPos;
+    if (frame.probes.z != 0) g_mkGradScale = asfloat(frame.probes.z);
     if (frame.waterPlane.y > 0.0 && input.worldPos.y < frame.waterPlane.x - 0.03) // the mirrored pass: only what is above the surface
         discard;
     Material mat = loadMaterial(frame, input.material);

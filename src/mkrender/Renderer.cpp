@@ -72,6 +72,7 @@
 #include "g_DofGatherPS.h"
 #include "g_DofVS.h"
 #include "g_TaaResolvePS.h"
+#include "g_TaaUpscalePS.h"
 #include "g_TaaVS.h"
 #include "g_TaaVelocityPS.h"
 #include "g_SsaoGtaoPS.h"
@@ -109,7 +110,8 @@ struct FrameConstants {
     u32 env[4];          // sky cube, reflection cube (g_cubes index), reflection mip count, present (1 sky HDRI, 2 procedural sky)
     f32 envParams[4];    // intensity, cos(rotation), sin(rotation), 0
     f32 sh[9][4];        // ambient SH (rgb, 0)
-    u32 probes[4];       // 0, reflection probe count, 0, 0 (the CPU picks a probe per instance: drawInstances)
+    u32 probes[4];       // blend table ring offset + 1 (0 = one probe per instance, picked on the CPU: drawInstances), reflection probe count,
+                         // texture gradient scale (float bits, 0 = 1: finer mips while upscaling), blend distance (float bits)
     u32 lights[4];       // point light table ring offset, count, local shadow table ring offset, local shadow atlas texture (bindless, 0 = none) (light table: 64 bytes per light: position xyz, range, color rgb, cookie texture, direction xyz, cone, shadow slot, 3 spare; shadow table: 96 bytes per tile)
     f32 shadowViewProj[2][16]; // cascades 0 and 1: world → shadow clip (row-major); 2 and 3 are at the end (shadowViewProjFar)
     f32 shadowForward[4]; // camera forward direction xyz (cascade selection: forward distance), 0
@@ -494,7 +496,7 @@ u16 toHalf(f32 v) { // 0 < v < 65504, normal values only
     return static_cast<u16>(std::clamp(exponent + 14, 1, 30) << 10 | static_cast<int>((fraction * 2.0f - 1.0f) * 1024.0f));
 }
 f32 srgbEncode(f32 v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; }
-constexpr u32 kPostToneMap = 1u, kPostFxaa = 2u, kPostDither = 4u, kPostSharpen = 8u, kPostPunchy = 16u; // Post.hlsl kPost*
+constexpr u32 kPostToneMap = 1u, kPostFxaa = 2u, kPostDither = 4u, kPostSharpen = 8u, kPostPunchy = 16u, kPostEdgeUpscale = 64u; // Post.hlsl kPost*
 constexpr u32 kLutWidth = kLutSize * kLutSize; // 32³ as a horizontal strip 1024 × 32 (32 cells per blue slice)
 
 // Color blindness correction (Fidaner-style daltonize): simulates the colors that person sees from linear RGB with Machado 2009 (severity 1.0),
@@ -678,8 +680,10 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc mbDesc;
     mkrhi::Pipeline dofCoc, dofGather; // shaders/Dof.hlsl
     mkrhi::PipelineDesc dofCocDesc, dofGatherDesc;
-    mkrhi::Pipeline taaVelocity, taaResolve; // shaders/Taa.hlsl
-    mkrhi::PipelineDesc taaVelocityDesc, taaResolveDesc;
+    mkrhi::Pipeline taaVelocity, taaResolve, taaUpscale; // shaders/Taa.hlsl
+    mkrhi::PipelineDesc taaVelocityDesc, taaResolveDesc, taaUpscaleDesc;
+    bool temporalResolved = false; // this view: the temporal upscaler wrote the display at output resolution
+    f32 probeBlend = 0.0f;         // setProbeBlend
     mkrhi::Pipeline ssaoGtao;
     mkrhi::PipelineDesc ssaoGtaoDesc;
     mkrhi::Pipeline ssaoAo, ssaoBlur, ssaoComposite; // shaders/Ssao.hlsl (the first two draw into half resolution targets, the last multiplies into the scene)
@@ -875,6 +879,7 @@ struct Renderer::Impl {
     struct ViewHistory {          // what a view keeps from its last frame (split screen: every view its own)
         u32 frame = 0;
         bool valid = false;
+        f32 layout = 1.0f; // the scale the TAA history was written at: another one starts over
         Mat4 prevVP;              // unjittered
         mkrhi::RenderTarget out[2];
         u32 write = 0;            // the out index written this frame (the other holds the history)
@@ -906,7 +911,7 @@ struct Renderer::Impl {
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
     bool waterMaterials = false; // a kMaterialWater material exists: the scene pass keeps its depth for the water's depth color and foam
-    bool keepDepth() const { return waterMaterials || softParticles || gpuParticlesAlive || decals || ssao || shafts || edge || contact || taa || dof || motionBlur || volFog || ssr; }
+    bool keepDepth() const { return waterMaterials || softParticles || gpuParticlesAlive || decals || ssao || shafts || edge || contact || taa || resolution.upscaler == Upscaler::Temporal || dof || motionBlur || volFog || ssr; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -1057,6 +1062,7 @@ struct Renderer::Impl {
             {"Ssr.hlsl", &ssrMarch, &ssrMarchDesc, "VSMain", "PSMarch", ""},
             {"Ssr.hlsl", &ssrComposite, &ssrCompositeDesc, "VSMain", "PSComposite", ""},
             {"Taa.hlsl", &taaResolve, &taaResolveDesc, "VSMain", "PSResolve", ""},
+            {"Taa.hlsl", &taaUpscale, &taaUpscaleDesc, "VSMain", "PSUpscale", ""},
             {"Ssao.hlsl", &ssaoBlur, &ssaoBlurDesc, "VSMain", "PSBlur", ""},
             {"Ssao.hlsl", &ssaoComposite, &ssaoCompositeDesc, "VSMain", "PSComposite", ""},
             {"Shafts.hlsl", &shaftMarch, &shaftMarchDesc, "VSMain", "PSMarch", ""},
@@ -1449,6 +1455,8 @@ bool Renderer::init(const RendererDesc& desc) {
     m->taaVelocityDesc = ao;
     ao.ps = {g_TaaResolvePS, sizeof(g_TaaResolvePS)};
     m->taaResolveDesc = ao;
+    ao.ps = {g_TaaUpscalePS, sizeof(g_TaaUpscalePS)};
+    m->taaUpscaleDesc = ao;
     m->taaVelocity = m->device.createPipeline(m->taaVelocityDesc);
     m->velObjDesc = m->ssaoAoDesc; // moving instances into the velocity target: the scene's vertex layout, no depth (PSVelocityObj tests against the scene depth itself)
     m->velObjDesc.vs = {g_VelocityVS, sizeof(g_VelocityVS)};
@@ -1476,6 +1484,7 @@ bool Renderer::init(const RendererDesc& desc) {
     m->ssrCompositeDesc = ao;
     m->ssrComposite = m->device.createPipeline(m->ssrCompositeDesc);
     m->taaResolve = m->device.createPipeline(m->taaResolveDesc);
+    m->taaUpscale = m->device.createPipeline(m->taaUpscaleDesc);
     ao = m->ssaoAoDesc; // the half resolution march draws into an HDR target like the AO
     ao.vs = {g_ContactShadowsVS, sizeof(g_ContactShadowsVS)};
     ao.ps = {g_ContactShadowsHalfPS, sizeof(g_ContactShadowsHalfPS)};
@@ -2540,11 +2549,15 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     FrameConstants fc{};
     Mat4 viewProj = p.viewProj; // the main view with TAA gets a sub-pixel shift of the projection (clip x += jx * w), the shadow passes and others none
     if (mainView) {
-        taaOn = taa && !photoFrame && withShadows && sceneScale >= 0.999f && debugView == DebugView::None && device.depthTextureIndex(mainChain.scene) != 0;
+        const bool temporal = resolution.upscaler == Upscaler::Temporal && taaUpscale;
+        taaOn = (temporal || (taa && (sceneScale >= 0.999f || resolution.upscaler == Upscaler::Edge))) && !photoFrame && withShadows && debugView == DebugView::None &&
+                device.depthTextureIndex(mainChain.scene) != 0;
         taaJitter[0] = taaJitter[1] = 0.0f;
         if (taaOn || motionBlur) taaCurVP = p.viewProj; // the velocity pass (TAA and motion blur) reprojects with it
         if (taaOn) {
-            const u32 index = history().frame % 8 + 1;
+            // The smaller the picture, the more jitter positions it takes to cover every output pixel
+            const u32 phases = static_cast<u32>(std::clamp(8.0f / std::max(sceneScale * sceneScale, 0.01f), 8.0f, 32.0f));
+            const u32 index = history().frame % phases + 1;
             taaJitter[0] = (halton(index, 2) - 0.5f) * 2.0f / std::max(1.0f, sceneViewport[2] * sceneScale);
             taaJitter[1] = (halton(index, 3) - 0.5f) * 2.0f / std::max(1.0f, sceneViewport[3] * sceneScale);
             for (u32 r = 0; r < 4; ++r) {
@@ -2666,6 +2679,26 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         if (probe.id && probe.id <= probes.size()) frameProbes.push_back({probe.position, probe.halfExtents, probes[probe.id - 1]});
     }
     fc.probes[1] = static_cast<u32>(frameProbes.size());
+    if (probeBlend > 0.0f && !frameProbes.empty()) { // per pixel blending reads the boxes: 32 bytes each, position, cube + 1, half extents
+        struct ProbeGpu { f32 position[3]; u32 cube; f32 halfExtents[3]; u32 pad; };
+        u64 tableOffset = 0;
+        if (u8* dst = device.allocUpload(frameProbes.size() * sizeof(ProbeGpu), kRingAlignment, &tableOffset)) {
+            for (size_t i = 0; i < frameProbes.size(); ++i) {
+                const ProbePick& probe = frameProbes[i];
+                const ProbeGpu gpu{{probe.position.x, probe.position.y, probe.position.z}, probe.cube + 1,
+                                   {probe.halfExtents.x, probe.halfExtents.y, probe.halfExtents.z}, 0};
+                std::memcpy(dst + i * sizeof(ProbeGpu), &gpu, sizeof(gpu));
+            }
+            fc.probes[0] = static_cast<u32>(tableOffset) + 1;
+            std::memcpy(&fc.probes[3], &probeBlend, sizeof(f32));
+        } else {
+            warnOverflow(frameProbes.size() * sizeof(ProbeGpu));
+        }
+    }
+    if (mainView && withShadows && resolution.upscaler != Upscaler::Bilinear && sceneScale < 0.999f) {
+        const f32 gradScale = sceneScale * (resolution.upscaler == Upscaler::Temporal && taaOn ? 0.75f : 1.0f);
+        std::memcpy(&fc.probes[2], &gradScale, sizeof(f32));
+    }
     // Forward+ only for the main view and a perspective projection (the cluster rays assume one); others keep the 8-bit per-object picks
     if (mainView) fpActive = false;
     const u32 submitted = p.lights ? p.lightCount : 0u;
@@ -2972,6 +3005,14 @@ void Renderer::setRenderScale(f32 maxScale) {
     if (m) m->resolution.maxScale = std::clamp(maxScale, 0.25f, 1.0f);
 }
 
+void Renderer::setUpscaler(Upscaler upscaler) {
+    if (m) m->resolution.upscaler = upscaler;
+}
+
+void Renderer::setProbeBlend(f32 distance) {
+    if (m) m->probeBlend = std::max(distance, 0.0f);
+}
+
 const ResolutionSettings& Renderer::resolution() const {
     static const ResolutionSettings none{};
     return m ? m->resolution : none;
@@ -2994,7 +3035,8 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
     // Scene region uv (reduced area). The uber pass reads output pixels × scale / size
     const f32 region[4] = {rect[0] * scale / w, rect[1] * scale / h, (rect[0] + std::max(1.0f, rect[2] * scale)) / w,
                            (rect[1] + std::max(1.0f, rect[3] * scale)) / h};
-    const bool sharpen = scale < 0.999f && resolution.sharpness > 0.0f;
+    const bool sharpen = (scale < 0.999f || (&chain == &mainChain && temporalResolved && sceneScale < 0.999f)) && resolution.sharpness > 0.0f;
+    const bool edgeUpscale = &chain == &mainChain && scale < 0.999f && resolution.upscaler == Upscaler::Edge;
     const bool tone = post.toneMapping;
     const bool bloom = tone && postOptions.bloom && post.bloomIntensity > 0.0f;
     const u32 lut = post.lut < luts.size() ? post.lut : 0;
@@ -3045,7 +3087,7 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
                             std::fmod(time, 64.0f), std::clamp(resolution.sharpness, 0.0f, 1.0f)};
     const bool metered = &chain == &mainChain && autoExposureOn && post.autoExposure && tone;
     const u32 flags = (tone ? kPostToneMap | kPostDither | (postOptions.antiAliasing ? kPostFxaa : 0u) | (post.punchy ? kPostPunchy : 0u) : 0u) |
-                      (sharpen ? kPostSharpen : 0u) | (metered ? kPostAutoExposure : 0u);
+                      (sharpen ? kPostSharpen : 0u) | (edgeUpscale ? kPostEdgeUpscale : 0u) | (metered ? kPostAutoExposure : 0u);
     const u32 postTextures[4] = {bloomReady ? device.textureIndex(device.renderTargetTexture(chain.bloom[0])) : kNoTexture,
                              tone && (lut != 0 || postOptions.colorBlind != ColorBlindMode::Off) ? device.textureIndex(luts[lut].texture)
                                                                                                  : kNoTexture,
@@ -3173,6 +3215,7 @@ void Renderer::Impl::resolveScene() {
     sceneResolved = true;
     mkrhi::CommandList& cmd = device.cmd();
     mainChain.display = {};
+    temporalResolved = false;
     const bool depthOk = depthTarget && depthTarget.id == mainChain.scene.id;
     const u32 w = mainChain.width, h = mainChain.height;
     // What the end of the scene does: TAA (velocity, then resolve) and depth of field (circle of confusion, then gather). The depth-reading passes of both run inside one
@@ -3211,11 +3254,17 @@ void Renderer::Impl::resolveScene() {
     resolveDof = resolveDof && dofCocTarget && dofOut;
     TaaPush taaPush;
     bool taaReady = false; // the velocity pass runs (TAA or motion blur needs it)
+    const f32 historyLayout = resolution.upscaler == Upscaler::Temporal && taaUpscale ? 1.0f : sceneScale;
+    if (resolveTaa && history().layout != historyLayout) history().valid = false, history().layout = historyLayout;
     if (resolveTaa || resolveMb) {
-        struct TaaConstants { f32 cur[16], prev[16], viewport[4]; } constants; // viewport: PSVelocityObj
+        struct TaaConstants { f32 cur[16], prev[16], viewport[4], output[4], jitter[4]; } constants{}; // viewport: PSVelocityObj, output, jitter: PSUpscale
         std::memcpy(constants.cur, taaCurVP.m, sizeof(constants.cur));
         std::memcpy(constants.prev, history().valid ? history().prevVP.m : taaCurVP.m, sizeof(constants.prev));
         for (u32 i = 0; i < 4; ++i) constants.viewport[i] = depthViewport[i];
+        for (u32 i = 0; i < 4; ++i) constants.output[i] = sceneViewport[i];
+        // Where this frame's samples sit relative to their pixel centers, in pixels of the reduced picture
+        constants.jitter[0] = -taaJitter[0] * 0.5f * depthViewport[2];
+        constants.jitter[1] = taaJitter[1] * 0.5f * depthViewport[3];
         u64 constOffset = 0;
         if (u8* cpu = device.allocUpload(sizeof(constants), kRingAlignment, &constOffset)) {
             std::memcpy(cpu, &constants, sizeof(constants));
@@ -3339,7 +3388,8 @@ void Renderer::Impl::resolveScene() {
         taaPush.textures[1] = device.textureIndex(device.renderTargetTexture(taaVel));
         cmd.beginTarget(history().out[write], nullptr, 0.0f);
         cmd.setViewport(0.0f, 0.0f, taaPush.params[2], taaPush.params[3]);
-        cmd.setPipeline(taaResolve);
+        temporalResolved = resolution.upscaler == Upscaler::Temporal && taaUpscale;
+        cmd.setPipeline(temporalResolved ? taaUpscale : taaResolve);
         cmd.useTextures({taaPush.current, taaPush.textures[0], taaPush.textures[1]});
         cmd.pushConstants(&taaPush, sizeof(taaPush));
         cmd.draw(3, 1);
@@ -3387,12 +3437,13 @@ void Renderer::Impl::resolveScene() {
     }
     PostParams post = sceneParams.post;
     if (debugView != DebugView::None) post.toneMapping = false; // view modes keep colors as is
-    meterExposure(post, sceneViewport, sceneScale);
+    const f32 displayScale = temporalResolved ? 1.0f : sceneScale; // the temporal upscaler's picture is already at output resolution
+    meterExposure(post, sceneViewport, displayScale);
     if (photoFrame && photoTarget) {
         const f32 rect[4] = {sceneViewport[0] * sceneScale, sceneViewport[1] * sceneScale, sceneViewport[2] * sceneScale, sceneViewport[3] * sceneScale};
         runPost(mainChain, post, rect, photoTarget, false, sceneParams.time, 1.0f);
     }
-    runPost(mainChain, post, sceneViewport, {}, true, sceneParams.time, sceneScale);
+    runPost(mainChain, post, sceneViewport, {}, true, sceneParams.time, displayScale);
 }
 
 mkrhi::RenderTarget Renderer::createRenderTarget(u32 width, u32 height) {

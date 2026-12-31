@@ -40,7 +40,7 @@ The user asked for MkRender to reach a commercial engine's level in three stages
 
 ### Stage 1: Godot level
 - [ ] **Editor**: import settings, a material per object (RD6); attach points saved (RD7, row first); terrain holes and more than 4 layers (RD5).
-- [ ] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling, probe blending.
+- [x] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling (edge and temporal, 0.43.0), probe blending (0.43.0).
 - Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.
 
 ### Stage 2: Unity level

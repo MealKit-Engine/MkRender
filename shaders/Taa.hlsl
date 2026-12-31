@@ -62,6 +62,80 @@ float4 PSVelocity(VSOutput input) : SV_Target
 float3 toneMap(float3 c) { return c / (1.0 + dot(c, float3(0.299, 0.587, 0.114))); }
 float3 toneUnmap(float3 c) { return c / max(1.0 - dot(c, float3(0.299, 0.587, 0.114)), 1.0e-3); }
 
+// The history read with a Catmull-Rom filter (5 bilinear reads): bilinear alone blurs a little more every frame
+float3 historySharp(float2 uv, float2 size)
+{
+    float2 pos = uv * size;
+    float2 c = floor(pos - 0.5) + 0.5;
+    float2 f = pos - c;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 p0 = (c - 1.0) / size, p3 = (c + 2.0) / size, p12 = (c + w2 / w12) / size;
+    float4 sum = float4(mkSample2D(pc.textures.x, g_linearClamp, float2(p12.x, p0.y)).rgb, 1.0) * (w12.x * w0.y);
+    sum += float4(mkSample2D(pc.textures.x, g_linearClamp, float2(p0.x, p12.y)).rgb, 1.0) * (w0.x * w12.y);
+    sum += float4(mkSample2D(pc.textures.x, g_linearClamp, p12).rgb, 1.0) * (w12.x * w12.y);
+    sum += float4(mkSample2D(pc.textures.x, g_linearClamp, float2(p3.x, p12.y)).rgb, 1.0) * (w3.x * w12.y);
+    sum += float4(mkSample2D(pc.textures.x, g_linearClamp, float2(p12.x, p3.y)).rgb, 1.0) * (w12.x * w3.y);
+    return max(sum.rgb / sum.a, 0.0);
+}
+
+// Temporal upscaling (Upscaler::Temporal): draws the whole output area from the reduced, jittered picture (pc.viewport). Each output pixel takes this frame's samples
+// by how close they landed to it and keeps the rest from the history, so over the jitter cycle every output pixel gets its own sample
+float4 PSUpscale(VSOutput input) : SV_Target
+{
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    float4 output = loadFloat4(b, pc.constOffset + 144);
+    float2 jitter = loadFloat4(b, pc.constOffset + 160).xy;
+    int2 lo = int2(pc.viewport.xy);
+    int2 hi = int2(pc.viewport.xy + pc.viewport.zw) - 1;
+    float2 uv = (input.position.xy - output.xy) / output.zw;
+    if (any(uv < 0.0) || any(uv > 1.0))
+        return float4(0.0, 0.0, 0.0, 1.0);
+    float2 at = uv * pc.viewport.zw; // the output pixel center in the reduced picture's pixels
+    int2 nearest = int2(floor(at - jitter));
+    float2 toOutput = output.zw / pc.viewport.zw;
+
+    float3 m1 = 0.0, m2 = 0.0, cur = 0.0;
+    float total = 0.0, confidence = 0.0;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            int2 k = nearest + int2(x, y);
+            float3 s = toneMap(mkLoad2D(pc.current, clamp(lo + k, lo, hi), 0).rgb);
+            float2 d = float2(k) + 0.5 + jitter - at;
+            float w = exp(-2.29 * dot(d, d));
+            float2 o = d * toOutput;
+            confidence = max(confidence, exp(-2.29 * dot(o, o)));
+            cur += s * w;
+            total += w;
+            m1 += s;
+            m2 += s * s;
+        }
+    cur /= max(total, 1.0e-5);
+    float3 mean = m1 / 9.0;
+    float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
+    float3 boxMin = mean - 1.25 * sigma, boxMax = mean + 1.25 * sigma;
+
+    float4 v = mkLoad2D(pc.textures.y, clamp(lo + int2(floor(at)), lo, hi), 0);
+    uint code = uint(v.z + 0.5);
+    float2 vel = v.xy * float2((code & 1u) ? -1.0 : 1.0, (code & 2u) ? -1.0 : 1.0) * toOutput;
+    float2 histPix = input.position.xy - vel;
+    if (pc.params.y < 0.5 || (code & 4u) || any(histPix < output.xy) || any(histPix > output.xy + output.zw))
+        return float4(toneUnmap(cur), 1.0);
+    float3 hist = toneMap(historySharp(histPix / pc.params.zw, pc.params.zw));
+    float3 clamped = clamp(hist, boxMin, boxMax);
+    float motion = saturate(length(vel) / 24.0);
+    float alpha = max((1.0 - pc.params.x) * confidence, 0.015);
+    alpha = lerp(alpha, max(alpha, 0.3), motion);
+    float3 result = lerp(clamped, cur, alpha);
+    return float4(toneUnmap(result), 1.0);
+}
+
 float4 PSResolve(VSOutput input) : SV_Target
 {
     int2 lo = int2(pc.viewport.xy);

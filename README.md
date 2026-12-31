@@ -106,6 +106,8 @@ A project's particle shader (`shaders/ParticleSurface.hlsli`, one function `surf
 
 **Attach points**: under **Hold a model at a joint** in the Animation window, set the joint, offset and rotation and **Save attach point** with a name. They are kept in the model's `.import` file; game code places things there with `asset::attachPlace`.
 
+A model or picture can be dragged from the Assets window onto the Inspector's **Model** and **Image** boxes.
+
 **Comparing objects**: **Pin** in the Inspector (or View > Compare Objects) shows up to four pinned objects side by side with the selected one. Differences are highlighted, values can be typed, and a cell's menu copies it to the selected object.
 
 **Collision shape of a model**: select an object with a model and pick **Collision** in the Inspector: convex hull, box, sphere, capsule, triangle mesh, none, or boxes, spheres and capsules placed by hand with numbers (model space meters). It is saved at once in `<model file>.import` next to the model, for every object that uses it, and renaming, moving or deleting the model in the Assets window takes that file along. The game follows it where its code makes bodies with `asset::createModelBody` (games made from the current templates do).

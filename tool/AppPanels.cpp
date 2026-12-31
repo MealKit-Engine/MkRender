@@ -488,6 +488,7 @@ void App::drawInspector() {
                         if ((s.empty() || lower(m).find(s) != std::string::npos) && ImGui::Selectable(m.c_str(), m == e.model)) e.model = m;
                     ImGui::EndCombo();
                 }
+                dropAsset(e.model, {".glb", ".gltf"});
                 if (!e.model.empty()) {
                     const ModelEntry& m = m_assets.model(e.model);
                     if (m.ok) ImGui::TextDisabled(tr("%u triangles, %u materials, %u textures"), m.triangles, m.materials, m.textures);

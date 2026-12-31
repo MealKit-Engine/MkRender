@@ -360,6 +360,21 @@ struct ShadowSettings {
 inline constexpr u32 kMaxShadowCascades = 4;
 inline constexpr u32 kMaxLocalShadowSlots = 24;
 
+// Virtual sun shadows (Renderer::setVirtualShadows): sharp sun shadows from a large virtual map of which only a few pages exist
+struct VirtualShadowSettings {
+    bool enabled = false;
+    f32 texel = 0.006f; // meters per shadow texel of the finest level; level l has texel × 2^l
+    u32 levels = 4;     // 1..6 clipmap levels: the last reaches ShadowSettings::distance, each one before half as far
+    u32 pages = 64;     // most pages kept, 1..256 (512² each: 1 MB of video memory a page). Pages once made stay until shutdown
+};
+// Of the last view drawn with virtual shadows
+struct VirtualShadowStats {
+    u32 needed = 0;   // pages the view wants
+    u32 drawn = 0;    // of them drawn this frame (the rest came from the cache)
+    u32 missing = 0;  // wanted but the pool was full
+    u32 resident = 0; // pages made so far
+};
+
 // Post-processing (shaders/Post.hlsl): the host fills in its scene environment's values.
 // View values, unrelated to determinism. The scene is drawn in HDR (linear) and one uber pass tone maps it to the back buffer
 struct PostParams {
@@ -743,6 +758,15 @@ public:
     // instance memory per frame (about 0.1 ms per 10000 instances). A mesh replaced in place under the same id isn't noticed until something else changes
     void setShadowCache(bool enabled);
     u32 shadowCacheHits() const; // atlas draws skipped since the renderer was made
+    // Opt-in (off by default, no cost when off): virtual sun shadows. The sun's map is a clipmap of levels cut into 512² pages in a grid fixed in light space; a page
+    // is made only where the view's frustum (up to ShadowSettings::distance) has something to receive a shadow, and is kept until what is inside it changes: a still
+    // scene draws no pages, a moving camera draws the newly seen ones, a moving caster the pages it touches and left. The sun turning, any material change (and, with
+    // wind or vertex shader materials, every frame) or the camera moving 50 m along the light redraws all. Pages come from the CPU's view of the frustum and the
+    // instances' bounding spheres, not from the visible pixels. The cascades are still drawn and are used where there is no page (volumetric fog and lit
+    // particles read only them), so this costs more than cascades alone when pages change; lower ShadowSettings::size to pay for it. Hard edges only (sunSoftness,
+    // smoothFilter and cascadeBlend don't apply to the pages). Off while ShadowSettings::enabled is off, at quality level 0 and on WebGPU
+    void setVirtualShadows(const VirtualShadowSettings& settings);
+    VirtualShadowStats virtualShadowStats() const;
     // Opt-in (off by default, no cost when off): depth of field (shaders/Dof.hlsl). Two fullscreen draws at the end of the main view's scene (a circle of confusion from the
     // depth, then a 16 tap disc gather), before bloom, so highlights bloom after being blurred. focusDistance (meters) is sharp; blur grows behind it up to maxBlurPx pixels
     // (at infinity) and in front of it up to the same; sharpZone (0..0.9) widens the sharp zone as a fraction of maxBlurPx. Pixels with no blur around cost two reads.

@@ -1186,6 +1186,48 @@ uint cascadeFor(FrameConstants f, float viewDepth)
     return c;
 }
 
+#ifndef MKRHI_BACKEND_WEBGPU
+// Virtual sun shadow (Renderer::setVirtualShadows, table layout: VirtualShadows.h): the finest level for this depth, else a coarser one that has a
+// page here. -1: none has, the cascades answer
+float virtualShadow(FrameConstants f, float3 worldPos, float3 n, float viewDepth)
+{
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    uint table = asuint(f.shadowFilter.z), levels = asuint(f.shadowFilter.w);
+    float4 right = loadFloat4(b, table), up = loadFloat4(b, table + 16), forward = loadFloat4(b, table + 32);
+    uint first = 0;
+    while (first + 1 < levels && viewDepth >= right.w / float(1u << (levels - 1 - first)))
+        ++first;
+    for (uint l = first; l < levels; ++l)
+    {
+        uint4 level = b.Load4(table + 48 + l * 16); // origin x, y (int), page size, texel size (m)
+        float pageWorld = asfloat(level.z), texelWorld = asfloat(level.w);
+        float3 p = worldPos + n * (texelWorld * 1.5);
+        float2 at = float2(dot(p, right.xyz), dot(p, up.xyz)) / pageWorld;
+        float2 page = floor(at);
+        int2 cell = int2(page) - int2(level.xy);
+        if (any(cell < 0) || any(cell >= 16))
+            continue;
+        uint texture = b.Load(table + 144 + (l * 256 + uint(cell.y) * 16 + uint(cell.x)) * 4); // 144 = the 6 level headers end
+        if (texture == kNoTexture)
+            continue;
+        float2 local = at - page;
+        float2 uv = (4.0 + float2(local.x, 1.0 - local.y) * 504.0) / 512.0; // the page's border: 4 of 512 texels
+        float2 texel = uv * 512.0 - 0.5;
+        float receiver = (up.w - dot(p, forward.xyz)) / forward.w + (0.005 + texelWorld * 0.5) / forward.w;
+        float lit = 0.0;
+        [unroll] for (uint i = 0; i < 4; ++i)
+        {
+            float2 t = texel + float2((i & 1u) ? 1.0 : -1.0, (i & 2u) ? 1.0 : -1.0);
+            float2 base = floor(t), w = t - base;
+            float4 s = mkShadowGather(texture, (base + 1.0) / 512.0, receiver);
+            lit += lerp(lerp(s.w, s.z, w.x), lerp(s.x, s.y, w.x), w.y);
+        }
+        return lit * 0.25;
+    }
+    return -1.0;
+}
+#endif
+
 float sunShadow(FrameConstants f, float3 worldPos, float3 n)
 {
     if (f.shadow.y == 0)
@@ -1193,6 +1235,15 @@ float sunShadow(FrameConstants f, float3 worldPos, float3 n)
     float viewDepth = dot(worldPos - f.shadowOrigin.xyz, f.shadowForward.xyz);
     if (viewDepth >= f.shadowSplits.y)
         return 1.0;
+    float fade = saturate((f.shadowSplits.y - viewDepth) / (f.shadowSplits.y * 0.1)); // fades over the last 10%
+#ifndef MKRHI_BACKEND_WEBGPU
+    if (asuint(f.shadowFilter.w) != 0u)
+    {
+        float paged = virtualShadow(f, worldPos, n, viewDepth);
+        if (paged >= 0.0)
+            return lerp(1.0, paged, fade);
+    }
+#endif
     uint c = cascadeFor(f, viewDepth);
     float lit = cascadeShadow(f, c, worldPos, n);
     if (f.shadowFilter.x > 0.0 && c + 1 < f.shadow.y) // crossfade into the next cascade over the end of this one
@@ -1203,7 +1254,6 @@ float sunShadow(FrameConstants f, float3 worldPos, float3 n)
         if (t > 0.0)
             lit = lerp(lit, cascadeShadow(f, c + 1, worldPos, n), t);
     }
-    float fade = saturate((f.shadowSplits.y - viewDepth) / (f.shadowSplits.y * 0.1)); // fades over the last 10%
     return lerp(1.0, lit, fade);
 }
 

@@ -1,4 +1,5 @@
 #include "mkrender/Renderer.h"
+#include "VirtualShadows.h"
 #include "mkrender/Sky.h"
 
 #include "mkrender/DrawList.h"
@@ -808,6 +809,9 @@ struct Renderer::Impl {
     u64 sunShadowKey = 0, localShadowKey = 0;
     f32 lastWind[4] = {};
     u32 shadowFramesSkipped = 0;
+    VirtualShadowPages vsm; // setVirtualShadows
+    FrameConstants vsmFrame{}; // the main view's constants, which the page passes copy with their own viewProj
+    void planVirtualShadows(const DrawList& list);
     // Local (spot and point) light shadows: one depth atlas 4 tiles wide, a spot light takes one tile and a point light six (the cube faces, +x -x +y -y +z -z)
     struct LocalShadow {
         Mat4 viewProj;
@@ -1225,6 +1229,7 @@ struct Renderer::Impl {
         s.vertex = vertex && ok;
         s.maxOffset = s.vertex ? std::max(vertex->maxOffset, 0.0f) : 0.0f;
         sunShadowKey = localShadowKey = 0; // cached shadow maps may show the old shape
+        vsm.invalidate();
         return ok;
     }
     bool surfaceMoves(u32 id) const { return id && id <= surfaces.size() && surfaces[id - 1]->vertex; }
@@ -1928,6 +1933,7 @@ void Renderer::beginView(const FrameParams& p) {
     if (m->photoFrame) m->sceneScale = static_cast<f32>(m->mainChain.boost);
 
     m->shadowCascades = 0;
+    m->vsm.upload = nullptr;
     m->velocityDraws.clear();
     m->normalDraws.clear();
     m->mainShadowValid = false;
@@ -2307,23 +2313,57 @@ void Renderer::Impl::computeCascades(const FrameParams& p, FrameConstants& fc) {
     const f32 tanSun = s.sunSoftness > 0.0f ? std::tan(std::min(s.sunSoftness, 10.0f) * 0.01745329f) : 0.0f;
     std::memcpy(&fc.shadow[3], &tanSun, sizeof(f32));
     shadowCascades = cascades;
+#ifndef MKRHI_BACKEND_WEBGPU // the pages are picked by a per pixel texture index
+    vsm.upload = nullptr;
+    if (vsm.settings.enabled && quality > 0) {
+        u64 offset = 0;
+        vsm.upload = device.allocUpload(sizeof(VirtualShadowPages::Table), kRingAlignment, &offset);
+        if (!vsm.upload) {
+            warnOverflow(sizeof(VirtualShadowPages::Table));
+            return;
+        }
+        std::memset(vsm.upload, 0xFF, sizeof(VirtualShadowPages::Table)); // no pages until drawShadows fills it
+        vsm.eye = eye, vsm.toSun = toSun, vsm.ahead = ahead, vsm.distance = s.distance;
+        std::memcpy(vsm.rays, rays, sizeof(rays));
+        const u32 at = static_cast<u32>(offset), levels = std::clamp<u32>(vsm.settings.levels, 1, VirtualShadowPages::kMaxLevels);
+        std::memcpy(&fc.shadowFilter[2], &at, sizeof(u32));
+        std::memcpy(&fc.shadowFilter[3], &levels, sizeof(u32));
+    }
+#endif
 }
 
-namespace {
-u64 hashBytes(u64 h, const void* data, size_t bytes) {
-    const u8* p = static_cast<const u8*>(data);
-    for (; bytes >= 8; p += 8, bytes -= 8) {
-        u64 w;
-        std::memcpy(&w, p, 8);
-        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
-        h ^= h >> 29;
-    }
-    u64 w = 0;
-    if (bytes) std::memcpy(&w, p, bytes);
-    h = (h ^ w ^ bytes) * 0x9E3779B97F4A7C15ull;
-    return h ^ (h >> 32);
+void Renderer::Impl::planVirtualShadows(const DrawList& list) {
+    u64 global = hashBytes(0x7654321ull, materials.data(), materials.size() * sizeof(MaterialGpu));
+    for (const MaterialGpu& mat : materials)
+        if (mat.features & (kMaterialWind | kMaterialSurfaceVertex)) {
+            global = hashBytes(global, lastWind, sizeof(lastWind));
+            break;
+        }
+    const u64 meshCount = meshes.size();
+    global = hashBytes(global, &meshCount, sizeof(meshCount));
+    vsm.plan(
+        list, meshes.size(), Frustum::fromViewProj(viewProj), global, [&](size_t mesh) { return meshes[mesh].bounds; },
+        [&](size_t mesh) { return !meshes[mesh].blend; },
+        [&](VirtualShadowPages::Page& page) {
+            page.target = device.createDepthTarget(VirtualShadowPages::kPageTexels, VirtualShadowPages::kPageTexels);
+            if (!page.target) return false;
+            page.texture = device.textureIndex(device.renderTargetTexture(page.target));
+            return true;
+        });
+    vsm.upload = nullptr;
 }
-} // namespace
+
+void Renderer::setVirtualShadows(const VirtualShadowSettings& settings) {
+    if (!m) return;
+    VirtualShadowSettings s = settings;
+    s.texel = std::clamp(s.texel, 0.0005f, 1.0f);
+    s.levels = std::clamp<u32>(s.levels, 1, VirtualShadowPages::kMaxLevels);
+    s.pages = std::clamp<u32>(s.pages, 1, 256);
+    m->vsm.settings = s;
+    m->vsm.stats = {};
+}
+
+VirtualShadowStats Renderer::virtualShadowStats() const { return m ? m->vsm.stats : VirtualShadowStats{}; }
 
 bool Renderer::beginReflection(const DrawList& list) {
     if (!m || !m->inFrame || !m->reflectionPending || m->sceneBound || m->inOffscreen) return false;
@@ -2383,6 +2423,8 @@ void Renderer::drawShadows(const DrawList& list) {
     if (!m || !m->inFrame || !m->shadowPending || m->sceneBound) return;
     m->shadowPending = false;
     mkrhi::CommandList& cmd = m->device.cmd();
+    m->vsm.draws.clear();
+    if (m->vsm.upload) m->planVirtualShadows(list);
     bool drawSun = m->shadowCascades != 0, drawLocal = !m->localShadows.empty() && m->localTarget;
     if (m->shadowCache) {
         // Hash of what the passes would draw: every instance and palette of the list (not only the visible ones: one pass over the memory instead of a cull per tile), the material
@@ -2415,7 +2457,7 @@ void Renderer::drawShadows(const DrawList& list) {
             if (key == m->localShadowKey) drawLocal = false, m->shadowFramesSkipped++;
             else m->localShadowKey = key;
         }
-        if (!drawSun && !drawLocal) return;
+        if (!drawSun && !drawLocal && m->vsm.draws.empty()) return;
     }
     m->beginPass(GpuPass::Shadow);
     const f32 none[4] = {};
@@ -2505,6 +2547,27 @@ void Renderer::drawShadows(const DrawList& list) {
         }
         cmd.endTarget(m->shadowTarget);
     }
+    for (const VirtualShadowPages::Draw& draw : m->vsm.draws) { // only the pages whose content changed
+        FrameConstants fc = m->vsmFrame;
+        std::memcpy(fc.viewProj, &draw.viewProj.m[0][0], sizeof(fc.viewProj));
+        u64 offset = 0;
+        u8* cpu = m->device.allocUpload(sizeof(fc), kRingAlignment, &offset);
+        if (!cpu) {
+            m->warnOverflow(sizeof(fc));
+            m->vsm.pages[draw.page].content = 0;
+            continue;
+        }
+        std::memcpy(cpu, &fc, sizeof(fc));
+        const mkrhi::RenderTarget target = m->vsm.pages[draw.page].target;
+        cmd.beginTarget(target, none, 0.0f);
+        cmd.useTextures(nullptr, 0);
+        cmd.setPipeline(m->shadowPipeline);
+        const f32 size = static_cast<f32>(VirtualShadowPages::kPageTexels);
+        cmd.setViewport(0.0f, 0.0f, size, size);
+        drawCasters(Frustum::fromViewProj(draw.viewProj), offset);
+        cmd.endTarget(target);
+    }
+    m->vsm.draws.clear();
     if (drawLocal) { // spot and point light tiles in their own atlas
         cmd.beginTarget(m->localTarget, none, 0.0f);
         cmd.useTextures(nullptr, 0);
@@ -2890,6 +2953,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     fc.materials[1] = static_cast<u32>(materials.size());
     lastFrameTextures = {(withShadows && shadowCascades) || probeShadow ? fc.shadow[0] : kNoTexture, fc.env[3] == 1 ? fc.env[0] : kNoTexture,
                          fc.env[3] == 1 ? fc.env[1] : kNoTexture, fc.style[0]};
+    if (mainView) vsmFrame = fc; // complete now: the page passes copy it
     if (u8* cpu = device.allocUpload(sizeof(fc), kRingAlignment, offset)) std::memcpy(cpu, &fc, sizeof(fc));
     else warnOverflow(sizeof(fc));
 }

@@ -661,6 +661,7 @@ struct Shot {
     int upscale = 0;              // 3D: drawn at 60% resolution: 1 = bilinear, 2 = edge (with TAA), 3 = temporal
     int probeBlend = 0;           // 3D: a red and a blue reflection probe, overlapping: 1 = one per object, 2 = blended
     bool area = false;             // 3D: two rectangle lights instead of the two point lights, one casting shadows
+    bool vsm = false;             // 3D: Renderer::setVirtualShadows: lit_pbr with sharper sun shadows from cached pages
 };
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
     Shot s{name, LightingModel::Pbr, false, view};
@@ -741,6 +742,7 @@ constexpr Shot kShots[] = {
     {"subsurface", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 2},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
     {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
+    {.name = "virtual_shadows", .lighting = LightingModel::Pbr, .sprites = false, .vsm = true},
     {.name = "sun_shadow_cascades", .lighting = LightingModel::Pbr, .sprites = false, .cascades = 4}, // 4 cascades, blended, 6×6 filter
     lookShot("view_overdraw_particles", 1, DebugView::Overdraw),
     {.name = "sky_day", .lighting = LightingModel::Pbr, .sprites = false, .sky = 1}, // the procedural sky lights the scene
@@ -1306,6 +1308,9 @@ int main(int argc, char** argv) {
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
         renderer.setScreenSpaceReflections(shot.ssr);
         renderer.setShadowCache(shot.shadowCache);
+        VirtualShadowSettings virtualShadows;
+        virtualShadows.enabled = shot.vsm;
+        renderer.setVirtualShadows(virtualShadows);
         renderer.setQualityLevel(shot.quality);
         renderer.setProbeGi(shot.gi, {0.0f, 1.5f, 0.0f}, {3.0f, 1.5f, 3.0f}, 16, 1.0f, 1.0f);
         renderer.setVolumetricFog(shot.volfog, 0.06f, 0.6f, 40.0f, 0.0f, 0.3f, 1.0f);
@@ -1543,6 +1548,34 @@ int main(int argc, char** argv) {
             }
             const bool ok = differ >= 100 && differ < captured.image.rgba.size() / 16;
             std::printf("%s sun_shadow_soft: %zu pixels differ from lit_pbr (expected 100 up to a sixteenth of the image)\n", ok ? "OK  " : "FAIL", differ);
+            failures += ok ? 0 : 1;
+        }
+        if (shot.vsm && !litPbr.rgba.empty()) {
+            // The lit_pbr scene with paged shadows: edges move, the rest stays. A still view draws no page again; a caster that moves redraws some, not all
+            const VirtualShadowStats still = renderer.virtualShadowStats();
+            const auto frameWith = [&](f32 x, f32 cameraStep) {
+                list.clear();
+                fill(list, ids, shot);
+                list.add(ids.box, {{x, 1.2f, 2.5f}, rgba(240, 200, 60), {}, {0.3f, 0.3f, 0.3f}});
+                FrameParams params = frameFor(shot, lights);
+                params.cameraPos.x += cameraStep;
+                params.viewProj = lookAtLH(params.cameraPos, {cameraStep, 0.4f, 0}, {0, 1, 0}) * perspectiveReversedZ(50.0f * kPi / 180.0f, static_cast<f32>(kWidth) / kHeight, 0.1f, 200.0f);
+                pumpMessages(window);
+                if (!renderer.beginFrame(params)) return VirtualShadowStats{};
+                list.submit(renderer);
+                renderer.beginOverlay();
+                renderer.endFrame();
+                return renderer.virtualShadowStats();
+            };
+            frameWith(-1.0f, 0.0f);
+            const VirtualShadowStats moved = frameWith(-0.6f, 0.0f);
+            const VirtualShadowStats walked = frameWith(-0.6f, 0.5f);
+            renderer.waitIdle();
+            const size_t differ = differing(captured.image, litPbr);
+            const bool ok = differ >= 100 && differ < captured.image.rgba.size() / 64 && still.needed > 0 && still.drawn == 0 && still.missing == 0 &&
+                            moved.drawn > 0 && moved.drawn < moved.needed && walked.drawn < walked.needed;
+            std::printf("%s virtual_shadows: %zu pixels differ from lit_pbr; pages drawn/needed: still %u/%u, a caster moved %u/%u, the camera moved %u/%u, missing %u, resident %u\n",
+                        ok ? "OK  " : "FAIL", differ, still.drawn, still.needed, moved.drawn, moved.needed, walked.drawn, walked.needed, still.missing, walked.resident);
             failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "sun_shadow_cascades") == 0 && !litPbr.rgba.empty()) {

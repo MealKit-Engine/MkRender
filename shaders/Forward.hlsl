@@ -2167,6 +2167,18 @@ float4 PSNormal(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         roughness = clamp(mat.roughness * mr.g, 0.04, 1.0);
         metallic = saturate(mat.metallic * mr.b);
     }
+    // Screen space GI draws the meshes twice more (pc.highlight): the diffuse albedo, and the ambient the main pass lit them with (square root encoded, Ssgi.hlsl)
+    if (pc.highlight == 1u)
+    {
+        float3 albedo = input.albedo * mat.baseColor.rgb;
+        if (mat.features & kMaterialTerrain)
+            albedo *= terrainSurface(frame, mat, input).albedo;
+        else
+            albedo *= sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1)).rgb;
+        return float4(sqrt(saturate(albedo * (1.0 - metallic))), 1.0);
+    }
+    if (pc.highlight == 2u)
+        return float4(sqrt(saturate(ambientAt(frame, input.worldPos, n) / 4.0)), 1.0);
     return float4(encodeOctahedral(n) * 0.5 + 0.5, roughness, 0.5 + metallic * 0.5);
 }
 

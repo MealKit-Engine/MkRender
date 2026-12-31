@@ -39,6 +39,13 @@
 #include "g_SsrVS.h"
 #include "g_SsrMarchPS.h"
 #include "g_SsrCompositePS.h"
+#include "g_SsgiVS.h"
+#include "g_SsgiDepthPS.h"
+#include "g_SsgiTracePS.h"
+#include "g_SsgiGatherPS.h"
+#include "g_SsgiTemporalPS.h"
+#include "g_SsgiFilterPS.h"
+#include "g_SsgiCompositePS.h"
 #include "g_VelocityVS.h"
 #include "g_ShadowSkinVS.h"
 #include "g_ShadowVS.h"
@@ -448,6 +455,22 @@ struct SsrPush {
     f32 params[4] = {}; // intensity, maximum distance, steps, roughest reflecting surface
 };
 static_assert(sizeof(SsrPush) == 64);
+// shaders/Ssgi.hlsl GiPush (push constants, 64 bytes)
+struct SsgiPush {
+    u32 ring = 0;
+    u32 frameOffset = 0;
+    u32 extra = 0; // ring offset of SsgiConstants
+    u32 textures[5] = {};
+    f32 viewport[4] = {};
+    f32 params[4] = {};
+};
+static_assert(sizeof(SsgiPush) == 64);
+struct SsgiConstants {
+    f32 prevViewProj[16];
+    u32 hits[4];
+};
+constexpr u32 kSsgiMaxRays = 4;
+constexpr u32 kSsgiSteps = 20;
 constexpr u32 kMaxNormalDraws = 1024; // opaque meshes per frame that the SSR normal pass draws again
 constexpr u32 kMaxVelocityDraws = 256; // meshes with moving instances per frame that the velocity pass draws
 constexpr u32 kGiMaxPerFrame = 16; // probes refreshed in one frame (one compute dispatch: a group each)
@@ -666,6 +689,7 @@ struct Renderer::Impl {
     struct QualitySaved {
         bool taa, dof, motionBlur, volFog, ssao, gtao, contact, shafts, gi, ssr;
         ShadowSettings shadows;
+        bool ssgi;
     } qualitySaved{};
     bool qualityApplied = false;
     void applyQuality();
@@ -798,6 +822,22 @@ struct Renderer::Impl {
     mkrhi::PipelineDesc ssrNormalDesc, ssrMarchDesc, ssrCompositeDesc;
     mkrhi::RenderTarget ssrNormalT, ssrHitT, ssrOut;
     u32 ssrSize[2] = {};
+    // Screen space traced GI (setScreenSpaceGi, shaders/Ssgi.hlsl). Uses the SSR normal pass's draw list (normalDraws)
+    bool ssgi = false;
+    f32 ssgiIntensity = 1.0f, ssgiRadius = 4.0f;
+    u32 ssgiRays = 2;
+    mkrhi::Pipeline ssgiDepth, ssgiTrace, ssgiGather, ssgiTemporal, ssgiFilter, ssgiComposite;
+    mkrhi::PipelineDesc ssgiDepthDesc, ssgiTraceDesc, ssgiGatherDesc, ssgiTemporalDesc, ssgiFilterDesc, ssgiCompositeDesc;
+    mkrhi::RenderTarget ssgiNormalT, ssgiAlbedoT, ssgiAmbientT, ssgiHitT[kSsgiMaxRays];
+    mkrhi::RenderTarget ssgiRawT, ssgiFilterT[2], ssgiOut;
+    u32 ssgiSize[2] = {};
+    bool ssgiActive = false; // this view: between prepareSsgi and resolveSsgi
+    SsgiPush ssgiPush;
+    void destroySsgiTargets();
+    bool prepareSsgi(u32 w, u32 h);  // outside any target: targets and constants
+    void drawNormalPass(mkrhi::RenderTarget target, u32 mode, u32 depthTexture); // normalDraws again (mode: Forward.hlsl PSNormal)
+    void traceSsgi();                // inside the scene's depth read
+    void resolveSsgi();              // after the scene target is finished: sets mainChain.display
     u32 shadowCascades = 0;                    // this frame (0 = not drawn)
     Mat4 shadowViewProj[kMaxShadowCascades];
     u64 shadowFrameOffsets[kMaxShadowCascades] = {}; // per cascade, frame constants with only viewProj changed
@@ -905,6 +945,11 @@ struct Renderer::Impl {
         Mat4 prevVP;              // unjittered
         mkrhi::RenderTarget out[2];
         u32 write = 0;            // the out index written this frame (the other holds the history)
+        // Screen space GI: the accumulated light and the depth it belongs to (ping-pong), the frames accumulated and the frame they were last written in
+        mkrhi::RenderTarget giLight[2], giDepth[2];
+        u32 giWrite = 0, giFrames = 0;
+        u64 giSerial = 0;
+        Mat4 giPrevVP;
     };
     ViewHistory histories[kMaxViews];
     ViewHistory& history() { return histories[view]; }
@@ -916,6 +961,9 @@ struct Renderer::Impl {
         for (u32 i = from; i < kMaxViews; ++i) {
             for (mkrhi::RenderTarget& t : histories[i].out) device.destroyRenderTarget(t), t = {};
             histories[i].valid = false;
+            for (mkrhi::RenderTarget* t : {&histories[i].giLight[0], &histories[i].giLight[1], &histories[i].giDepth[0], &histories[i].giDepth[1]})
+                device.destroyRenderTarget(*t), *t = {};
+            histories[i].giFrames = 0;
         }
     }
     bool ssaoGtaoOn = false; // setAmbientOcclusion gtao: the horizon based estimator instead of the hemisphere one
@@ -933,7 +981,7 @@ struct Renderer::Impl {
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
     bool waterMaterials = false; // a kMaterialWater material exists: the scene pass keeps its depth for the water's depth color and foam
-    bool keepDepth() const { return waterMaterials || softParticles || gpuParticlesAlive || decals || ssao || shafts || edge || contact || taa || resolution.upscaler == Upscaler::Temporal || dof || motionBlur || volFog || ssr; }
+    bool keepDepth() const { return ssgi || waterMaterials || softParticles || gpuParticlesAlive || decals || ssao || shafts || edge || contact || taa || resolution.upscaler == Upscaler::Temporal || dof || motionBlur || volFog || ssr; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -1085,6 +1133,12 @@ struct Renderer::Impl {
             {"Forward.hlsl", &ssrNormal, &ssrNormalDesc, "VSMain", "PSNormal", ""},
             {"Ssr.hlsl", &ssrMarch, &ssrMarchDesc, "VSMain", "PSMarch", ""},
             {"Ssr.hlsl", &ssrComposite, &ssrCompositeDesc, "VSMain", "PSComposite", ""},
+            {"Ssgi.hlsl", &ssgiDepth, &ssgiDepthDesc, "VSMain", "PSDepth", ""},
+            {"Ssgi.hlsl", &ssgiTrace, &ssgiTraceDesc, "VSMain", "PSTrace", ""},
+            {"Ssgi.hlsl", &ssgiGather, &ssgiGatherDesc, "VSMain", "PSGather", ""},
+            {"Ssgi.hlsl", &ssgiTemporal, &ssgiTemporalDesc, "VSMain", "PSTemporal", ""},
+            {"Ssgi.hlsl", &ssgiFilter, &ssgiFilterDesc, "VSMain", "PSFilter", ""},
+            {"Ssgi.hlsl", &ssgiComposite, &ssgiCompositeDesc, "VSMain", "PSComposite", ""},
             {"Taa.hlsl", &taaResolve, &taaResolveDesc, "VSMain", "PSResolve", ""},
             {"Taa.hlsl", &taaUpscale, &taaUpscaleDesc, "VSMain", "PSUpscale", ""},
             {"Ssao.hlsl", &ssaoBlur, &ssaoBlurDesc, "VSMain", "PSBlur", ""},
@@ -1512,6 +1566,22 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.target = mkrhi::Target::Hdr;
     m->ssrCompositeDesc = ao;
     m->ssrComposite = m->device.createPipeline(m->ssrCompositeDesc);
+#ifndef MKRHI_BACKEND_WEBGPU // its passes read more render targets at once than WebGPU binds (CommandList::useTextures)
+    {
+        const auto make = [&](mkrhi::Pipeline& pipeline, mkrhi::PipelineDesc& desc, const mkrhi::PipelineDesc& base, mkrhi::ShaderCode ps) {
+            desc = base;
+            desc.vs = {g_SsgiVS, sizeof(g_SsgiVS)};
+            desc.ps = ps;
+            pipeline = m->device.createPipeline(desc);
+        };
+        make(m->ssgiDepth, m->ssgiDepthDesc, m->ssrMarchDesc, {g_SsgiDepthPS, sizeof(g_SsgiDepthPS)});
+        make(m->ssgiTrace, m->ssgiTraceDesc, m->ssrMarchDesc, {g_SsgiTracePS, sizeof(g_SsgiTracePS)});
+        make(m->ssgiGather, m->ssgiGatherDesc, m->ssaoAoDesc, {g_SsgiGatherPS, sizeof(g_SsgiGatherPS)});
+        make(m->ssgiTemporal, m->ssgiTemporalDesc, m->ssaoAoDesc, {g_SsgiTemporalPS, sizeof(g_SsgiTemporalPS)});
+        make(m->ssgiFilter, m->ssgiFilterDesc, m->ssaoAoDesc, {g_SsgiFilterPS, sizeof(g_SsgiFilterPS)});
+        make(m->ssgiComposite, m->ssgiCompositeDesc, m->ssaoAoDesc, {g_SsgiCompositePS, sizeof(g_SsgiCompositePS)});
+    }
+#endif
     m->taaResolve = m->device.createPipeline(m->taaResolveDesc);
     m->taaUpscale = m->device.createPipeline(m->taaUpscaleDesc);
     ao = m->ssaoAoDesc; // the half resolution march draws into an HDR target like the AO
@@ -2025,9 +2095,9 @@ void Renderer::Impl::dispatchLightCull() {
 // occlusion, contact shadows and light shafts off, no local light shadows, half size shadow maps
 void Renderer::Impl::applyQuality() {
     if (quality >= 2 || qualityApplied) return;
-    qualitySaved = {taa, dof, motionBlur, volFog, ssao, ssaoGtaoOn, contact, shafts, giOn, ssr, shadowSettings};
+    qualitySaved = {taa, dof, motionBlur, volFog, ssao, ssaoGtaoOn, contact, shafts, giOn, ssr, shadowSettings, ssgi};
     qualityApplied = true;
-    dof = motionBlur = volFog = giOn = ssr = false;
+    dof = motionBlur = volFog = giOn = ssr = ssgi = false;
     ssaoGtaoOn = false;
     shadowSettings.sunSoftness = 0.0f;
     if (quality == 0) {
@@ -2045,6 +2115,7 @@ void Renderer::Impl::restoreQuality() {
     taa = qualitySaved.taa, dof = qualitySaved.dof, motionBlur = qualitySaved.motionBlur, volFog = qualitySaved.volFog;
     ssao = qualitySaved.ssao, ssaoGtaoOn = qualitySaved.gtao, contact = qualitySaved.contact, shafts = qualitySaved.shafts, giOn = qualitySaved.gi, ssr = qualitySaved.ssr;
     shadowSettings = qualitySaved.shadows;
+    ssgi = qualitySaved.ssgi;
 }
 
 void Renderer::Impl::ensureGi() {
@@ -2994,6 +3065,7 @@ void Renderer::Impl::resizeChain(PostChain& chain, u32 width, u32 height) {
         device.destroyRenderTarget(mbOut), mbOut = {};
         for (mkrhi::RenderTarget* t : {&ssrNormalT, &ssrHitT, &ssrOut}) device.destroyRenderTarget(*t), *t = {};
         ssrSize[0] = ssrSize[1] = 0;
+        destroySsgiTargets();
         device.destroyRenderTarget(dofCocTarget), dofCocTarget = {};
         device.destroyRenderTarget(dofOut), dofOut = {};
         dofSize[0] = dofSize[1] = 0;
@@ -3279,7 +3351,8 @@ void Renderer::Impl::resolveScene() {
         ssrOut = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
         ssrSize[0] = w, ssrSize[1] = h;
     }
-    resolveSsr = resolveSsr && ssrNormalT && ssrHitT && ssrOut;    if (needVelocity && (!taaVel || taaSize[0] != w || taaSize[1] != h)) {
+    resolveSsr = resolveSsr && ssrNormalT && ssrHitT && ssrOut;
+    if (needVelocity && (!taaVel || taaSize[0] != w || taaSize[1] != h)) {
         device.destroyRenderTarget(taaVel);
         dropHistory(0);
         device.destroyRenderTarget(mbOut), mbOut = {};
@@ -3299,6 +3372,7 @@ void Renderer::Impl::resolveScene() {
     resolveTaa = resolveTaa && taaVel && history().out[0] && history().out[1];
     resolveMb = resolveMb && taaVel && mbOut;
     resolveDof = resolveDof && dofCocTarget && dofOut;
+    ssgiActive = depthOk && prepareSsgi(w, h); // after the velocity targets: making those drops every view's history, this one's too
     TaaPush taaPush;
     bool taaReady = false; // the velocity pass runs (TAA or motion blur needs it)
     const f32 historyLayout = resolution.upscaler == Upscaler::Temporal && taaUpscale ? 1.0f : sceneScale;
@@ -3345,24 +3419,11 @@ void Renderer::Impl::resolveScene() {
         for (u32 i = 0; i < 4; ++i) ssrPush.viewport[i] = depthViewport[i];
         ssrPush.params[0] = ssrIntensity, ssrPush.params[1] = ssrDistance, ssrPush.params[2] = 32.0f, ssrPush.params[3] = ssrRoughMax;
     }
-    if (taaReady || resolveDof || resolveSsr) {
+    if (taaReady || resolveDof || resolveSsr || ssgiActive) {
         cmd.beginDepthRead(mainChain.scene);
+        if (ssgiActive) traceSsgi();
         if (resolveSsr) {
-            cmd.beginTarget(ssrNormalT, nullptr, 0.0f); // the surfaces' normal, roughness and metalness (zero = no surface)
-            cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
-            cmd.setPipeline(ssrNormal);
-            for (const NormalDraw& d : normalDraws) {
-                const GpuMesh& mesh = meshes[d.mesh];
-                ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), d.offset, ssrPush.depthTexture, d.lightOffset};
-                mesh.setBox(push);
-                cmd.pushConstants(&push, sizeof(push));
-                cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
-                cmd.setIndexBuffer(mesh.indexBuffer);
-                cmd.drawIndexed(mesh.indexCount, d.count);
-                stats.drawCalls += 1;
-                if (drawMoved(mesh, push, d.count, [](const SurfaceShader& s) { return s.normal; })) cmd.setPipeline(ssrNormal);
-            }
-            cmd.endTarget(ssrNormalT);
+            drawNormalPass(ssrNormalT, 0, ssrPush.depthTexture); // the surfaces' normal, roughness and metalness (zero = no surface)
             cmd.beginTarget(ssrHitT, nullptr, 0.0f);
             cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
             cmd.setPipeline(ssrMarch);
@@ -3416,8 +3477,9 @@ void Renderer::Impl::resolveScene() {
         stats.drawCalls += (taaReady ? 1 : 0) + (resolveDof ? 1 : 0);
     }
     cmd.endTarget(mainChain.scene);
+    if (ssgiActive) resolveSsgi();
     if (resolveSsr) { // the color at the hit over the pixel: the later passes (TAA, depth of field, motion blur) take this as the scene
-        ssrPush.current = device.textureIndex(device.renderTargetTexture(mainChain.scene));
+        ssrPush.current = device.textureIndex(device.renderTargetTexture(mainChain.display ? mainChain.display : mainChain.scene));
         cmd.beginTarget(ssrOut, nullptr, 0.0f);
         cmd.setViewport(0.0f, 0.0f, static_cast<f32>(w), static_cast<f32>(h));
         cmd.setPipeline(ssrComposite);
@@ -3739,7 +3801,7 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
             return;
         }
     }
-    if (ssr && !inOffscreen && !sceneResolved && !mesh.skinned && !mesh.blend && normalDraws.size() < kMaxNormalDraws)
+    if ((ssr || ssgi) && !inOffscreen && !sceneResolved && !mesh.skinned && !mesh.blend && normalDraws.size() < kMaxNormalDraws)
         normalDraws.push_back({meshId, static_cast<u32>(offset), count, static_cast<u32>(lightOffset)}); // SSR normal pass: the same instances again
     mkrhi::CommandList& cmd = device.cmd();
     ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(offset),
@@ -4150,6 +4212,159 @@ void Renderer::setScreenSpaceReflections(bool enabled, f32 intensity, f32 maxDis
 }
 
 bool Renderer::screenSpaceReflectionsSupported() const { return softParticlesSupported(); }
+
+void Renderer::Impl::destroySsgiTargets() {
+    for (mkrhi::RenderTarget* t : {&ssgiNormalT, &ssgiAlbedoT, &ssgiAmbientT, &ssgiRawT, &ssgiFilterT[0], &ssgiFilterT[1], &ssgiOut}) device.destroyRenderTarget(*t), *t = {};
+    for (mkrhi::RenderTarget& t : ssgiHitT) device.destroyRenderTarget(t), t = {};
+    ssgiSize[0] = ssgiSize[1] = 0;
+}
+
+void Renderer::Impl::drawNormalPass(mkrhi::RenderTarget target, u32 mode, u32 depthTexture) {
+    mkrhi::CommandList& cmd = device.cmd();
+    cmd.beginTarget(target, nullptr, 0.0f);
+    cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
+    cmd.setPipeline(ssrNormal);
+    for (const NormalDraw& d : normalDraws) {
+        const GpuMesh& mesh = meshes[d.mesh];
+        ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), d.offset, depthTexture, d.lightOffset};
+        push.highlight = mode;
+        mesh.setBox(push);
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
+        cmd.setIndexBuffer(mesh.indexBuffer);
+        cmd.drawIndexed(mesh.indexCount, d.count);
+        stats.drawCalls += 1;
+        if (drawMoved(mesh, push, d.count, [](const SurfaceShader& s) { return s.normal; })) cmd.setPipeline(ssrNormal);
+    }
+    cmd.endTarget(target);
+}
+
+bool Renderer::Impl::prepareSsgi(u32 w, u32 h) {
+    if (!ssgi || lighting != LightingModel::Pbr || sceneScale < 0.999f || debugView != DebugView::None || normalDraws.empty() || !ssrNormal || !ssgiDepth ||
+        !ssgiTrace || !ssgiGather || !ssgiTemporal || !ssgiFilter || !ssgiComposite)
+        return false;
+    if (ssgiSize[0] != w || ssgiSize[1] != h) {
+        destroySsgiTargets();
+        for (mkrhi::RenderTarget* t : {&ssgiNormalT, &ssgiAlbedoT, &ssgiAmbientT}) *t = device.createRenderTarget(w, h, mkrhi::TargetKind::Ldr);
+        for (mkrhi::RenderTarget* t : {&ssgiRawT, &ssgiFilterT[0], &ssgiFilterT[1], &ssgiOut}) *t = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr);
+        ssgiSize[0] = w, ssgiSize[1] = h;
+    }
+    for (u32 i = 0; i < ssgiRays; ++i)
+        if (!ssgiHitT[i]) ssgiHitT[i] = device.createRenderTarget(w, h, mkrhi::TargetKind::Ldr);
+    ViewHistory& hist = history();
+    for (u32 i = 0; i < 2; ++i) {
+        // A view's own targets: made again when the window size changes (dropHistory in resizeChain)
+        if (!hist.giLight[i]) hist.giLight[i] = device.createRenderTarget(w, h, mkrhi::TargetKind::Hdr), hist.giFrames = 0;
+        if (!hist.giDepth[i]) hist.giDepth[i] = device.createRenderTarget(w, h, mkrhi::TargetKind::Ldr), hist.giFrames = 0;
+        if (!hist.giLight[i] || !hist.giDepth[i]) return false;
+    }
+    if (!ssgiNormalT || !ssgiAlbedoT || !ssgiAmbientT || !ssgiRawT || !ssgiFilterT[0] || !ssgiFilterT[1] || !ssgiOut) return false;
+    for (u32 i = 0; i < ssgiRays; ++i)
+        if (!ssgiHitT[i]) return false;
+    if (hist.giSerial + 1 != frameSerial) hist.giFrames = 0; // not drawn in the last frame: the history is stale
+    SsgiConstants constants{};
+    std::memcpy(constants.prevViewProj, hist.giFrames ? hist.giPrevVP.m : viewProj.m, sizeof(constants.prevViewProj));
+    for (u32 i = 0; i < ssgiRays; ++i) constants.hits[i] = device.textureIndex(device.renderTargetTexture(ssgiHitT[i]));
+    u64 at = 0;
+    u8* cpu = device.allocUpload(sizeof(constants), kRingAlignment, &at);
+    if (!cpu) {
+        warnOverflow(sizeof(constants));
+        return false;
+    }
+    std::memcpy(cpu, &constants, sizeof(constants));
+    ssgiPush = {};
+    ssgiPush.ring = device.uploadBufferIndex();
+    ssgiPush.frameOffset = static_cast<u32>(frameOffset);
+    ssgiPush.extra = static_cast<u32>(at);
+    for (u32 i = 0; i < 4; ++i) ssgiPush.viewport[i] = depthViewport[i];
+    hist.giWrite ^= 1u;
+    return true;
+}
+
+void Renderer::Impl::traceSsgi() {
+    mkrhi::CommandList& cmd = device.cmd();
+    const u32 depth = device.depthTextureIndex(mainChain.scene);
+    drawNormalPass(ssgiNormalT, 0, depth);
+    drawNormalPass(ssgiAlbedoT, 1, depth);
+    drawNormalPass(ssgiAmbientT, 2, depth);
+    ViewHistory& hist = history();
+    SsgiPush push = ssgiPush;
+    push.textures[0] = depth;
+    push.textures[1] = device.textureIndex(device.renderTargetTexture(ssgiNormalT));
+    const auto pass = [&](mkrhi::RenderTarget target, mkrhi::Pipeline pipeline) {
+        cmd.beginTarget(target, nullptr, 0.0f);
+        cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
+        cmd.setPipeline(pipeline);
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.draw(3, 1);
+        cmd.endTarget(target);
+        stats.drawCalls += 1;
+    };
+    pass(hist.giDepth[hist.giWrite], ssgiDepth);
+    for (u32 i = 0; i < ssgiRays; ++i) {
+        push.params[0] = ssgiRadius, push.params[1] = static_cast<f32>(kSsgiSteps);
+        push.params[2] = static_cast<f32>((hist.giFrames % 64u) * kSsgiMaxRays + i);
+        pass(ssgiHitT[i], ssgiTrace);
+    }
+}
+
+void Renderer::Impl::resolveSsgi() {
+    mkrhi::CommandList& cmd = device.cmd();
+    ViewHistory& hist = history();
+    const u32 write = hist.giWrite, read = write ^ 1u;
+    const auto index = [&](mkrhi::RenderTarget t) { return device.textureIndex(device.renderTargetTexture(t)); };
+    const u32 scene = index(mainChain.scene), normal = index(ssgiNormalT), depth = index(hist.giDepth[write]);
+    const auto pass = [&](mkrhi::RenderTarget target, mkrhi::Pipeline pipeline, std::initializer_list<u32> textures, f32 param) {
+        SsgiPush push = ssgiPush;
+        std::copy(textures.begin(), textures.end(), push.textures);
+        push.params[0] = param;
+        cmd.beginTarget(target, nullptr, 0.0f);
+        cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
+        cmd.setPipeline(pipeline);
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.draw(3, 1);
+        cmd.endTarget(target);
+        stats.drawCalls += 1;
+    };
+    pass(ssgiRawT, ssgiGather, {scene, index(ssgiAmbientT)}, static_cast<f32>(ssgiRays));
+    // The plain mean of the first frames, then an exponential one: a tenth of every new frame
+    const f32 alpha = std::max(1.0f / static_cast<f32>(hist.giFrames + 1u), 0.1f);
+    pass(hist.giLight[write], ssgiTemporal, {index(ssgiRawT), index(hist.giLight[read]), depth, index(hist.giDepth[read]), normal}, alpha);
+    u32 light = index(hist.giLight[write]); // the history keeps the unfiltered values, so the blur doesn't grow over the frames
+    for (u32 i = 0; i < 3; ++i) {
+        const mkrhi::RenderTarget target = ssgiFilterT[i & 1u];
+        pass(target, ssgiFilter, {light, normal, depth}, static_cast<f32>(1u << i));
+        light = index(target);
+    }
+    // The composite covers the whole target: outside the view's rect the normal target is empty and the scene passes through
+    SsgiPush push = ssgiPush;
+    const u32 textures[5] = {scene, light, index(ssgiAlbedoT), index(ssgiAmbientT), normal};
+    std::memcpy(push.textures, textures, sizeof(textures));
+    push.params[0] = ssgiIntensity;
+    cmd.beginTarget(ssgiOut, nullptr, 0.0f);
+    cmd.setViewport(0.0f, 0.0f, static_cast<f32>(ssgiSize[0]), static_cast<f32>(ssgiSize[1]));
+    cmd.setPipeline(ssgiComposite);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.draw(3, 1);
+    cmd.endTarget(ssgiOut);
+    stats.drawCalls += 1;
+    mainChain.display = ssgiOut;
+    hist.giPrevVP = viewProj;
+    hist.giSerial = frameSerial;
+    hist.giFrames++;
+}
+
+void Renderer::setScreenSpaceGi(bool enabled, f32 intensity, f32 radius, u32 raysPerPixel) {
+    if (!m) return;
+    if (enabled && !m->ssgi)
+        for (Impl::ViewHistory& h : m->histories) h.giFrames = 0; // the same random sequence every time it is switched on
+    m->ssgi = enabled;
+    m->ssgiIntensity = std::clamp(intensity, 0.0f, 4.0f);
+    m->ssgiRadius = std::clamp(radius, 0.25f, 50.0f);
+    m->ssgiRays = std::clamp<u32>(raysPerPixel, 1, kSsgiMaxRays);
+}
+
+bool Renderer::screenSpaceGiSupported() const { return softParticlesSupported() && m && m->ssgiComposite; }
 
 void Renderer::setShadowCache(bool enabled) {
     if (!m) return;

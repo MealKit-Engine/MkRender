@@ -661,7 +661,13 @@ struct Shot {
     int upscale = 0;              // 3D: drawn at 60% resolution: 1 = bilinear, 2 = edge (with TAA), 3 = temporal
     int probeBlend = 0;           // 3D: a red and a blue reflection probe, overlapping: 1 = one per object, 2 = blended
     bool area = false;             // 3D: two rectangle lights instead of the two point lights, one casting shadows
+    u32 ssgi = 0;                 // 3D: a white floor, box and ball in a red and green corner (fillCorner), 2 = with Renderer::setScreenSpaceGi(true)
 };
+constexpr Shot ssgiShot(const char* name, u32 ssgi) {
+    Shot s{name, LightingModel::Pbr, false};
+    s.ssgi = ssgi;
+    return s;
+}
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
     Shot s{name, LightingModel::Pbr, false, view};
     s.looks = looks;
@@ -714,6 +720,7 @@ constexpr Shot kShots[] = {
     {"probe_gi_shade", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, true, 2, true},
     {"mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, true},
     {"ssr", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, true},
+    ssgiShot("ssgi_off", 1), ssgiShot("ssgi", 2),
     {"shadow_cache", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, true},
     {"water", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true},
     {"water_ripples", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true, 1},
@@ -908,8 +915,19 @@ void fillGpuParticles(DrawList& list, const SceneIds& ids, int frame) {
     list.addGpuParticles(d);
 }
 
+// Screen space GI: white things in a corner of a red and a green wall, which should color them
+void fillCorner(DrawList& list, const SceneIds& ids) {
+    const u32 white = rgba(225, 225, 225);
+    list.add(ids.box, {{0, -0.25f, 0}, white, {}, {12, 0.5f, 12}});
+    list.add(ids.box, {{-2.2f, 1.1f, 0.2f}, rgba(230, 30, 20), {}, {0.3f, 2.2f, 4.4f}});
+    list.add(ids.box, {{0.2f, 1.1f, 2.4f}, rgba(30, 210, 40), {}, {4.5f, 2.2f, 0.3f}});
+    list.add(ids.box, {{-1.2f, 0.5f, 0.6f}, white, axisAngle({0, 1, 0}, 0.5f), {1, 1, 1}});
+    list.add(ids.ball, {{0.6f, 0.55f, 1.3f}, rgba(240, 240, 240), {}, {1.1f, 1.1f, 1.1f}});
+}
+
 void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1) {
-    if (shot.doubleSided) fillDoubleSided(list, ids);
+    if (shot.ssgi) fillCorner(list, ids);
+    else if (shot.doubleSided) fillDoubleSided(list, ids);
     else if (shot.spread) fillSpriteSpread(list, ids);
     else if (shot.effects) fillSpriteEffects(list, ids);
     else if (shot.sprites) fillSprites(list, ids);
@@ -1179,6 +1197,7 @@ int main(int argc, char** argv) {
         bool done = false;
     } captured;
     int failures = 0;
+    Image cornerPlain; // ssgi_off's capture, compared with ssgi
     Image pulseHigh; // glow_pulse_high's capture, compared with glow_pulse_low
     Image sssOff;    // subsurface_off's capture, compared with subsurface
     Image skinPlain; // skin_mover_plain's capture
@@ -1239,6 +1258,10 @@ int main(int argc, char** argv) {
         }
         if (shot.volfog && !renderer.volumetricFogSupported()) {
             std::printf("SKIP %s: this backend has no compute or can't read the scene depth\n", shot.name);
+            continue;
+        }
+        if (shot.ssgi && !renderer.screenSpaceGiSupported()) {
+            std::printf("SKIP %s: this backend has no screen space GI\n", shot.name);
             continue;
         }
         if (shot.ssr && !renderer.screenSpaceReflectionsSupported()) {
@@ -1305,6 +1328,7 @@ int main(int argc, char** argv) {
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
         renderer.setScreenSpaceReflections(shot.ssr);
+        renderer.setScreenSpaceGi(shot.ssgi == 2);
         renderer.setShadowCache(shot.shadowCache);
         renderer.setQualityLevel(shot.quality);
         renderer.setProbeGi(shot.gi, {0.0f, 1.5f, 0.0f}, {3.0f, 1.5f, 3.0f}, 16, 1.0f, 1.0f);
@@ -1322,7 +1346,7 @@ int main(int argc, char** argv) {
             for (u32& b : ids.gpuParticles) b = renderer.createGpuParticles(4096);
         captured = {};
         const std::vector<UiQuad>& ui = shot.uiBlur ? blurred : shot.uiBlends ? blends : panel;
-        const int frames = shot.gi ? 20 : shot.looks == 3 ? kGpuParticleFrames : kFrames; // the probes refresh 16 per frame: 16 frames for all 256, then a few for the bounces
+        const int frames = shot.ssgi ? 32 : shot.gi ? 20 : shot.looks == 3 ? kGpuParticleFrames : kFrames; // the probes refresh 16 per frame: 16 frames for all 256, then a few for the bounces
         for (int frame = 0; frame < frames; ++frame) {
             pumpMessages(window);
             list.clear();
@@ -1403,6 +1427,24 @@ int main(int argc, char** argv) {
             const bool ok = low ? close : (differ >= 200 && std::abs(sumA - sumB) < 0.2 * sumB);
             std::printf("%s %s: %zu pixels differ from lit_pbr, mean %+.2f%% (expected %s)\n", ok ? "OK  " : "FAIL", shot.name, differ, 100.0 * (sumA - sumB) / std::max(sumB, 1.0),
                         low ? "under 1/64 of the pixels and the mean within 1%" : "200 or more and the mean within 20%");
+            failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "ssgi_off") == 0) cornerPlain = captured.image;
+        if (std::strcmp(shot.name, "ssgi") == 0 && !cornerPlain.rgba.empty()) {
+            // The same corner without it: the white things next to the walls take on their colors (red on one side, green on the other), and the picture as a whole stays
+            const size_t n = std::min(captured.image.rgba.size(), cornerPlain.rgba.size());
+            size_t redder = 0, greener = 0;
+            double sumA = 0.0, sumB = 0.0;
+            for (size_t i = 0; i + 3 < n; i += 4) {
+                const u8* a = &captured.image.rgba[i];
+                const u8* b = &cornerPlain.rgba[i];
+                const int shift = (a[0] - b[0]) - (a[1] - b[1]); // how much more red than green it gained
+                redder += shift > 5 ? 1 : 0;
+                greener += shift < -5 ? 1 : 0;
+                sumA += a[0] + a[1] + a[2], sumB += b[0] + b[1] + b[2];
+            }
+            const bool ok = redder >= 500 && greener >= 500 && std::abs(sumA - sumB) < 0.2 * sumB;
+            std::printf("%s ssgi: %zu pixels turned redder, %zu greener, mean %+.2f%% (expected 500 or more of each, mean within 20%%)\n", ok ? "OK  " : "FAIL", redder, greener, 100.0 * (sumA - sumB) / std::max(sumB, 1.0));
             failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "probe_gi") == 0 && !litPbr.rgba.empty()) {

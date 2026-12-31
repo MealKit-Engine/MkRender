@@ -736,6 +736,16 @@ public:
     void setScreenSpaceReflections(bool enabled, f32 intensity = 1.0f, f32 maxDistance = 20.0f, f32 maxRoughness = 0.6f);
     bool screenSpaceReflectionsSupported() const; // same condition as softParticlesSupported()
 
+    // Screen space traced global illumination (default off, shaders/Ssgi.hlsl): one bounce of indirect diffuse light per pixel, traced against the depth buffer. This is NOT
+    // hardware ray tracing: only surfaces on screen can bounce light; a ray that leaves the screen or finds nothing takes the ambient light the surface had anyway (the probe
+    // volume of setProbeGi where set, else the sky). The opaque meshes are drawn three more times (normal, albedo, ambient), then raysPerPixel (1-4) marches of 20 steps up to
+    // radius meters, a temporal accumulation and three edge aware blurs, all fullscreen at full resolution. intensity 0..4. Lights nothing on skinned meshes and, with Toon or
+    // Unlit lighting, nothing at all. Surface shaders' own albedo is not seen (the material's is used). Moving lights and objects trail by about ten frames; particles and
+    // transparent surfaces in front of an opaque one get its light too. Main view only; skipped while dynamic resolution scales the scene or a view mode is on. Quality
+    // Medium and Low switch it off. Not on WebGPU. Takes effect from the next frame
+    void setScreenSpaceGi(bool enabled, f32 intensity = 1.0f, f32 radius = 4.0f, u32 raysPerPixel = 2);
+    bool screenSpaceGiSupported() const;
+
     // Shadow cache (default off): the shadow passes skip an atlas (the sun cascades, the local light tiles) when a hash of everything they would draw is the same as the frame
     // that filled it: every instance and bone palette of the draw list, the material table, the wind (only when a wind material exists) and the atlas's light space matrices.
     // The result is the same picture as without it. It helps a still camera or still scene (the sun atlas) and local lights with a moving camera (the tiles don't follow the

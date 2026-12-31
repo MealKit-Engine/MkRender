@@ -305,9 +305,11 @@ u32 sampleSplatmap(const Splatmap& map, f32 u, f32 v) {
     return out;
 }
 
-SampleRect paintSplat(Splatmap& map, Vec3 center, Vec3 size, u32 layer, Vec3 point, f32 radius, f32 amount, bool erase) {
+SampleRect paintSplat(Splatmap& map, Vec3 center, Vec3 size, u32 layer, Vec3 point, f32 radius, f32 amount, bool erase, Splatmap* extra) {
     SampleRect rect;
-    if (!map.valid() || radius <= 0.0f || layer > 3) return rect;
+    if (extra && (!extra->valid() || extra->size != map.size)) return rect;
+    const int layers = extra ? 8 : 4;
+    if (!map.valid() || radius <= 0.0f || layer >= static_cast<u32>(layers)) return rect;
     const f32 cells = static_cast<f32>(map.size - 1);
     const f32 dx = size.x / cells, dz = size.z / cells;
     const f32 ox = center.x - size.x * 0.5f, oz = center.z - size.z * 0.5f;
@@ -325,21 +327,32 @@ SampleRect paintSplat(Splatmap& map, Vec3 center, Vec3 size, u32 layer, Vec3 poi
             const f32 dist = std::sqrt(px * px + pz * pz);
             if (dist >= radius) continue;
             const f32 t = 1.0f - dist / radius, k = std::min(1.0f, amount * t * t * (3.0f - 2.0f * t));
-            u32& texel = map.texels[static_cast<size_t>(z) * map.size + x];
-            f32 w[4];
-            for (int c = 0; c < 4; ++c) w[c] = static_cast<f32>((texel >> (c * 8)) & 0xFFu) * (1.0f - k);
+            const size_t at = static_cast<size_t>(z) * map.size + x;
+            u32& texel = map.texels[at];
+            u32 high = extra ? extra->texels[at] : 0u; // layers 4..7
+            f32 w[8] = {};
+            for (int c = 0; c < layers; ++c) w[c] = static_cast<f32>(((c < 4 ? texel : high) >> ((c & 3) * 8)) & 0xFFu) * (1.0f - k);
             w[target] += 255.0f * k;
-            f32 sum = w[0] + w[1] + w[2] + w[3];
+            f32 sum = 0.0f;
+            for (int c = 0; c < layers; ++c) sum += w[c];
             if (sum < 1.0f) w[0] = sum = 255.0f;
-            u32 next = 0, total = 0;
-            for (int c = 0; c < 3; ++c) {
-                const u32 v = static_cast<u32>(std::lround(w[c] * 255.0f / sum));
-                next |= std::min(v, 255u - total) << (c * 8);
-                total += std::min(v, 255u - total);
+            // One layer takes what rounding leaves, so the weights sum to 255: the fourth, with eight layers the largest (a layer
+            // that was never painted stays at 0)
+            int rest = 3;
+            if (extra)
+                for (int c = 0; c < layers; ++c)
+                    if (w[c] > w[rest]) rest = c;
+            u32 next[2] = {0, 0}, total = 0;
+            for (int c = 0; c < layers; ++c) {
+                if (c == rest) continue;
+                const u32 v = std::min(static_cast<u32>(std::lround(w[c] * 255.0f / sum)), 255u - total);
+                next[c / 4] |= v << ((c & 3) * 8);
+                total += v;
             }
-            next |= (255u - total) << 24;
-            if (next == texel) continue;
-            texel = next;
+            next[rest / 4] |= (255u - total) << ((rest & 3) * 8);
+            if (next[0] == texel && next[1] == high) continue;
+            texel = next[0];
+            if (extra) extra->texels[at] = next[1];
             touched = true;
         }
     if (touched) rect = {static_cast<u32>(x0), static_cast<u32>(z0), static_cast<u32>(x1), static_cast<u32>(z1), false};

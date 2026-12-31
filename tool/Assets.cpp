@@ -640,6 +640,7 @@ Assets::SplatFile& Assets::splatFile(const std::string& path) {
     s.time = time;
     s.error.clear();
     s.map = {};
+    s.textureStale = true;
     ++s.generation;
     std::string bytes;
     if (!readBytes(resolve(path), bytes)) s.error = "cannot open " + path;
@@ -658,13 +659,35 @@ void Assets::createSplatmap(const std::string& path, Splatmap map) {
     s.map = std::move(map);
     s.error.clear();
     s.dirty = true;
+    s.textureStale = true;
     ++m_paintedVersion;
     ++s.generation;
+}
+
+u32 Assets::uploadSplat(SplatFile& s) {
+    mkrhi::TextureInit init;
+    init.width = init.height = s.map.size;
+    init.format = mkrhi::Format::Rgba8Unorm;
+    init.data = s.map.texels.data(); // rows from the -z edge, as the shader reads them
+    s.textureSize = s.map.size;
+    s.textureStale = false;
+    return s.texture = m_renderer->createTexture(init);
+}
+
+void Assets::refreshSplatTextures() {
+    for (u32 index : m_retiredTextures) m_renderer->destroyTexture(index);
+    m_retiredTextures.clear();
+    for (auto& [path, s] : m_splats) {
+        if (s.texture == kNoTexture || !s.textureStale || !s.map.valid()) continue;
+        m_renderer->destroyTexture(s.texture);
+        uploadSplat(s); // the materials follow in terrain()
+    }
 }
 
 void Assets::splatmapEdited(const std::string& path, const SampleRect& rect) {
     SplatFile& s = m_splats[path];
     s.dirty = true;
+    s.textureStale = true;
     ++m_paintedVersion;
     for (auto& [id, t] : m_terrains) {
         if (t.look.splatmap != path || t.splatGeneration != s.generation || !t.view.map) continue;
@@ -767,7 +790,10 @@ void Assets::discardEdits() {
     ++m_paintedVersion;
     for (auto it = m_heightmaps.begin(); it != m_heightmaps.end();) it = it->second.dirty ? m_heightmaps.erase(it) : std::next(it);
     for (auto it = m_scatters.begin(); it != m_scatters.end();) it = it->second.entry.dirty ? m_scatters.erase(it) : std::next(it);
-    for (auto it = m_splats.begin(); it != m_splats.end();) it = it->second.dirty ? m_splats.erase(it) : std::next(it);
+    for (auto it = m_splats.begin(); it != m_splats.end();) {
+        if (it->second.dirty && it->second.texture != kNoTexture) m_retiredTextures.push_back(it->second.texture);
+        it = it->second.dirty ? m_splats.erase(it) : std::next(it);
+    }
 }
 
 void Assets::reloadScatter() {
@@ -792,10 +818,21 @@ const TerrainView& Assets::terrain(u32 entityId, const std::string& heightmap, V
         splatGeneration = s.generation;
         if (!s.error.empty() && error.empty()) error = s.error;
     }
-    // Layered material from the layers model (its first four materials' base color textures), made once and updated in place
+    u32 splat2Texture = kNoTexture, splat2Size = 0;
+    if (!look.splatmap2.empty()) {
+        SplatFile& s = splatFile(look.splatmap2);
+        if (!s.error.empty() && error.empty()) error = s.error;
+        if (s.map.valid()) {
+            splat2Texture = s.texture != kNoTexture ? s.texture : uploadSplat(s);
+            splat2Size = s.textureSize;
+        }
+    }
+    // Layered material from the layers model (its first four, with a second splat map eight, materials' base color textures), made once and updated in place
     const ModelEntry* layers = look.layers.empty() ? nullptr : &model(look.layers);
     const bool lookChanged = !(t.look == look);
-    if (lookChanged || (layers && layers->ok && !t.material)) {
+    if (lookChanged || (layers && layers->ok && !t.material) || t.splat2Texture != splat2Texture || t.splat2Size != splat2Size) {
+        t.splat2Texture = splat2Texture;
+        t.splat2Size = splat2Size;
         if (layers && layers->ok) {
             MaterialData md;
             md.features = kMaterialTerrain;
@@ -805,6 +842,14 @@ const TerrainView& Assets::terrain(u32 entityId, const std::string& heightmap, V
                 md.terrainRoughness[i] = layers->roughness[i];
             }
             for (int i = 0; i < 4; ++i) md.terrainTiling[i] = std::max(look.tiling[i], 0.05f), md.terrainRules[i] = look.rules[i];
+            md.terrainSplat2 = splat2Texture;
+            md.terrainSplat2Size = splat2Size;
+            for (size_t i = 0; i < 4; ++i) {
+                md.terrainTiling2[i] = std::max(look.tiling[4 + i], 0.05f);
+                if (4 + i >= layers->baseTextures.size()) continue;
+                md.terrainTextures2[i] = layers->baseTextures[4 + i];
+                md.terrainRoughness2[i] = layers->roughness[4 + i];
+            }
             if (t.material) m_renderer->updateMaterial(t.material, md);
             else t.material = m_renderer->createMaterial(md);
         } else {

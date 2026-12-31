@@ -697,3 +697,13 @@ State = 상태
 Event = 이벤트
 the feedback reaction it plays = 재생할 피드백 반응
 Undo event change = 이벤트 변경 되돌리기
+
+# Cutscene window
+Cutscene = 컷신
+This project has no cutscenes. One is a file assets/cutscenes/<name>.cutscene that names a glTF with an animated camera. = 이 프로젝트에는 컷신이 없어요. 컷신은 애니메이션 카메라가 든 glTF를 가리키는 assets/cutscenes/<name>.cutscene 파일이에요.
+Look through the camera = 카메라로 보기
+%.2f of %.2f s = %.2f / %.2f초
+The camera file or its animation is missing = 카메라 파일이나 애니메이션이 없어요
+Undo cutscene change = 컷신 변경 되돌리기
+Blend in = 시작 블렌드
+Blend out = 끝 블렌드

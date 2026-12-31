@@ -40,6 +40,16 @@ int main() {
     CHECK(bare == "state a\n  clip a\n  event 0 Go\n");
     CHECK(animStates("").empty());
     CHECK(animAddEvent(text, 7, 0.0f, "Go") == text);
+    // Cutscene files: seconds, and settings
+    const std::string cut = "# intro\r\n@format cutscene 1\r\nfile models/a.glb\r\nblendOut 0.6\r\nevent 0 Start\r\n";
+    CHECK(cutsceneFile(cut).events.size() == 1 && cutsceneFile(cut).events[0].line == 4);
+    CHECK(cutsceneValue(cut, "file") == "models/a.glb" && cutsceneValue(cut, "clip").empty());
+    const std::string late = cutsceneAddEvent(cut, 2.5f, "Whoosh");
+    CHECK(late == cut + "event 2.5 Whoosh\r\n");
+    CHECK(cutsceneRemoveEvent(late, 1) == cut);
+    CHECK(cutsceneSetEvent(late, 1, 3.0f, "Bang").find("event 3 Bang\r\n") != std::string::npos);
+    CHECK(cutsceneSet(cut, "blendOut", "1").find("\r\nblendOut 1\r\n") != std::string::npos);
+    CHECK(cutsceneSet(cut, "clip", "fly").find("blendOut 0.6\r\nclip fly\r\nevent 0 Start") != std::string::npos);
     if (!g_failed) std::printf("anim file tests passed\n");
     return g_failed ? 1 : 0;
 }

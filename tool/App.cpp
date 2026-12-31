@@ -926,12 +926,18 @@ void App::setShot(Vec3 eye, f32 yawDegrees, f32 pitchDegrees) {
     m_pivot = eye + cameraForward() * m_distance;
 }
 
-Vec3 App::cameraForward() const { return {std::cos(m_pitch) * std::sin(m_yaw), -std::sin(m_pitch), std::cos(m_pitch) * std::cos(m_yaw)}; }
-Vec3 App::cameraEye() const { return m_pivot - cameraForward() * m_distance; }
-Mat4 App::viewMatrix() const { return lookAtLH(cameraEye(), m_pivot, {0, 1, 0}); }
+Vec3 App::cameraForward() const {
+    if (m_cutLook) return rotate(m_cutKey.rotation, {0, 0, 1});
+    return {std::cos(m_pitch) * std::sin(m_yaw), -std::sin(m_pitch), std::cos(m_pitch) * std::cos(m_yaw)};
+}
+Vec3 App::cameraEye() const { return m_cutLook ? m_cutKey.position : m_pivot - cameraForward() * m_distance; }
+Mat4 App::viewMatrix() const {
+    if (m_cutLook) return lookAtLH(m_cutKey.position, m_cutKey.position + cameraForward(), rotate(m_cutKey.rotation, {0, 1, 0})); // with its roll
+    return lookAtLH(cameraEye(), m_pivot, {0, 1, 0});
+}
 Mat4 App::projMatrix() const {
     if (m_view2d) return orthographicReversedZ(orthoHalfHeight(), std::max(1.0f, m_view.width) / std::max(1.0f, m_view.height), -4000.0f, 4000.0f);
-    return perspectiveReversedZ(m_fov * kDeg, std::max(1.0f, m_view.width) / std::max(1.0f, m_view.height), 0.05f, 4000.0f);
+    return perspectiveReversedZ((m_cutLook ? m_cutKey.fovDegrees : m_fov) * kDeg, std::max(1.0f, m_view.width) / std::max(1.0f, m_view.height), 0.05f, 4000.0f);
 }
 
 bool App::project(Vec3 p, f32& x, f32& y) const {

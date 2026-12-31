@@ -45,9 +45,9 @@ std::string lineEnd(const std::string& line) {
 
 std::string indentOf(const std::string& line) { return line.substr(0, line.find_first_not_of(" \t")); }
 
-std::string eventLine(const std::string& indent, float at, const std::string& name) {
+std::string eventLine(const std::string& indent, float at, const std::string& name, float most) {
     char number[32];
-    std::snprintf(number, sizeof(number), "%.3f", static_cast<double>(std::clamp(at, 0.0f, 1.0f)));
+    std::snprintf(number, sizeof(number), "%.3f", static_cast<double>(std::clamp(at, 0.0f, most)));
     std::string value = number;
     while (value.ends_with('0')) value.pop_back();
     if (value.ends_with('.')) value.pop_back();
@@ -91,7 +91,7 @@ std::vector<AnimFileState> animStates(std::string_view text) {
     return states;
 }
 
-std::string animAddEvent(std::string_view text, size_t state, float at, const std::string& name) {
+std::string animAddEvent(std::string_view text, size_t state, float at, const std::string& name, float most) {
     const std::vector<AnimFileState> states = animStates(text);
     if (state >= states.size() || !animEventName(name)) return std::string(text);
     const AnimFileState& s = states[state];
@@ -115,18 +115,18 @@ std::string animAddEvent(std::string_view text, size_t state, float at, const st
     std::string end = lineEnd(lines[s.first]);
     if (end.empty()) end = "\n";
     if (lineEnd(lines[after]).empty()) lines[after] += end;
-    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(after) + 1, eventLine(indent, at, name) + end);
+    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(after) + 1, eventLine(indent, at, name, most) + end);
     return join(lines);
 }
 
-std::string animSetEvent(std::string_view text, size_t state, size_t event, float at, const std::string& name) {
+std::string animSetEvent(std::string_view text, size_t state, size_t event, float at, const std::string& name, float most) {
     const std::vector<AnimFileState> states = animStates(text);
     if (state >= states.size() || event >= states[state].events.size() || !animEventName(name)) return std::string(text);
     std::vector<std::string> lines = split(text);
     std::string& line = lines[states[state].events[event].line];
     const size_t comment = line.find('#');
     const std::string kept = comment == std::string::npos ? std::string() : " " + line.substr(comment, line.find_last_not_of("\r\n") + 1 - comment);
-    line = eventLine(indentOf(line), at, name) + kept + lineEnd(line);
+    line = eventLine(indentOf(line), at, name, most) + kept + lineEnd(line);
     return join(lines);
 }
 
@@ -137,5 +137,56 @@ std::string animRemoveEvent(std::string_view text, size_t state, size_t event) {
     lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(states[state].events[event].line));
     return join(lines);
 }
+
+// ---------------------------------------------------------------- Cutscene files
+
+namespace {
+
+// Read as the one state of a state file, so the events are found and changed the same way
+std::string asState(std::string_view text) { return (text.find("\r\n") != std::string_view::npos ? "state cutscene\r\n" : "state cutscene\n") + std::string(text); }
+std::string asFile(const std::string& state) { return state.substr(state.find('\n') + 1); }
+constexpr float kLongest = 36000.0f; // seconds
+
+} // namespace
+
+AnimFileState cutsceneFile(std::string_view text) {
+    AnimFileState file = animStates(asState(text)).front();
+    file.name.clear();
+    for (AnimFileEvent& e : file.events) --e.line;
+    return file;
+}
+
+std::string cutsceneValue(std::string_view text, std::string_view key) {
+    for (const std::string& line : split(text))
+        if (const std::vector<std::string_view> w = words(line); w.size() > 1 && w[0] == key) return std::string(w[1]);
+    return {};
+}
+
+std::string cutsceneSet(std::string_view text, std::string_view key, const std::string& value) {
+    std::vector<std::string> lines = split(text);
+    size_t after = 0;
+    bool found = false;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::vector<std::string_view> w = words(lines[i]);
+        if (w.empty()) continue;
+        if (w[0] == key) {
+            lines[i] = std::string(key) + " " + value + lineEnd(lines[i]);
+            return join(lines);
+        }
+        if (w[0] != "event") after = i, found = true; // a new setting goes with the others, before the events
+    }
+    const std::string end = text.find("\r\n") != std::string_view::npos ? "\r\n" : "\n";
+    if (found && lineEnd(lines[after]).empty()) lines[after] += end;
+    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(found ? after + 1 : lines.size()), std::string(key) + " " + value + end);
+    return join(lines);
+}
+
+std::string cutsceneAddEvent(std::string_view text, float at, const std::string& name) { return asFile(animAddEvent(asState(text), 0, at, name, kLongest)); }
+
+std::string cutsceneSetEvent(std::string_view text, size_t event, float at, const std::string& name) {
+    return asFile(animSetEvent(asState(text), 0, event, at, name, kLongest));
+}
+
+std::string cutsceneRemoveEvent(std::string_view text, size_t event) { return asFile(animRemoveEvent(asState(text), 0, event)); }
 
 } // namespace mkrender::tool

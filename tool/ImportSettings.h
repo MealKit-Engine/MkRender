@@ -15,6 +15,11 @@
 //   box <x y z> <size x y z> [<rotation x y z>]
 //   sphere <x y z> <radius>
 //   capsule <x y z> <radius> <height> [<rotation x y z>]
+// The same file says how the model is imported (all optional):
+//   scale <factor>                  multiplies every length; hand-placed shapes are in the scaled space
+//   lods off                        no simpler versions for far away
+//   texturesize <pixels>            textures at most this wide and high
+// A picture a glTF refers to can have its own "<picture>.import" with a texturesize line.
 // Lines this doesn't know are kept. No window, no GPU.
 namespace mkrender::tool {
 
@@ -36,17 +41,26 @@ struct ImportShape {
 struct ImportSettings {
     CollisionKind kind = CollisionKind::Hull;
     std::vector<ImportShape> shapes;  // used when kind is Shapes
+    f32 scale = 1.0f;
+    bool lods = true;
+    u32 textureSize = 0;              // 0: as in the file
     std::vector<std::string> others;  // comments and lines of other settings, written back as they are
 };
 
 ImportSettings parseImport(std::string_view text);
 // The file's text; "" when there is nothing to say (the default and no other lines): then there is no file
 std::string importText(const ImportSettings& settings);
-// The sidecar of a model file (full path): read ("" text and default settings without one), and write or, for "", delete
+// The sidecar of a model or picture file (full path): read ("" text and default settings without one), and write or, for "", delete
 std::string readImportText(const std::string& modelFile);
 bool writeImportText(const std::string& modelFile, const std::string& text);
+// The settings in the sidecar (the defaults without one)
+ImportSettings readImport(const std::string& file);
+// The smaller of two texture size limits (0: none)
+u32 smallerLimit(u32 a, u32 b);
+// Files that can have a sidecar: models and pictures
+bool takesImport(std::string_view file);
 
-// After mkcontract renamed or moved assets (done.moves), takes each moved model's sidecar along (mkkit::AssetRename::undo
+// After mkcontract renamed or moved assets (done.moves), takes each moved file's sidecar along (mkkit::AssetRename::undo
 // gives the moves of the way back, so an undone rename is the same call).
 // A sidecar already at the new place is not written over. "" or the sidecar that stayed behind
 std::string moveImports(const std::string& project, const std::vector<mkcontract::AssetRename::Move>& moves);

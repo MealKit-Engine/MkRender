@@ -5,6 +5,7 @@
 
 #include "Assets.h"
 #include "ImportSettings.h"
+#include "MatCost.h"
 #include "MatGraphPanel.h"
 #include "NavMeshFile.h"
 #include "ProjectLook.h"
@@ -20,6 +21,7 @@
 #include "Prefab.h"
 #include "ViewTools.h"
 
+#include <memory>
 #include <mkrender/PostArea.h>
 
 #include "mkrender/DrawList.h"
@@ -445,6 +447,16 @@ private:
     std::vector<SystemInfo> m_systems;
     std::string m_composeProject, m_composeEdit, m_composeEditId; // the project they are of; text being typed and its widget
     void drawStats();
+    // Shader Costs (AppShaderCost.cpp): what each surface shader of the project adds, against the project's budgets
+    void drawShaderCosts();
+    void checkShaderCosts(); // reads the shaders again
+    struct ShaderCost {
+        std::string name, code;
+        std::unique_ptr<MatCost> cost;
+    };
+    std::vector<ShaderCost> m_shaderCosts;
+    std::string m_shaderCostsFor; // the project they are of
+    bool m_showShaderCosts = false;
     // Project Settings (AppProject.cpp): the graphics settings of mealkit.project, written at once, with their own undo
     void drawProjectSettings();
     bool writeProject(const std::string& text);
@@ -480,12 +492,23 @@ private:
         std::string text; // of the file, "" without one
         std::filesystem::file_time_type time{};
         f64 checked = 0.0;
+        bool read = false;
     };
     ImportView& importOf(const std::string& model); // read again when the file changes
+    void drawModelImport(const std::string& model, const ModelEntry& entry); // scale, far-away versions, texture size
+    void drawTextureSizeMenu(const std::string& picture);                    // a picture's own limit (Assets window)
     void drawCollisionSettings(const std::string& model, const ModelEntry& entry);
+    void applyImportChanges(); // once a frame, before anything holds a ModelEntry: loads again what was imported differently
+    std::set<std::string> m_reimport; // models whose import settings changed
+    bool m_reimportAll = false;       // a picture's did: any model may use it
+    // Inspector sections that fold, remembered in the preferences
+    bool inspectorSection(const char* key, const char* title);
+    std::set<std::string> m_closedSections;
     void saveImport(const std::string& model);      // the view's settings to the file
     void takeImportsAlong(const std::vector<mkcontract::AssetRename::Move>& moves);
     std::map<std::string, ImportView> m_imports;
+    std::string m_importScaleFor; // the model whose scale is being dragged
+    f32 m_importScale = 1.0f;
     std::vector<std::pair<std::string, std::string>> m_importUndo; // model and the file's text before each change
     // Navigation mesh (AppNavMesh.cpp, NavMeshFile.h)
     bool navBaking() const;

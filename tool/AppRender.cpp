@@ -504,6 +504,7 @@ void App::addScene(DrawList& list) {
     m_waters.clear();
     const Vec3 eye = cameraEye();
     const bool lodColors = m_debugView == DebugView::Lod;
+    std::vector<std::pair<int, Decal>> decals;
     for (const Entity& e : m_scene.entities) {
         if (isHidden(e)) continue;
         const Transform w = worldTransform(m_scene, e);
@@ -604,6 +605,16 @@ void App::addScene(DrawList& list) {
             m_lights.push_back(l);
             continue;
         }
+        if (e.is(kKindDecal)) {
+            Decal decal;
+            int order = 0;
+            if (decalOf(m_scene, e, eye, decal, order, [this](const std::string& image) {
+                    const u32 picture = m_assets.decalPicture(image);
+                    if (!picture) reportProblem("Decal " + image + ": cannot read it");
+                    return picture;
+                }))
+                decals.push_back({order, decal});
+        }
         if (e.is(kKindPostArea)) m_postAreas.push_back(postAreaOf(m_scene, e));
         if (e.is(kKindWater)) {
             const Vec3 half = Vec3{std::fabs(w.scale.x), std::fabs(w.scale.y), std::fabs(w.scale.z)} * 0.5f;
@@ -657,6 +668,9 @@ void App::addScene(DrawList& list) {
         inst.scale = w.scale;
         list.add(mesh, inst);
     }
+    std::stable_sort(decals.begin(), decals.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [order, decal] : decals) list.addDecal(decal);
+    m_renderer->setDecals(!decals.empty()); // keeps the scene depth, so only when there is something to draw
 }
 
 void App::saveScreenshot(const std::string& path, bool withUi) {
@@ -682,6 +696,7 @@ void App::frame(f64 dt) {
     pollLook();
     pollLink();
     pollNavBake();
+    applyImportChanges();
     m_dirtyNow = dirty();
 
     const ImGuiID dockspace = ImGui::GetID("MkRenderDock");
@@ -742,6 +757,7 @@ void App::frame(f64 dt) {
     m_matGraph.draw(*m_renderer, m_assets, m_project, m_time, m_showMatGraph);
     drawProblems();
     drawStats();
+    drawShaderCosts();
     if (!viewCovered) {
         drawOverlay();
         drawViewMode();

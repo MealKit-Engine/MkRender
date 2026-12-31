@@ -18,6 +18,10 @@ bool isSpot(const Entity& e); // spotAngle above 0
 // A post_area object -> the renderer's area, the same as the engine's render::addPostAreas
 PostArea postAreaOf(const Scene& scene, const Entity& e);
 
+// A decal object -> the renderer's decal, the same as the engine's render::addSceneDecals. picture: a premultiplied picture's texture index (0: none).
+// false: nothing to draw from eye (no picture, no opacity, no size, too far). order: its `order` field, lower ones are drawn first
+bool decalOf(const Scene& scene, const Entity& e, Vec3 eye, Decal& out, int& order, const std::function<u32(const std::string& image)>& picture);
+
 // Sun, sky, ground and fog at an hour (0..24, solar time) of an equinox day: the sun rises in the east at 6 and stands highest at 12. At night
 // the light is the moon's, opposite the sun. latitude: degrees north; north: which way north is, degrees from +z towards +x.
 // The values are ordinary scene lines: nothing else is stored, and a game that wants a moving sun changes them itself.

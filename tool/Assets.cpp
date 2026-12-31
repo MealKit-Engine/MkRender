@@ -192,6 +192,16 @@ u32 Assets::uploadTexture(const TextureImage& image) {
             if (!cache.empty()) writeBytes(cache, textureFileBytes(c));
         }
         if (ok) {
+            // The largest levels are left out; a block-compressed top level stays a multiple of 4
+            while (image.maxSize && std::max(c.width, c.height) > image.maxSize && c.mipLevels > 1) {
+                const u32 width = std::max(c.width / 2, 1u), height = std::max(c.height / 2, 1u);
+                const size_t top = static_cast<size_t>((c.width + 3) / 4) * ((c.height + 3) / 4) * 16;
+                if (width % 4 || height % 4 || top > c.data.size()) break;
+                c.data.erase(c.data.begin(), c.data.begin() + static_cast<std::ptrdiff_t>(top));
+                c.width = width;
+                c.height = height;
+                --c.mipLevels;
+            }
             init.width = c.width;
             init.height = c.height;
             init.mipLevels = c.mipLevels;
@@ -201,10 +211,18 @@ u32 Assets::uploadTexture(const TextureImage& image) {
         }
     }
     const std::vector<u8> mips = buildMips(image, init.mipLevels);
-    init.width = image.width;
-    init.height = image.height;
+    u32 width = image.width, height = image.height;
+    size_t skip = 0;
+    while (image.maxSize && std::max(width, height) > image.maxSize && init.mipLevels > 1) {
+        skip += static_cast<size_t>(width) * height * 4;
+        width = std::max(width / 2, 1u);
+        height = std::max(height / 2, 1u);
+        --init.mipLevels;
+    }
+    init.width = width;
+    init.height = height;
     init.format = image.srgb ? mkrhi::Format::Rgba8Srgb : mkrhi::Format::Rgba8Unorm;
-    init.data = mips.data();
+    init.data = mips.data() + skip;
     return m_renderer->createTexture(init);
 }
 
@@ -272,7 +290,9 @@ void Assets::uploadMeshes(ModelData& data, ModelEntry& entry) {
     entry.lods.clear();
     entry.movedVertices = 0;
     entry.movable = entry.pieces = kNoMesh;
-    for (const MeshData& lod : makeLods(data.mesh)) entry.lods.push_back(r.createMesh(lod));
+    if (data.lods)
+        for (const MeshData& lod : makeLods(data.mesh)) entry.lods.push_back(r.createMesh(lod));
+    else entry.lods.push_back(r.createMesh(data.mesh));
     entry.mesh = entry.lods.front();
     for (const ShapeKey& key : data.shapeKeys)
         for (const ShapeKey::Move& move : key.moves) entry.movedVertices = std::max(entry.movedVertices, move.vertex + 1);
@@ -337,12 +357,19 @@ void Assets::reload(const std::string& path) {
     m_variants.clear(); // it may be a model drawn with another material, or hold one
 }
 
+void Assets::reloadModels() {
+    m_renderer->waitIdle();
+    m_models.clear();
+    m_variants.clear();
+}
+
 void Assets::reloadAll() {
     m_renderer->waitIdle();
     m_models.clear();
     m_variants.clear();
     m_terrains.clear();
     m_images.clear();
+    m_decalPictures.clear();
     m_sprites.clear();
     m_environments.clear();
     m_luts.clear();
@@ -452,6 +479,32 @@ Assets::ImageEntry& Assets::image(const std::string& path) {
 }
 
 u32 Assets::picture(const std::string& path) { return image(path).texture; }
+
+u32 Assets::decalPicture(const std::string& path) {
+    const auto [it, added] = m_decalPictures.try_emplace(path, 0u);
+    if (!added) return it->second;
+    std::string bytes;
+    if (!readBytes(resolve(path), bytes)) return 0;
+    int w = 0, h = 0, comp = 0;
+    stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &w, &h, &comp, 4);
+    if (!pixels) return 0;
+    TextureImage t;
+    t.width = static_cast<u32>(w);
+    t.height = static_cast<u32>(h);
+    t.rgba.assign(pixels, pixels + static_cast<size_t>(w) * h * 4);
+    stbi_image_free(pixels);
+    for (size_t i = 0; i < t.rgba.size(); i += 4) { // linear light times alpha, back to sRGB: with a 2.2 curve that is c * a^(1 / 2.2)
+        const f32 k = std::pow(static_cast<f32>(t.rgba[i + 3]) / 255.0f, 1.0f / 2.2f);
+        for (size_t c = 0; c < 3; ++c) t.rgba[i + c] = static_cast<u8>(static_cast<f32>(t.rgba[i + c]) * k + 0.5f);
+    }
+    mkrhi::TextureInit init;
+    const std::vector<u8> mips = buildMips(t, init.mipLevels);
+    init.width = t.width;
+    init.height = t.height;
+    init.format = mkrhi::Format::Rgba8Srgb;
+    init.data = mips.data();
+    return it->second = m_renderer->createTexture(init);
+}
 
 const SpriteEntry& Assets::sprite(const std::string& image, int columns, int rows, int cell, f32 pivotX, f32 pivotY, bool flipX, bool flipY) {
     columns = std::max(columns, 1);

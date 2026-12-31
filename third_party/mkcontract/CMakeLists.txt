@@ -5,7 +5,7 @@
 #   mkcontract          text files, user folder, tool manifests, live connection info, module list, co-edit ops, writing asset files, asset references (standard library only)
 #   mkcontract_client   live connection client (sockets). Tools link it; the engine doesn't
 cmake_minimum_required(VERSION 3.25)
-project(mkcontract VERSION 0.21.0 LANGUAGES CXX)
+project(mkcontract VERSION 0.21.2 LANGUAGES CXX)
 
 option(MKCONTRACT_BUILD_TESTS "Build mkcontract tests" ${PROJECT_IS_TOP_LEVEL})
 

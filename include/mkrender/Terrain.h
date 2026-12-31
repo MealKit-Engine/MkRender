@@ -45,7 +45,8 @@ f32 raycastTerrain(const Heightmap& map, Vec3 center, Vec3 size, Vec3 origin, Ve
 
 // Chunk meshes (vertices relative to the box center, skirts hide cracks), the engine's view meshes
 // Layer weights (splat map): RGBA8 PNG over the same box, R G B A = weights of the four layers of a kMaterialTerrain material.
-// The image's top row is +z like the heightmap. View only (MealKit: TerrainFields::splatmap, asset/Terrain.h Splatmap)
+// The image's top row is +z like the heightmap. View only (MealKit: TerrainFields::splatmap, asset/Terrain.h Splatmap).
+// A second map of the same form holds layers 4..7 (TerrainFields::splatmap2, MaterialData::terrainSplat2)
 struct Splatmap {
     u32 size = 0;
     std::vector<u32> texels; // grid order (z = 0 at the -z edge), RGBA8 with R in the low byte
@@ -77,8 +78,10 @@ struct SampleRect {
 // already times the frame time. Flatten moves toward flattenTo (sample value). Returns the touched samples
 SampleRect applyBrush(Heightmap& map, Vec3 center, Vec3 size, TerrainBrush brush, Vec3 point, f32 radius, f32 amount, u16 flattenTo);
 // Paints layer `layer` (0..3) into the splat map at a world point: weights move toward that layer by amount × falloff, the four always
-// summing to 255. erase moves toward layer 0 instead. Returns the touched texels (in splat texels)
-SampleRect paintSplat(Splatmap& map, Vec3 center, Vec3 size, u32 layer, Vec3 point, f32 radius, f32 amount, bool erase);
+// summing to 255. erase moves toward layer 0 instead. Returns the touched texels (in splat texels).
+// With `extra` (the weights of layers 4..7, the same size as map) layer is 0..7 and the eight sum to 255; the rect is of both maps
+SampleRect paintSplat(Splatmap& map, Vec3 center, Vec3 size, u32 layer, Vec3 point, f32 radius, f32 amount, bool erase,
+                      Splatmap* extra = nullptr);
 // Heightmap samples a splat texel rect covers (to rebuild the chunks whose vertex weights changed)
 SampleRect splatToSamples(const Splatmap& splat, const Heightmap& map, const SampleRect& rect);
 // Cuts the samples within radius of the point into holes (the nearest one at least), or fills them again. Returns the touched samples

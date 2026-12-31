@@ -295,6 +295,7 @@ void App::renderOffscreen() {
 }
 
 void App::fill(DrawList& list) {
+    m_assets.refreshSplatTextures(); // before the frame begins
     // Offscreen captures read back at the last endFrame
     if (m_probeCapturePending) finishProbeFace();
     if (m_gradeCapturePending) finishGradingCapture();

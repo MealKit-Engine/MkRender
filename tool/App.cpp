@@ -715,6 +715,7 @@ void App::loadPrefs() {
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
         else if (key == "gameLook") m_gameLook = value != "false";
         else if (key == "lensEffects") m_lensEffects = value == "true";
+        else if (key == "fog") m_showFog = value != "false";
         else if (key == "alignNormal") m_alignNormal = value != "false";
         else if (key == "linkSavedPrefab") m_linkSaved = value != "false";
         else if (key == "thumbnails") m_showThumbs = value != "false";
@@ -737,7 +738,7 @@ void App::savePrefs() const {
         << "\nsnapScale " << floatText(m_snapScale) << "\nautosaveMinutes " << floatText(m_autosaveMinutes)
         << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false")
         << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false")
-        << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
+        << "\nfog " << (m_showFog ? "true" : "false") << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
     for (const std::string& folder : m_closedFolders) out << "closedFolder " << folder << "\n";
     for (const std::string& section : m_closedSections) out << "closedSection " << section << "\n";
     for (const std::string& kind : m_hiddenIcons) out << "hiddenIcon " << kind << "\n";
@@ -1242,6 +1243,7 @@ FrameParams App::frameParams(bool areas) const {
         applyPostAreas(p, sorted);
     }
     if (areas && m_gameLook) applyGiVolumes(p, m_giVolumes);
+    if (!m_showFog || !m_gameLook) p.fogDensity = p.heightFogDensity = 0.0f; // after the post areas, which can set both
     return p;
 }
 
@@ -1264,8 +1266,9 @@ TerrainLook App::terrainLook(const Entity& e) const {
     TerrainLook look;
     look.layers = e.field("layers");
     look.splatmap = e.field("splatmap");
-    const char* tiling[4] = {"tiling0", "tiling1", "tiling2", "tiling3"};
-    for (int i = 0; i < 4; ++i)
+    look.splatmap2 = e.field("splatmap2");
+    const char* tiling[8] = {"tiling0", "tiling1", "tiling2", "tiling3", "tiling4", "tiling5", "tiling6", "tiling7"};
+    for (int i = 0; i < 8; ++i)
         if (!e.field(tiling[i]).empty()) parseFloat(e.field(tiling[i]), look.tiling[i]);
     const char* rules[4] = {"rockSlope", "wetHeight", "wetBand", "bump"};
     for (int i = 0; i < 4; ++i)
@@ -1278,6 +1281,10 @@ void App::swapBrushEdit(BrushEdit& edit) {
         if (Splatmap* map = m_assets.splatmap(edit.path)) {
             std::swap(*map, edit.splatMap);
             m_assets.createSplatmap(edit.path, *map); // same data, rebuilds every chunk
+        }
+        if (Splatmap* map = m_assets.splatmap(edit.path2)) {
+            std::swap(*map, edit.splatMap2);
+            m_assets.createSplatmap(edit.path2, *map);
         }
     } else if (edit.terrain) {
         if (Heightmap* map = m_assets.heightmap(edit.path)) {
@@ -1322,6 +1329,14 @@ bool App::brushInput(bool free) {
     const bool painting = terrain && m_brush == kBrushPaintLayer;
     std::string splatPath = painting ? e.field("splatmap") : std::string();
     if (painting && splatPath.empty()) return false; // the inspector makes the file first
+    // With a second splat map (layers 5..8) a stroke changes both: the eight weights sum to 255
+    const std::string splatPath2 = painting ? e.field("splatmap2") : std::string();
+    if (painting && m_paintLayer > 3 && splatPath2.empty()) return false;
+    if (!splatPath2.empty()) {
+        const Splatmap* a = m_assets.splatmap(splatPath);
+        const Splatmap* b = m_assets.splatmap(splatPath2);
+        if (!a || !b || a->size != b->size) return false; // the inspector says so
+    }
     if (free) {
         f32 t = -1.0f;
         // The hole brush points at holes too, to fill them
@@ -1365,6 +1380,8 @@ bool App::brushInput(bool free) {
             m_strokeBefore.splat = true;
             m_strokeBefore.path = splatPath;
             if (const Splatmap* s = m_assets.splatmap(splatPath)) m_strokeBefore.splatMap = *s;
+            m_strokeBefore.path2 = splatPath2;
+            if (const Splatmap* s = m_assets.splatmap(splatPath2)) m_strokeBefore.splatMap2 = *s;
         } else if (terrain) {
             m_strokeBefore.map = *map;
             const f32 bottom = w.position.y - w.scale.y * 0.5f;
@@ -1381,17 +1398,23 @@ bool App::brushInput(bool free) {
         if (m_brushAcc >= 0.05f) {
             dt = m_brushAcc;
             m_brushAcc = 0.0f;
-            const auto asset = [&](char how, std::string value) {
-                sendBrushBase(painting ? splatPath : path, painting ? 's' : terrain ? 'h' : 't');
-                m_edit.applyOpen(Op{OpType::Asset, 0, painting ? splatPath : path, std::move(value), 0, std::string(1, how)});
+            const auto assetOf = [&](const std::string& file, char how, std::string value) {
+                sendBrushBase(file, painting ? 's' : terrain ? 'h' : 't');
+                m_edit.applyOpen(Op{OpType::Asset, 0, file, std::move(value), 0, std::string(1, how)});
             };
+            const auto asset = [&](char how, std::string value) { assetOf(painting ? splatPath : path, how, std::move(value)); };
             if (painting) {
                 if (Splatmap* s = m_assets.splatmap(splatPath)) {
-                    const Splatmap pre = *s;
-                    const SampleRect rect = paintSplat(*s, w.position, w.scale, static_cast<u32>(m_paintLayer), m_brushPoint, m_brushRadius, 3.0f * m_brushStrength * dt, io.KeyShift);
+                    Splatmap* s2 = m_assets.splatmap(splatPath2);
+                    const Splatmap pre = *s, pre2 = s2 ? *s2 : Splatmap{};
+                    const SampleRect rect = paintSplat(*s, w.position, w.scale, static_cast<u32>(m_paintLayer), m_brushPoint, m_brushRadius,
+                                                       3.0f * m_brushStrength * dt, io.KeyShift, s2);
                     const std::string value = rect.empty ? std::string() : assetops::splatValue(*s, rect);
+                    const std::string value2 = rect.empty || !s2 ? std::string() : assetops::splatValue(*s2, rect);
                     *s = pre;
+                    if (s2) *s2 = pre2;
                     if (!rect.empty) asset('s', value);
+                    if (!value2.empty()) assetOf(splatPath2, 's', value2);
                 }
             } else if (terrain) {
                 const Heightmap pre = *map;
@@ -1437,9 +1460,11 @@ bool App::brushInput(bool free) {
         if (painting) {
             if (Splatmap* s = m_assets.splatmap(splatPath)) {
                 // Strength 1 covers the center fully in about a third of a second; Shift paints layer 0 back
+                Splatmap* s2 = m_assets.splatmap(splatPath2);
                 const SampleRect rect = paintSplat(*s, w.position, w.scale, static_cast<u32>(m_paintLayer), m_brushPoint, m_brushRadius,
-                                                   3.0f * m_brushStrength * dt, io.KeyShift);
+                                                   3.0f * m_brushStrength * dt, io.KeyShift, s2);
                 if (!rect.empty) m_assets.splatmapEdited(splatPath, rect);
+                if (!rect.empty && s2) m_assets.splatmapEdited(splatPath2, rect);
             }
         } else if (terrain) {
             const SampleRect rect = terrainBrushStep(*map, w, dt);
@@ -1478,9 +1503,10 @@ bool App::brushInput(bool free) {
         }
     }
     if (m_brushHit) {
-        static const u32 kLayerColors[4] = {IM_COL32(200, 160, 110, 230), IM_COL32(120, 210, 110, 230), IM_COL32(90, 170, 230, 230),
-                                            IM_COL32(210, 210, 210, 230)};
-        const u32 color = painting ? kLayerColors[m_paintLayer & 3] : terrain ? IM_COL32(255, 220, 90, 220) : (m_scatterErase != io.KeyShift ? IM_COL32(255, 110, 90, 220) : IM_COL32(120, 230, 120, 220));
+        static const u32 kLayerColors[8] = {IM_COL32(200, 160, 110, 230), IM_COL32(120, 210, 110, 230), IM_COL32(90, 170, 230, 230),
+                                            IM_COL32(210, 210, 210, 230), IM_COL32(230, 120, 90, 230),  IM_COL32(230, 210, 90, 230),
+                                            IM_COL32(180, 130, 230, 230), IM_COL32(90, 210, 200, 230)};
+        const u32 color = painting ? kLayerColors[m_paintLayer & 7] : terrain ? IM_COL32(255, 220, 90, 220) : (m_scatterErase != io.KeyShift ? IM_COL32(255, 110, 90, 220) : IM_COL32(120, 230, 120, 220));
         drawBrushOutline(map, w.position, w.scale, color);
         if (!terrain && !(m_scatterErase != io.KeyShift)) drawScatterReadout(e.id);
     }
@@ -1570,10 +1596,29 @@ void App::drawBrushInspector(Entity& e) {
                     m_assets.createSplatmap(made, flatSplatmap(256));
                 }
             } else {
-                const char* layers[] = {tr("Layer 1"), tr("Layer 2"), tr("Layer 3"), tr("Layer 4")};
-                for (int i = 0; i < 4; ++i) {
+                const char* layers[] = {tr("Layer 1"), tr("Layer 2"), tr("Layer 3"), tr("Layer 4"),
+                                        tr("Layer 5"), tr("Layer 6"), tr("Layer 7"), tr("Layer 8")};
+                // Layers 5..8: a layer material with more than four materials, and their own weights
+                const std::string model = e.field("layers"), splat2 = e.field("splatmap2");
+                const int materials = model.empty() ? 0 : static_cast<int>(m_assets.model(model).baseTextures.size());
+                const int count = splat2.empty() ? 4 : std::clamp(materials, 4, 8);
+                m_paintLayer = std::min(m_paintLayer, count - 1);
+                for (int i = 0; i < count; ++i) {
                     if (i) form::sameLineIfFits(radioWidth(layers[i]));
                     if (radioButton(layers[i], m_paintLayer == i)) m_paintLayer = i;
+                }
+                const Splatmap* first = m_assets.splatmap(splat);
+                if (splat2.empty() && materials > 4 && first) {
+                    const std::string made = "terrain/" + sceneStem() + "_" + std::to_string(e.id) + "_splat2.png";
+                    if (iconButton(kIconAdd, tr("New weights for layers 5 to 8"), trf("%s (written when the scene is saved)", made.c_str()).c_str()) && !coeditBlocks("A new brush file")) {
+                        endEditStep();
+                        e.setField("splatmap2", made);
+                        m_assets.createSplatmap(made, flatSplatmap(first->size, 0u));
+                    }
+                } else if (!splat2.empty()) {
+                    const Splatmap* second = m_assets.splatmap(splat2);
+                    if (!first || !second || first->size != second->size)
+                        ImGui::TextColored(mkkit::warning(), "%s", tr("The two layer weight images (splatmap, splatmap2) must load and be the same size."));
                 }
                 if (e.field("layers").empty()) ImGui::TextColored(mkkit::warning(), "%s", tr("Set a layer material (layers field) to see the layers."));
             }

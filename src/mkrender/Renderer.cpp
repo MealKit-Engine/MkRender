@@ -217,6 +217,7 @@ struct MaterialGpu {
     f32 occlusionStrength, clearcoat, clearcoatRoughness;
 };
 static_assert(sizeof(MaterialGpu) == 224);
+constexpr u32 kTerrainLayers8 = 4096u; // Forward.hlsl: set by toGpu only, never by a host
 
 // Pixel shader variants (LightingModel order, mkrender_shader LIGHTING_MODEL=n in CMakeLists.txt)
 const mkrhi::ShaderCode kLightingPS[kLightingModelCount] = {
@@ -1657,7 +1658,7 @@ MaterialGpu toGpu(const MaterialData& d) {
     g.normalScale = d.normalScale;
     const u32 textures[4] = {d.baseColorTexture, d.normalTexture, d.metallicRoughnessTexture, d.emissiveTexture};
     std::memcpy(g.textures, textures, sizeof(textures));
-    g.features = d.features & ~kMaterialSurfaceVertex; // a host may use that bit for its own flags (MealKit: noCollide)
+    g.features = d.features & ~(kMaterialSurfaceVertex | kTerrainLayers8); // a host may use the first bit for its own flags (MealKit: noCollide)
     std::memcpy(g.outlineColor, d.outlineColor, sizeof(g.outlineColor));
     g.outlineWidth = d.outlineWidth;
     std::memcpy(g.rimColor, d.rimColor, sizeof(g.rimColor));
@@ -1692,6 +1693,17 @@ MaterialGpu toGpu(const MaterialData& d) {
         g.rimStrength = d.terrainRoughness[3];
         std::memcpy(g.dissolveColor, d.terrainRules, sizeof(g.dissolveColor));
         g.dissolveEdge = d.terrainRules[3];
+        if (d.terrainSplat2 != kNoTexture && d.terrainSplat2Size >= 2) { // eight layers: the rest in the surface parameters
+            // (terrain takes no surface shader). Indices as float values: their bits would be denormals, which a GPU may flush
+            for (int i = 0; i < 4; ++i) {
+                g.surfaceParams[i] = d.terrainTextures2[i] == kNoTexture ? -1.0f : static_cast<f32>(d.terrainTextures2[i]);
+                g.surfaceParams[4 + i] = d.terrainTiling2[i];
+                g.surfaceParams[8 + i] = d.terrainRoughness2[i];
+            }
+            g.surfaceParams[12] = static_cast<f32>(d.terrainSplat2);
+            g.surfaceParams[13] = static_cast<f32>(d.terrainSplat2Size);
+            g.features |= kTerrainLayers8;
+        }
         g.features &= ~(kMaterialOutline | kMaterialRim | kMaterialDissolve | kMaterialWind | kMaterialBlend | kMaterialGlow | kMaterialSubsurface);
     }
     return g;
@@ -1725,7 +1737,7 @@ void Renderer::setMaterialSurface(u32 material, u32 surface) {
 }
 
 void Renderer::setMaterialSurfaceParams(u32 material, const f32 (&values)[kSurfaceParamFloats]) {
-    if (!m || material >= m->materials.size()) return;
+    if (!m || material >= m->materials.size() || (m->materials[material].features & kMaterialTerrain)) return;
     std::memcpy(m->materials[material].surfaceParams, values, sizeof(values));
 }
 
@@ -1745,7 +1757,8 @@ void Renderer::updateMaterial(u32 index, const MaterialData& d) {
     const u32 surface = m->materials[index].features & 0xFFFF0000u;
     const MaterialGpu old = m->materials[index];
     m->materials[index] = toGpu(d);
-    std::memcpy(m->materials[index].surfaceParams, old.surfaceParams, sizeof(old.surfaceParams));
+    if (!(m->materials[index].features & kMaterialTerrain)) // terrain keeps its layers 4..7 there (toGpu)
+        std::memcpy(m->materials[index].surfaceParams, old.surfaceParams, sizeof(old.surfaceParams));
     if (!(m->materials[index].features & (kMaterialTerrain | kMaterialBlend))) m->materials[index].features |= surface;
     m->flagSurfaceVertex(m->materials[index]);
     m->waterMaterials |= (m->materials[index].features & kMaterialWater) != 0;

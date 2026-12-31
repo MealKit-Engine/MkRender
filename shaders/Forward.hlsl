@@ -30,6 +30,7 @@ static const uint kMaterialTerrain = 64u;
 static const uint kMaterialGlow = 256u;
 static const uint kMaterialSubsurface = 512u;
 static const uint kMaterialWater = 1024u;
+static const uint kTerrainLayers8 = 4096u; // terrain with eight layers (Renderer.cpp toGpu)
 
 struct Instance // 64 bytes (render::InstanceData)
 {
@@ -1309,8 +1310,84 @@ float4 terrainRock(uint texture, float3 p, float3 n, float tiling, float farBlen
     return c;
 }
 
+// Eight layers (kTerrainLayers8): weights 0..3 from the vertex color as with four, 4..7 from the second splat map per pixel; their
+// textures, tiling, roughness and that map sit in surfaceParams. The same rules, variation and height blend as with four layers
+uint terrainTextureIndex(float v)
+{
+    return v < 0.0 ? kNoTexture : uint(v);
+}
+
+TerrainSurface terrainSurface8(FrameConstants frame, Material mat, VSOutput input)
+{
+    float3 p = input.worldPos;
+    float3 n = normalize(input.normal);
+    float dist = distance(p, frame.cameraPos.xyz);
+    float farBlend = saturate((dist - 6.0) / 40.0);
+    float4 tiling = max(float4(mat.outlineColor, mat.outlineWidth), 0.05);
+    float4 rough = float4(mat.rimColor, mat.rimStrength);
+    float4 rules = float4(mat.dissolveColor, mat.dissolveEdge);
+    float4 tex2 = mat.surfaceParams[0], tiling2 = max(mat.surfaceParams[1], 0.05), rough2 = mat.surfaceParams[2];
+    float size = mat.surfaceParams[3].y;
+
+    float4 w = input.splat;
+    // Texel centers: the map's first and last texels lie on the box's edges, like the vertex weights
+    float4 w2 = mkSampleLevel2D(uint(mat.surfaceParams[3].x), g_linearClamp, (saturate(input.uv) * (size - 1.0) + 0.5) / size, 0.0);
+    if (dot(w, float4(1.0, 1.0, 1.0, 1.0)) + dot(w2, float4(1.0, 1.0, 1.0, 1.0)) < 0.01)
+        w = float4(1.0, 0.0, 0.0, 0.0);
+    float slope = 1.0 - n.y;
+    float rock = smoothstep(rules.x, rules.x + 0.15, slope);
+    float wet = 1.0 - smoothstep(rules.y, rules.y + max(rules.z, 0.01), p.y);
+    float wetAmount = wet * 0.85 * (1.0 - rock);
+    w = lerp(w, float4(0.0, 0.0, 1.0, 0.0), wetAmount);
+    w2 *= 1.0 - wetAmount;
+    w = lerp(w, float4(0.0, 0.0, 0.0, 1.0), rock);
+    w2 *= 1.0 - rock;
+    float macro = valueNoise(float3(p.xz * 0.045, 1.7)) * 0.65 + valueNoise(float3(p.xz * 0.19, 4.1)) * 0.35;
+    w.y *= lerp(0.55, 1.45, macro);
+    float total = max(dot(w, float4(1.0, 1.0, 1.0, 1.0)) + dot(w2, float4(1.0, 1.0, 1.0, 1.0)), 1e-4);
+    w /= total;
+    w2 /= total;
+
+    float4 l0 = terrainLayer(mat.textures.x, p.xz / tiling.x, farBlend);
+    float4 l1 = terrainLayer(mat.textures.y, p.xz / tiling.y, farBlend);
+    float4 l2 = terrainLayer(mat.textures.z, p.xz / tiling.z, farBlend);
+    float4 l3 = slope > 0.08 ? terrainRock(mat.textures.w, p, n, tiling.w, farBlend) : terrainLayer(mat.textures.w, p.xz / tiling.w, farBlend);
+    float4 l4 = terrainLayer(terrainTextureIndex(tex2.x), p.xz / tiling2.x, farBlend);
+    float4 l5 = terrainLayer(terrainTextureIndex(tex2.y), p.xz / tiling2.y, farBlend);
+    float4 l6 = terrainLayer(terrainTextureIndex(tex2.z), p.xz / tiling2.z, farBlend);
+    float4 l7 = terrainLayer(terrainTextureIndex(tex2.w), p.xz / tiling2.w, farBlend);
+
+    float4 heights = float4(l0.a, l1.a, l2.a, l3.a), heights2 = float4(l4.a, l5.a, l6.a, l7.a);
+    float4 score = w + heights * 0.6 * saturate(w * 4.0);
+    float4 score2 = w2 + heights2 * 0.6 * saturate(w2 * 4.0);
+    float4 highest = max(score, score2);
+    float top = max(max(highest.x, highest.y), max(highest.z, highest.w));
+    // step: with eight layers the top score can be under the margin, and a layer without weight must not come in
+    float4 b = max(score - (top - 0.18), 0.0) * step(1e-4, w);
+    float4 b2 = max(score2 - (top - 0.18), 0.0) * step(1e-4, w2);
+    float sum = max(dot(b, float4(1.0, 1.0, 1.0, 1.0)) + dot(b2, float4(1.0, 1.0, 1.0, 1.0)), 1e-4);
+    b /= sum;
+    b2 /= sum;
+
+    TerrainSurface s;
+    s.albedo = l0.rgb * b.x + l1.rgb * b.y + l2.rgb * b.z + l3.rgb * b.w + l4.rgb * b2.x + l5.rgb * b2.y + l6.rgb * b2.z + l7.rgb * b2.w;
+    s.albedo *= lerp(0.82, 1.12, macro);
+    s.roughness = dot(b, rough) + dot(b2, rough2);
+    float h = (dot(b, heights) + dot(b2, heights2)) * rules.w;
+    float3 dpdx = ddx(p), dpdy = ddy(p);
+    float3 r1 = cross(dpdy, n), r2 = cross(n, dpdx);
+    float det = dot(dpdx, r1);
+    float3 grad = sign(det) * (ddx(h) * r1 + ddy(h) * r2);
+    s.normal = normalize(abs(det) * n - grad);
+    if (!(dot(s.normal, s.normal) > 0.0))
+        s.normal = n;
+    return s;
+}
+
 TerrainSurface terrainSurface(FrameConstants frame, Material mat, VSOutput input)
 {
+    if (mat.features & kTerrainLayers8)
+        return terrainSurface8(frame, mat, input);
     float3 p = input.worldPos;
     float3 n = normalize(input.normal);
     float dist = distance(p, frame.cameraPos.xyz);

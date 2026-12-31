@@ -413,6 +413,7 @@ private:
         std::string name;                  // of assets/cutscenes/<name>.cutscene
         std::string path, text;            // the picked file
         std::string model, error;          // the camera file the clips are from
+        std::filesystem::file_time_type modelTime{}; // of that file as read: exported again, it is read again
         std::vector<CameraClip> clips;
         f32 time = 0.0f;
         bool playing = false, look = true; // look: the view is the cutscene's camera
@@ -791,6 +792,7 @@ private:
     ProjectLook m_look;
     bool m_gameLook = true;    // View > Game look
     bool m_lensEffects = false; // View > Depth of field and motion blur
+    bool m_showFog = true;     // View > Fog: the scene's fog, off to see a large scene while editing
     std::filesystem::file_time_type m_lookTime{}, m_rampTime{};
     f64 m_lookCheck = 0.0;
     void readLook();  // from the project file, with its lighting model
@@ -871,7 +873,7 @@ private:
     f32 m_stampHeight = 2.0f;
     u64 m_erodeSeed = 1;
     ScatterLimits m_scatterLimits; // brush settings, not saved in the scene
-    int m_paintLayer = 1; // splat layer the paint brush adds (0..3)
+    int m_paintLayer = 1; // splat layer the paint brush adds (0..7)
     TerrainLook terrainLook(const Entity& e) const; // the terrain object's look fields
     f32 m_brushRadius = 4.0f, m_brushStrength = 0.5f;
     bool m_scatterErase = false;
@@ -885,6 +887,8 @@ private:
         std::string path;
         Heightmap map;
         Splatmap splatMap;
+        std::string path2; // the second splat map (layers 5..8), empty without one
+        Splatmap splatMap2;
         std::vector<ScatterInstance> items;
     };
     std::vector<BrushEdit> m_brushEdits; // undo entries "\x01<index>" point here

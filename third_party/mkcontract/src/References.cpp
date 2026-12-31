@@ -843,6 +843,16 @@ AssetRename planRename(const std::string& project, const std::string& fromName, 
             moves[other] = next.substr(0, next.size() - mine.size()) + std::string(others);
     }
 
+    // A model's or a picture's import settings, "<file>.import", go with it
+    for (const auto& [a, next] : std::map<std::string, std::string>(moves)) {
+        const bool imported = endsWith(a, ".glb") || endsWith(a, ".gltf") || endsWith(a, ".png") || endsWith(a, ".jpg") || endsWith(a, ".jpeg");
+        if (!imported || !pathExists(joinPath(project, std::string(kAssets) + a + ".import"))) continue;
+        if (pathExists(joinPath(project, std::string(kAssets) + next + ".import")) && !moves.count(next + ".import") &&
+            !samePlace(pathOf(project) / "assets" / pathOf(a), pathOf(project) / "assets" / pathOf(next)))
+            return fail(next + ".import is there already");
+        moves[a + ".import"] = next + ".import";
+    }
+
     Targets targets;
     for (const auto& [a, next] : moves) {
         if (endingOf(a) != endingOf(next)) return fail(endingOf(a).empty() ? "it has no ending, and the new name has one" : "the ending stays " + endingOf(a));

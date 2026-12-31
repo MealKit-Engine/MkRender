@@ -947,7 +947,8 @@ TextFields builtinDefaults(const std::string& kind) {
     if (kind == kKindReverb) return {{"roomSize", "0.6"}, {"damping", "0.5"}, {"wet", "0.35"}, {"width", "1"}, {"fade", "0.8"}};
     if (kind == kKindTerrain) // engine scene::TerrainFields (look fields: layered material and splat map)
         return {{"heightmap", ""}, {"layers", ""},      {"splatmap", ""},  {"tiling0", "4"},     {"tiling1", "4"},    {"tiling2", "4"},
-                {"tiling3", "4"},  {"rockSlope", "0.35"}, {"wetHeight", "-1000"}, {"wetBand", "0.6"}, {"bump", "0.06"}};
+                {"tiling3", "4"},  {"splatmap2", ""},   {"tiling4", "4"},  {"tiling5", "4"},     {"tiling6", "4"},    {"tiling7", "4"},
+                {"rockSlope", "0.35"}, {"wetHeight", "-1000"}, {"wetBand", "0.6"}, {"bump", "0.06"}};
     if (kind == kKindSprite)
         return {{"image", ""},  {"columns", "1"}, {"rows", "1"},   {"cell", "0"},      {"pivotX", "0.5"},   {"pivotY", "0.5"},
                 {"pixelsPerUnit", "0"}, {"layer", "0"}, {"flipX", "false"}, {"flipY", "false"}, {"pixelArt", "false"}};

@@ -108,6 +108,13 @@ struct MaterialData {
     f32 terrainRoughness[4] = {0.9f, 0.9f, 0.35f, 0.85f};
     f32 terrainRules[4] = {0.35f, -1000.0f, 0.6f, 0.06f}; // rock slope start (1 - normal y) → layer 3, wet height (world y) → layer 2,
                                                           // wet band (m), bump height (m)
+    // Layers 4..7, only with terrainSplat2 (without it the terrain has four layers): terrainSplat2 = their weights over the box
+    // (square RGBA8 linear, one mip, row 0 = the -z edge; terrainSplat2Size texels per side), read per pixel at the mesh's uv
+    u32 terrainSplat2 = kNoTexture;
+    u32 terrainSplat2Size = 0;
+    u32 terrainTextures2[4] = {kNoTexture, kNoTexture, kNoTexture, kNoTexture}; // base color (A height)
+    f32 terrainTiling2[4] = {4.0f, 4.0f, 4.0f, 4.0f};
+    f32 terrainRoughness2[4] = {0.9f, 0.9f, 0.9f, 0.9f};
 };
 
 } // namespace mkrender

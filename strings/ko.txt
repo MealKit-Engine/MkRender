@@ -1030,3 +1030,17 @@ Own value (off: the base material's) = 따로 정한 값 (끄면 바탕 재질�
 Base color = 기본 색
 Revert = 되돌리기
 Save or revert %s first = %s을(를) 먼저 저장하거나 되돌리세요
+
+# Compare Versions
+Compare Versions = 버전 비교
+Cannot read the other version: %s = 다른 버전을 읽을 수 없어요: %s
+No committed version of this scene: the project needs git and a commit that holds the file. = 이 씬의 커밋된 버전이 없어요. 프로젝트에 git과 이 파일이 든 커밋이 필요해요.
+Last commit = 마지막 커밋
+Saved file = 저장된 파일
+Another file... = 다른 파일...
+Choose what to compare the open scene with. = 열린 씬을 무엇과 비교할지 고르세요.
+Compared with: %s. The list does not follow later edits: compare again to refresh it. = 비교 대상: %s. 이후의 편집은 목록에 반영되지 않아요. 다시 비교하면 갱신돼요.
+Nothing differs. = 다른 점이 없어요.
+added = 추가됨
+removed = 삭제됨
+changed = 변경됨

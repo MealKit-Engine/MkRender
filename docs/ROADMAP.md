@@ -30,7 +30,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 - [ ] **RD7. Animation view**: attach points saved with a model or clip (row first: the engine has no format for them; the window previews a model held at a joint without saving); several skins per model and more than 64 joints. Morph targets are the engine's G20.
 - [ ] **RD8. Baking**: lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
 - [ ] **RD9. Blockout** (decided): the blockout boxes exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).
-- [ ] **RD10. Large scenes and teams**: scenes made of sub-scenes, a view of what differs between two versions of a scene.
+- [ ] **RD10. Large scenes and teams**: scenes made of sub-scenes (done: merging two people's changes, `--merge`; a view of what differs between two versions, Compare Versions, 0.56.0).
 - [ ] **RD11. Measuring and capture**: a shader cost view, a RenderDoc capture button, a turntable as one video file (it writes pictures now).
 - [ ] **RD12. Renderer and automation**: recovery from a lost device (the window still closes; unsaved work is kept first), texture streaming, a temporal upscaler (row first; EASU is in the engine's "Opt-in rendering features", HDR output is G21); scene edits from the command line for scripts and agents (engine ROADMAP MCP2).
 

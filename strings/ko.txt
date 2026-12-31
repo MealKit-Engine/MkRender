@@ -721,3 +721,23 @@ Height = 높이
 Doorway = 문 구멍
 Add the room = 방 추가
 Collision boxes = 충돌 상자
+
+# Terrain and foliage tools
+Erode = 침식
+Rain wears slopes into gullies and leaves the soil lower down = 빗물이 비탈에 골을 파고 흙을 아래에 쌓아요
+Stamp = 도장 찍기
+A click adds a whole shape; Shift turns it upside down = 한 번 클릭하면 모양 전체가 올라가요. Shift는 거꾸로 찍기
+Hill = 언덕
+Mountain = 산
+Mesa = 고원
+Crater = 분화구
+Height (m) = 높이 (m)
+Limit slope = 경사 제한
+Instances are painted only on ground this steep (0 level, 90 a wall) = 이 경사의 땅에만 칠해요 (0은 평지, 90은 벽)
+Degrees = 각도
+Limit height = 높이 제한
+Instances are painted only between these world heights; the brush shows the height under it = 이 월드 높이 사이에만 칠해요. 브러시 아래 높이가 함께 보여요
+Heights (m) = 높이 (m)
+Sink (m) = 파묻기 (m)
+New instances go this far into the ground (times their scale), so they don't float on slopes. They stay upright = 새 인스턴스를 이만큼 땅에 묻어서 (크기에 비례) 비탈에서 뜨지 않게 해요. 똑바로 선 채예요
+Height %.1f m, slope %.0f degrees = 높이 %.1f m, 경사 %.0f도

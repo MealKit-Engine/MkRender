@@ -1090,12 +1090,16 @@ f32 App::rayEntity(const Entity& e, Vec3 eye, Vec3 dir, bool posed, Vec3* normal
     return length(hitWorld - eye);
 }
 
-bool App::raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance) {
+bool App::raySurface(Vec3 eye, Vec3 dir, u32 skipId, f32& distance, Vec3* normal) {
     distance = 1e30f;
     for (const Entity& e : m_scene.entities) {
         if (e.id == skipId || isHidden(e) || isMarker(e) || isArea(e) || e.is(kKindScatter) || e.is(kKindSprite)) continue;
-        const f32 d = rayEntity(e, eye, dir);
-        if (d >= 0.0f && d < distance) distance = d;
+        Vec3 n{0.0f, 1.0f, 0.0f};
+        const f32 d = rayEntity(e, eye, dir, false, normal ? &n : nullptr);
+        if (d >= 0.0f && d < distance) {
+            distance = d;
+            if (normal) *normal = n;
+        }
     }
     return distance < 1e29f;
 }
@@ -1351,6 +1355,7 @@ bool App::brushInput(bool free) {
         } else {
             m_strokeBefore.items = m_assets.scatter(path).items;
         }
+        if (terrain && m_brush == kBrushStamp) placeStamp(*map, path, w, io.KeyShift);
     }
     f32 dt = std::min(io.DeltaTime, 0.1f);
     if (m_brushStroke && m_brushHit && m_edit.session()) {
@@ -1372,10 +1377,8 @@ bool App::brushInput(bool free) {
                     if (!rect.empty) asset('s', value);
                 }
             } else if (terrain) {
-                const auto brush = static_cast<TerrainBrush>(m_brush);
-                const bool additive = brush == TerrainBrush::Raise || brush == TerrainBrush::Lower || brush == TerrainBrush::Noise;
                 const Heightmap pre = *map;
-                const SampleRect rect = applyBrush(*map, w.position, w.scale, brush, m_brushPoint, m_brushRadius, (additive ? 0.2f : 6.0f) * m_brushStrength * dt, m_flattenTo);
+                const SampleRect rect = terrainBrushStep(*map, w, dt);
                 const std::string value = rect.empty ? std::string() : assetops::heightValue(*map, rect);
                 *map = pre;
                 if (!rect.empty) asset('h', value);
@@ -1400,13 +1403,17 @@ bool App::brushInput(bool free) {
                 const f32 top = m_brushPoint.y + m_brushRadius + 50.0f;
                 const auto floorAt = [&](f32 x, f32 z, f32* y) {
                     f32 d = 0.0f;
-                    if (!raySurface({x, top, z}, {0.0f, -1.0f, 0.0f}, e.id, d)) return false;
+                    Vec3 normal{0.0f, 1.0f, 0.0f};
+                    if (!raySurface({x, top, z}, {0.0f, -1.0f, 0.0f}, e.id, d, &normal)) return false;
                     *y = top - d;
-                    return true;
+                    return scatterAllowed(m_scatterLimits, *y, normal);
                 };
                 std::vector<ScatterInstance> items = m_assets.scatter(path).items;
                 const size_t had = items.size();
-                if (paintScatter(items, p, maxAdd, floorAt, random01)) asset('a', assetops::itemsText(items, had));
+                if (paintScatter(items, p, maxAdd, floorAt, random01)) {
+                    sinkScatter(items, had, m_scatterLimits.sink);
+                    asset('a', assetops::itemsText(items, had));
+                }
             }
         }
     } else if (m_brushStroke && m_brushHit) {
@@ -1418,11 +1425,7 @@ bool App::brushInput(bool free) {
                 if (!rect.empty) m_assets.splatmapEdited(splatPath, rect);
             }
         } else if (terrain) {
-            const auto brush = static_cast<TerrainBrush>(m_brush);
-            // Raise/Lower: strength 1 = a fifth of the box height per second at the center (the editor's numbers)
-            const bool additive = brush == TerrainBrush::Raise || brush == TerrainBrush::Lower || brush == TerrainBrush::Noise;
-            const f32 amount = (additive ? 0.2f : 6.0f) * m_brushStrength * dt;
-            const SampleRect rect = applyBrush(*map, w.position, w.scale, brush, m_brushPoint, m_brushRadius, amount, m_flattenTo);
+            const SampleRect rect = terrainBrushStep(*map, w, dt);
             if (!rect.empty) m_assets.heightmapEdited(path, rect);
         } else if (m_scatterErase != io.KeyShift) {
             if (!m_assets.scatter(path).items.empty()) eraseScatter(m_assets.scatterEdit(path).items, m_brushPoint, m_brushRadius);
@@ -1444,12 +1447,17 @@ bool App::brushInput(bool free) {
             const f32 top = m_brushPoint.y + m_brushRadius + 50.0f;
             const auto floorAt = [&](f32 x, f32 z, f32* y) {
                 f32 d = 0.0f;
-                if (!raySurface({x, top, z}, {0.0f, -1.0f, 0.0f}, e.id, d)) return false;
+                Vec3 normal{0.0f, 1.0f, 0.0f};
+                if (!raySurface({x, top, z}, {0.0f, -1.0f, 0.0f}, e.id, d, &normal)) return false;
                 *y = top - d;
-                return true;
+                return scatterAllowed(m_scatterLimits, *y, normal);
             };
             std::vector<ScatterInstance> items = m_assets.scatter(path).items;
-            if (paintScatter(items, p, maxAdd, floorAt, random01)) m_assets.scatterEdit(path).items = std::move(items);
+            const size_t had = items.size();
+            if (paintScatter(items, p, maxAdd, floorAt, random01)) {
+                sinkScatter(items, had, m_scatterLimits.sink);
+                m_assets.scatterEdit(path).items = std::move(items);
+            }
         }
     }
     if (m_brushHit) {
@@ -1457,6 +1465,7 @@ bool App::brushInput(bool free) {
                                             IM_COL32(210, 210, 210, 230)};
         const u32 color = painting ? kLayerColors[m_paintLayer & 3] : terrain ? IM_COL32(255, 220, 90, 220) : (m_scatterErase != io.KeyShift ? IM_COL32(255, 110, 90, 220) : IM_COL32(120, 230, 120, 220));
         drawBrushOutline(map, w.position, w.scale, color);
+        if (!terrain && !(m_scatterErase != io.KeyShift)) drawScatterReadout(e.id);
     }
     return m_brushStroke || m_brushHit;
 }
@@ -1521,14 +1530,17 @@ void App::drawBrushInspector(Entity& e) {
             {kIconFlatten, tr("Flatten"), tr("Levels the ground to the height where the stroke starts")},
             {kIconSmooth, tr("Smooth"), tr("Evens out steps and spikes")},
             {kIconNoise, tr("Noise"), tr("Adds small random bumps")},
-            {kIconPaint, tr("Paint layer"), tr("Paints one of the material layers; Shift paints layer 1 back")}};
-        for (int i = 0; i < 6; ++i) {
+            {kIconPaint, tr("Paint layer"), tr("Paints one of the material layers; Shift paints layer 1 back")},
+            {kIconErode, tr("Erode"), tr("Rain wears slopes into gullies and leaves the soil lower down")},
+            {kIconStamp, tr("Stamp"), tr("A click adds a whole shape; Shift turns it upside down")}};
+        for (int i = 0; i < 8; ++i) {
             if (i) form::sameLineIfFits(ImGui::GetFrameHeight());
             if (iconButton(brushes[i].glyph, brushes[i].name, brushes[i].about, m_brush == i)) m_brush = i;
         }
         form::sameLineIfFits(ImGui::CalcTextSize(brushes[m_brush].name).x); // the picked one in words
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(brushes[m_brush].name);
+        if (m_brush == kBrushStamp) drawStampSettings();
         if (m_brush == kBrushPaintLayer) {
             std::string splat = e.field("splatmap");
             if (splat.empty()) {
@@ -1557,8 +1569,11 @@ void App::drawBrushInspector(Entity& e) {
     }
     row(tr("Radius (m)"));
     form::slider("##bradius", &m_brushRadius, 0.5f, 64.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
-    row(tr("Strength"));
-    form::slider("##bstrength", &m_brushStrength, 0.01f, 1.0f, "%.2f");
+    if (!(terrain && m_brush == kBrushStamp)) {
+        row(tr("Strength"));
+        form::slider("##bstrength", &m_brushStrength, 0.01f, 1.0f, "%.2f");
+    }
+    if (!terrain) drawScatterLimits();
     ImGui::EndDisabled();
 }
 

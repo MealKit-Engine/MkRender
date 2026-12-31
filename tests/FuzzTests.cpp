@@ -56,6 +56,7 @@ void graph(std::string_view in) {
     if (!matgraph::load(std::string(in), read, error)) return;
     const std::string text = matgraph::save(read);
     must(matgraph::load(text, again, error), "a written graph can't be read");
+    if (matgraph::save(again) != text) std::fprintf(stderr, "first:\n%s\nsecond:\n%s\n", text.c_str(), matgraph::save(again).c_str());
     must(matgraph::save(again) == text, "a written graph reads as another one");
     matgraph::generate(read, "a", code, error);
 }

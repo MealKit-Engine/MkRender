@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <set>
@@ -142,7 +143,11 @@ Graph newGraph() {
 
 namespace {
 
+// Libraries disagree on reading and writing infinity, "nan" and numbers beyond float's range: a graph keeps to plain ones
+float plain(float v) { return std::fabs(v) <= 1.0e30f ? v : 0.0f; }
+
 std::string number(float v) {
+    v = plain(v);
     char text[32];
     std::snprintf(text, sizeof(text), "%.6g", static_cast<double>(v));
     return text;
@@ -221,6 +226,7 @@ bool load(const std::string& text, Graph& out, std::string& error) {
             if (!k) return fail("unknown node kind '" + n.kind + "'");
             if (id <= 0 || out.nodes.count(id)) return fail("node number used twice");
             for (const Pin& p : k->in) n.in.push_back(p.number);
+            n.x = plain(n.x), n.y = plain(n.y);
             if (n.kind == "output") n.value[0] = kDefaultOffset; // files from before the offset have no value line
             out.nodes[id] = n;
             continue;
@@ -244,11 +250,12 @@ bool load(const std::string& text, Graph& out, std::string& error) {
         else if (word == "value") {
             for (float& v : n.value)
                 if (!(words >> v)) break;
+            for (float& v : n.value) v = plain(v);
         } else if (word == "input") {
             size_t pin = 0;
             float v = 0.0f;
             if (!(words >> pin >> v) || pin >= n.in.size()) return fail("bad input");
-            n.in[pin] = v;
+            n.in[pin] = plain(v);
         } else
             return fail("unknown line '" + word + "'");
     }

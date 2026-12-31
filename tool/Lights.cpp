@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 
 namespace mkrender::tool {
@@ -67,6 +68,28 @@ bool lightOf(const Scene& scene, const Entity& e, PointLight& out, const std::fu
         out.innerAngle = out.outerAngle * (1.0f - std::clamp(number(e, "spotSoftness", 0.3f), 0.0f, 1.0f));
         if (const std::string image = e.field("cookie"); cookie && !image.empty()) out.cookie = cookie(image);
     }
+    return true;
+}
+
+bool waterSheetOf(const Scene& scene, const Entity& e, WaterSheet& out) {
+    const Transform w = worldTransform(scene, e);
+    const Vec3 half = Vec3{std::fabs(w.scale.x), std::fabs(w.scale.y), std::fabs(w.scale.z)} * 0.5f;
+    if (e.field("surface") != "true" || half.x <= 0.0f || half.z <= 0.0f) return false;
+    out = {};
+    out.min = w.position - half;
+    out.max = w.position + half;
+    f32 flow[3] = {};
+    if (std::sscanf(e.field("flow").c_str(), "%f %f %f", &flow[0], &flow[1], &flow[2]) == 3) out.flow = {flow[0], 0.0f, flow[2]};
+    const Vec3 shallow = linearColor(e, "shallowColor", 89, 153, 149), deep = linearColor(e, "deepColor", 25, 63, 75);
+    out.shallowColor[0] = shallow.x, out.shallowColor[1] = shallow.y, out.shallowColor[2] = shallow.z;
+    out.deepColor[0] = deep.x, out.deepColor[1] = deep.y, out.deepColor[2] = deep.z;
+    out.clearness = std::max(number(e, "clearness", 2.0f), 0.05f);
+    out.waveHeight = std::max(number(e, "waveHeight", 0.12f), 0.0f);
+    out.waveLength = std::max(number(e, "waveLength", 9.0f), 0.1f);
+    out.foamWidth = std::max(number(e, "foamWidth", 0.6f), 0.0f);
+    out.caustics = std::max(number(e, "caustics", 0.5f), 0.0f);
+    out.wetBand = std::max(number(e, "wetBand", 0.2f), 0.0f);
+    out.mirror = e.field("mirror") == "true";
     return true;
 }
 

@@ -45,6 +45,7 @@ static_assert(sizeof(InstanceData) == 64, "InstanceData must match the HLSL layo
 inline constexpr u32 kInstanceChecker = 1u;   // checker pattern for floors
 inline constexpr u32 kInstanceHighlight = 2u; // editor selection highlight
 inline constexpr u32 kInstancePrev = 4u;        // prevPosition / prevRotation hold last frame's transform (setPreviousTransform)
+inline constexpr u32 kInstanceEmissiveShift = 3; // bits 3~7: own light 0..7.75 in steps of 0.25 (instanceEmissive, all opaque materials)
 inline constexpr u32 kInstanceLodShift = 8;    // editor view mode Lod: bits 8~9 = drawn LOD level
 // Per-instance style values (upper 22 bits of flags): changed by view/ from tick events
 inline constexpr u32 kInstanceGlowShift = 10;     // bits 10~15: glow 0..1 in 64 steps (instanceGlow, all opaque materials)
@@ -76,6 +77,14 @@ inline u32 instanceDissolve(u32 flags, f32 progress) {
 // material, else its base color toward white). Bloom spreads it. Not in water and translucent magic
 inline u32 instanceGlow(u32 flags, f32 amount) {
     return (flags & ~(0x3Fu << kInstanceGlowShift)) | ((instanceUnit8(amount) >> 2) << kInstanceGlowShift);
+}
+
+// Makes one object shine in its own color, however dark its surroundings are: a lit lantern, a window at night, a button that is on. strength = times
+// its base color (1 = as bright as the color itself, above about 1.5 bloom spreads it, at most 7.75). It lights nothing around it: add a point light
+// for that. Not in water and translucent magic. out.add(mesh, {position, color, rotation, scale, instanceEmissive(flags, 2.0f)})
+inline u32 instanceEmissive(u32 flags, f32 strength) {
+    const f32 steps = (strength < 0.0f ? 0.0f : strength > 7.75f ? 7.75f : strength) * 4.0f + 0.5f;
+    return (flags & ~(31u << kInstanceEmissiveShift)) | (static_cast<u32>(steps) << kInstanceEmissiveShift);
 }
 
 // Editor view modes (what's expensive in the scene view, by color). Pipelines exist only in builds with debug UI; shipping builds have only None

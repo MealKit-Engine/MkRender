@@ -30,6 +30,7 @@ static const uint kMaterialTerrain = 64u;
 static const uint kMaterialGlow = 256u;
 static const uint kMaterialSubsurface = 512u;
 static const uint kMaterialWater = 1024u;
+static const uint kMaterialWaterSheet = 8192u; // with kMaterialWater: WaterSurface.h's sheet, warped so its vertices are dense near the camera
 static const uint kTerrainLayers8 = 4096u; // terrain with eight layers (Renderer.cpp toGpu)
 
 struct Instance // 64 bytes (render::InstanceData)
@@ -38,7 +39,7 @@ struct Instance // 64 bytes (render::InstanceData)
     uint color;      // RGBA8 (sRGB), A unused
     float4 rotation; // quaternion
     float3 scale;
-    uint flags;      // bit0: checker pattern, bit1: selection highlight, bit2: previous transform set (velocity pass), bit8~9: LOD (editor view mode),
+    uint flags;      // bit0: checker pattern, bit1: selection highlight, bit2: previous transform set (velocity pass), bit3~7: emissive (render::instanceEmissive), bit8~9: LOD (editor view mode),
                      // bit10~15: glow (render::instanceGlow), bit16~23: flash, bit24~31: dissolve progress (render::instanceFlash/instanceDissolve)
     float3 prevPosition;
     uint prevRotation; // 10:10:10 snorm xyz (render::packRotation)
@@ -312,14 +313,15 @@ float3 unpackAlbedo(uint c)
 static const float2 kWaterDir[4] = {float2(0.8, 0.6), float2(-0.6, 0.8), float2(0.28, -0.96), float2(-0.96, -0.28)};
 static const float4 kWaterLen = float4(1.0, 0.62, 0.39, 0.23);
 static const float4 kWaterAmp = float4(1.0, 0.6, 0.35, 0.2);
-float3 waterWave(float2 xz, float t, float amp, float wavelength, float speed)
+// spacing: meters between the points it is taken at; waves too short for that fade out instead of flickering (0 = all of them)
+float3 waterWave(float2 xz, float t, float amp, float wavelength, float speed, float spacing)
 {
     float3 r = 0.0;
     [unroll]
     for (uint i = 0; i < 4; ++i)
     {
         float k = 6.2831853 / (wavelength * kWaterLen[i]);
-        float a = amp * kWaterAmp[i];
+        float a = amp * kWaterAmp[i] * saturate(1.5 - 3.0 * spacing / (wavelength * kWaterLen[i]));
         float phase = k * dot(kWaterDir[i], xz) - speed * sqrt(9.81 * k) * t + float(i) * 1.7;
         float s, c;
         sincos(phase, s, c);
@@ -327,6 +329,23 @@ float3 waterWave(float2 xz, float t, float amp, float wavelength, float speed)
         r.yz += (a * k * c) * kWaterDir[i];
     }
     return r;
+}
+
+// The sheet of a water object (WaterSurface.h, kMaterialWaterSheet): a unit grid stretched over the box, its lines close together near the camera and
+// far apart toward the horizon (evenly spaced in asinh of the distance), so one mesh does for a pond and for a sea. The edges stay exactly on the
+// box. spacing = meters between neighbouring vertices here
+static const float kWaterSheetCells = 160.0; // WaterSurface.h
+float2 asinh2(float2 x) { return sign(x) * log(abs(x) + sqrt(x * x + 1.0)); }
+float2 waterSheetPoint(float2 unit, float2 size, float2 camera, out float spacing)
+{
+    const float near = 6.0; // meters around the camera with the finest cells
+    float2 c = clamp(camera, -0.5 * size, 0.5 * size);
+    float2 lo = asinh2((-0.5 * size - c) / near), hi = asinh2((0.5 * size - c) / near);
+    float2 w = lerp(lo, hi, saturate(unit + 0.5));
+    float2 away = near * sinh(w);
+    float2 cell = (hi - lo) / kWaterSheetCells * sqrt(away * away + near * near);
+    spacing = max(cell.x, cell.y);
+    return c + away;
 }
 
 // Draws of a surface shader that moves vertices keep only its materials; every other draw drops those materials
@@ -392,9 +411,12 @@ VSOutput transformVertex(VSInput input, bool outline)
         float sway = sin(t * 1.7 + phase) * 0.7 + sin(t * 3.3 + phase * 1.9) * 0.3;
         world.xz += frame.wind.xy * (sway * input.color.a * mat.windStrength * frame.wind.z);
     }
+    float waterStep = 0.0;
+    if ((mat.features & (kMaterialWater | kMaterialWaterSheet)) == (kMaterialWater | kMaterialWaterSheet))
+        world.xz = inst.position.xz + waterSheetPoint(local.xz, abs(inst.scale.xz), frame.cameraPos.xz - inst.position.xz, waterStep);
     if ((mat.features & kMaterialWater) && mat.rimColor.x > 0.0 && mat.rimColor.y > 0.01) // water: rimColor = (wave height, wavelength, speed); a horizontal sheet
     {
-        float3 w = waterWave(world.xz, frame.wind.w, mat.rimColor.x, mat.rimColor.y, mat.rimColor.z);
+        float3 w = waterWave(world.xz, frame.wind.w, mat.rimColor.x, mat.rimColor.y, mat.rimColor.z, waterStep);
         world.y += w.x;
         normal = float3(-w.y, 1.0, -w.z);
     }
@@ -1880,6 +1902,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         float3 tint = (mat.features & kMaterialRim) ? mat.rimColor : lerp(albedo, float3(1.0, 1.0, 1.0), 0.5);
         color += emissive * (3.0 * glow) + tint * (glow * (0.2 + 1.8 * pow(1.0 - ndv, 2.5)));
     }
+    color += albedo * (float((input.flags >> 3) & 31u) * 0.25); // instanceEmissive
     color += mat.dissolveColor * edge;
 
     if (input.flags & 2u) // editor selection highlight
@@ -2067,6 +2090,12 @@ float4 waterShade(FrameConstants frame, Material mat, VSOutput input)
     else
         detail = waterFlowDetail(mat, p.xz / tiling, t * flow);
     float3 nb = normalize(input.normal);
+    if ((mat.features & kMaterialWaterSheet) && mat.rimColor.x > 0.0 && mat.rimColor.y > 0.01) // its far vertices are too few for the waves: per pixel
+    {
+        float2 dx = ddx(p.xz), dy = ddy(p.xz);
+        float3 w = waterWave(p.xz, t, mat.rimColor.x, mat.rimColor.y, mat.rimColor.z, 2.0 * sqrt(max(dot(dx, dx), dot(dy, dy))));
+        nb = normalize(float3(-w.y, 1.0, -w.z));
+    }
     float3 n = normalize(float3(nb.x + detail.x * 0.5 * mat.normalScale * saturate(1.2 - dist / 120.0), nb.y, nb.z + detail.y * 0.5 * mat.normalScale * saturate(1.2 - dist / 120.0)));
     float crest = 0.0;
     float2 ripple = waterRipples(frame, p, crest);

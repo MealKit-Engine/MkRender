@@ -561,6 +561,7 @@ private:
     bool m_gizmoUsing = false;
     bool m_showMarkers = true;
     std::set<std::string> m_hiddenIcons; // kind names
+    std::set<std::string> m_closedFolders; // "<extension> <folder>" of the asset browser
     bool m_showGrid = true;
     bool m_alwaysSnap = false;
     f32 m_gridStep = 1.0f, m_snapMove = 0.5f, m_snapRotate = 15.0f, m_snapScale = 0.1f;

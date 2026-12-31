@@ -676,6 +676,7 @@ void App::loadPrefs() {
         else if (key == "alwaysSnap") m_alwaysSnap = value == "true";
         else if (key == "markers") m_showMarkers = value != "false";
         else if (key == "cameraPreview") m_showCameraPreview = value != "false";
+        else if (key == "closedFolder") m_closedFolders.insert(value);
         else if (key == "hiddenIcon") m_hiddenIcons.insert(value);
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
         else if (key == "gameLook") m_gameLook = value != "false";
@@ -703,6 +704,7 @@ void App::savePrefs() const {
         << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false")
         << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false")
         << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
+    for (const std::string& folder : m_closedFolders) out << "closedFolder " << folder << "\n";
     for (const std::string& kind : m_hiddenIcons) out << "hiddenIcon " << kind << "\n";
     for (const std::string& r : m_recent) out << "recent " << r << "\n";
 }

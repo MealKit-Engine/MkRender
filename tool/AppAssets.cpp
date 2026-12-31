@@ -388,8 +388,13 @@ void App::drawAssets() {
                             return filter.empty() || lower(f).find(filter) != std::string::npos;
                         }));
                         if (m_assetsShown == 0 && !files.empty()) mkkit::noMatches();
-                        for (const std::string& f : files) {
-                            if (!filter.empty() && lower(f).find(filter) == std::string::npos) continue;
+                        // Grouped by folder, each one collapsible; a search shows one flat list with whole paths
+                        std::map<std::string, std::vector<const std::string*>> folders;
+                        for (const std::string& f : files)
+                            if (filter.empty() || lower(f).find(filter) != std::string::npos)
+                                folders[filter.empty() ? utf8Of(pathOf(f).parent_path()) : std::string()].push_back(&f);
+                        const bool headers = folders.size() > 1;
+                        const auto item = [&](const std::string& f) {
                             ImGui::PushID(f.c_str());
                             if (grid) { // picture, then the file name cut to the cell
                                 const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -405,7 +410,8 @@ void App::drawAssets() {
                                 draw->PopClipRect();
                                 ImGui::SetItemTooltip("%s", f.c_str());
                             } else {
-                                ImGui::Selectable(f.c_str(), models && f == m_lookModel, ImGuiSelectableFlags_AllowDoubleClick);
+                                ImGui::Selectable(headers ? utf8Of(pathOf(f).filename()).c_str() : f.c_str(), models && f == m_lookModel, ImGuiSelectableFlags_AllowDoubleClick);
+                                if (headers) ImGui::SetItemTooltip("%s", f.c_str());
                             }
                             if (models && ImGui::IsItemClicked()) m_lookModel = f; // Look Dev shows it
                             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) placeAsset(f, m_pivot);
@@ -428,6 +434,24 @@ void App::drawAssets() {
                             ImGui::PopID();
                             if (grid && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + cell < ImGui::GetWindowPos().x + ImGui::GetContentRegionMax().x)
                                 ImGui::SameLine();
+                        };
+                        for (const auto& [folder, inside] : folders) {
+                            const std::string key = std::string(ext) + " " + folder;
+                            if (headers) {
+                                const bool wasOpen = !m_closedFolders.count(key);
+                                ImGui::SetNextItemOpen(wasOpen);
+                                const bool open = ImGui::TreeNodeEx(std::string(folder.empty() ? tr("(top)") : folder.c_str()).append("##" + key).c_str(),
+                                                                    ImGuiTreeNodeFlags_SpanAvailWidth);
+                                if (open != wasOpen) {
+                                    if (open) m_closedFolders.erase(key);
+                                    else m_closedFolders.insert(key);
+                                    savePrefs();
+                                }
+                                if (!open) continue;
+                            }
+                            for (const std::string* f : inside) item(*f);
+                            if (grid) ImGui::NewLine(); // the next folder starts on its own row
+                            if (headers) ImGui::TreePop();
                         }
                     }
                     ImGui::EndChild();

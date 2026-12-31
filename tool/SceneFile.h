@@ -25,6 +25,7 @@ inline constexpr const char* kKindScatter = "scatter";
 inline constexpr const char* kKindReverb = "reverb_zone";
 inline constexpr const char* kKindPostArea = "post_area"; // post settings inside a box (engine scene::PostAreaFields, Lights.h)
 inline constexpr const char* kKindOccluder = "occluder"; // solid box that hides what is wholly behind it (engine scene::kTypeOccluder), draws nothing
+inline constexpr const char* kKindGiVolume = "gi_volume"; // box with bounced light (engine scene::GiVolumeFields)
 inline constexpr const char* kKindWater = "water"; // water volume (engine scene::WaterFields): a box, its top face the surface
 inline constexpr const char* kKindTerrain = "terrain";
 inline constexpr const char* kKindSprite = "sprite";

@@ -413,6 +413,7 @@ Entity App::makeEntity(const std::string& kind, const Vec3* at) {
     e.fields = defaultFields(kind);
     if (kind == kKindSpawn) e.color = rgba(255, 220, 90);
     if (kind == kKindProbe || kind == kKindReverb || kind == kKindPostArea) e.scale = {10, 5, 10};
+    if (kind == kKindGiVolume) e.scale = {24, 6, 24};
     if (kind == kKindOccluder) e.scale = {6, 3, 0.3f};
     if (kind == kKindDecal) e.scale = {2, 1, 2}; // lies on the ground: half a meter up and down
     if (kind == kKindWater) e.scale = {8, 2, 8};
@@ -1240,6 +1241,7 @@ FrameParams App::frameParams(bool areas) const {
         std::vector<PostArea> sorted = m_postAreas;
         applyPostAreas(p, sorted);
     }
+    if (areas && m_gameLook) applyGiVolumes(p, m_giVolumes);
     return p;
 }
 

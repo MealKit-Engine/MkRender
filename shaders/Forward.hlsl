@@ -680,7 +680,7 @@ float3 giAmbient(FrameConstants f, float3 worldPos, float3 n, out float weight)
         uint3 c = uint3(base + corner);
         uint offset = ((c.z * f.giGrid.z + c.y) * f.giGrid.y + c.x) * 96u;
         float4 ax = asfloat(mkBufferLoad4(buffer, offset + sx * 16u)), ay = asfloat(mkBufferLoad4(buffer, offset + sy * 16u)), az = asfloat(mkBufferLoad4(buffer, offset + sz * 16u));
-        float written = ax.w;
+        float written = ax.w == f.giSpacing.w ? 1.0 : 0.0; // for this box, not the one before
         float3 probePos = f.giOrigin.xyz + (base + corner + 0.5) * f.giSpacing.xyz;
         float3 toPoint = worldPos + n * (2.0 * margin) - probePos;
         // probes behind the surface count less, and probes that can't see the point almost not at all

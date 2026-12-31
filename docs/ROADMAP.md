@@ -36,7 +36,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 
 ## 7. Commercial level in stages (user's goal, 2026-12-31)
 
-The user asked for MkRender to reach a commercial engine's level in three stages, in this order: Godot, then Unity, then Unreal. Work a stage through before starting the next. This picks the order of the lines above; lines marked "row first" still need their decision. Modeling, camera moves and animation keys stay in Blender (decided). The graphics lines are kept by the graphics work and are only listed here.
+The user asked for MkRender to reach a commercial engine's level in three stages, in this order: Godot, then Unity, then Unreal. Work a stage through before starting the next. This picks the order of the lines above; lines marked "row first" still need their decision. Modeling and animation keys stay in Blender (decided). Camera moves can be keyed in the Cutscene window or made in Blender (decided, 2026-12-31). The graphics lines are kept by the graphics work and are only listed here.
 
 ### Stage 1: Godot level
 - [ ] **Editor**: import settings (RD6); attach points saved (RD7, row first); more than 4 terrain layers (done: up to 8 with a second splat map, 0.52.0; compiled, not tested).

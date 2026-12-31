@@ -39,7 +39,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 The user asked for MkRender to reach a commercial engine's level in three stages, in this order: Godot, then Unity, then Unreal. Work a stage through before starting the next. This picks the order of the lines above; lines marked "row first" still need their decision. Modeling, camera moves and animation keys stay in Blender (decided). The graphics lines are kept by the graphics work and are only listed here.
 
 ### Stage 1: Godot level
-- [ ] **Editor**: ramp and cylinder (RD9); connecting lines and hover link in the scene tree (section 4, items 19 and 23); folders, rename and delete in the asset browser, import settings, a material per object (RD6); attach points on clips (RD7); collision shapes made (RD8); terrain holes and more than 4 layers, path meshes (RD5).
+- [ ] **Editor**: import settings, a material per object (RD6); attach points on clips (RD7); collision shapes made (RD8); terrain holes and more than 4 layers, path meshes (RD5).
 
 - [ ] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling, probe blending.
 - Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.

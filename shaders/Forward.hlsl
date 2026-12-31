@@ -859,7 +859,7 @@ float localShadow(FrameConstants f, ByteAddressBuffer b, uint slot, float3 light
         {
             float a = angle + float(k) * 2.3999632, r = sqrt((float(k) + 0.5) / 8.0) * searchR;
             float2 t = texel + 1.0 + float2(cos(a), sin(a)) * r;
-            float4 s = mkGatherRed2D(f.lights.w, g_linearClamp, (floor(t) + 1.0) / dims);
+            float4 s = mkShadowDepths(f.lights.w, floor(t), dims);
             [unroll] for (uint c = 0; c < 4; ++c)
             {
                 if (s[c] > receiver)
@@ -1170,7 +1170,7 @@ float cascadeShadow(FrameConstants f, uint c, float3 worldPos, float3 n, out flo
         {
             float a = angle + float(k) * 2.3999632, r = sqrt((float(k) + 0.5) / 4.0) * searchR;
             float2 t = texel + 1.0 + float2(cos(a), sin(a)) * r;
-            float4 s = mkGatherRed2D(f.shadow.x, g_linearClamp, (floor(t) + 1.0) / dims);
+            float4 s = mkShadowDepths(f.shadow.x, floor(t), dims);
             [unroll] for (uint q = 0; q < 4; ++q)
             {
                 if (s[q] > receiver)

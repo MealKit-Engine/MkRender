@@ -1413,6 +1413,16 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
+#ifdef MKRHI_BACKEND_WEBGPU
+        // Drawn without these on purpose there (shaders/Forward.hlsl, Renderer.cpp): the shadows of spot, point and area lights, the scene seen
+        // through water, temporal upscaling, shadow pages. Compared by eye with the references
+        static const char* const kReduced[] = {"spot_shadow", "point_shadow", "point_shadow_soft", "area_lights", "water", "water_ripples", "water_under",
+                                               "water_reflect", "water_flow", "water_sheet", "upscale_edge", "upscale_temporal", "virtual_shadows", "virtual_shadows_soft"};
+        if (std::any_of(std::begin(kReduced), std::end(kReduced), [&](const char* name) { return std::strcmp(name, shot.name) == 0; })) {
+            std::printf("SKIP %s: WebGPU draws it without a part\n", shot.name);
+            continue;
+        }
+#endif
         if (shot.clusters && !renderer.forwardPlusSupported()) {
             std::printf("SKIP %s: this backend has no compute for Forward+\n", shot.name);
             continue;
@@ -2151,7 +2161,12 @@ int main(int argc, char** argv) {
             writePng(outDir / "photo.png", photo);
         }
     }
-    if (only.empty() || std::find(only.begin(), only.end(), "hdr") != only.end()) {
+#ifdef MKRHI_BACKEND_WEBGPU
+    const bool hdrOutput = false; // no HDR window there
+#else
+    const bool hdrOutput = true;
+#endif
+    if (hdrOutput && (only.empty() || std::find(only.begin(), only.end(), "hdr") != only.end())) {
         // HDR output, simulated (the HDR10 values land in the 8-bit window): what the display gets, and the ordinary picture a screenshot still is
         Shot plain{.name = "hdr", .lighting = LightingModel::Pbr, .sprites = false};
         std::vector<UiQuad> hud = panel;

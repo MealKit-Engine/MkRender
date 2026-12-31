@@ -177,6 +177,13 @@ float4 mkShadowGather(uint index, float2 uv, float receiver)
 {
     return g_directDepth.GatherCmpRed(g_shadowCompare, uv, receiver);
 }
+// The stored depths of the 2×2 texels from base on (dims = the map's size in texels), for a blocker search. The map is bound only as a
+// depth texture there, which mkGatherRed2D doesn't reach and no filtering sampler may read
+float4 mkShadowDepths(uint index, float2 base, float2 dims)
+{
+    int3 t = int3(int2(base), 0);
+    return float4(g_directDepth.Load(t + int3(0, 1, 0)).r, g_directDepth.Load(t + int3(1, 1, 0)).r, g_directDepth.Load(t + int3(1, 0, 0)).r, g_directDepth.Load(t).r);
+}
 #else
 // DX12/Vulkan: the plain array access (indices may be non-uniform: material textures differ per pixel).
 // mkBuffer is the upload ring, slot 0 on every backend (Device::uploadBufferIndex): a constant index, which old Adreno compilers
@@ -200,6 +207,8 @@ float mkLod2D(uint index, SamplerState s, float2 uv) { return g_textures[NonUnif
 float4 mkSampleCubeLevel(uint index, SamplerState s, float3 dir, float lod) { return g_cubes[NonUniformResourceIndex(index)].SampleLevel(s, dir, lod); }
 // Shadow map PCF taps: 1 where receiver >= the stored depth (reversed-Z: lit). Gather order (0,1) (1,1) (1,0) (0,0)
 float4 mkShadowGather(uint index, float2 uv, float receiver) { return step(mkGatherRed2D(index, g_linearClamp, uv), receiver.xxxx); }
+// The stored depths of the 2×2 texels from base on (dims = the map's size in texels), for a blocker search
+float4 mkShadowDepths(uint index, float2 base, float2 dims) { return mkGatherRed2D(index, g_linearClamp, (base + 1.0) / dims); }
 #endif
 
 #endif

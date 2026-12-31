@@ -65,8 +65,8 @@ struct ScatterEntry {
 // Terrain of one object: its heightmap (shared by file, editable) and chunk meshes for its box (vertices relative to the box center)
 // Look of a terrain object (engine scene::TerrainFields view fields): layered material and splat map
 struct TerrainLook {
-    std::string layers, splatmap;
-    f32 tiling[4] = {4.0f, 4.0f, 4.0f, 4.0f};
+    std::string layers, splatmap, splatmap2; // splatmap2: weights of layers 5..8 (empty = four layers)
+    f32 tiling[8] = {4.0f, 4.0f, 4.0f, 4.0f, 4.0f, 4.0f, 4.0f, 4.0f};
     f32 rules[4] = {0.35f, -1000.0f, 0.6f, 0.06f}; // rock slope, wet height, wet band, bump
     bool operator==(const TerrainLook&) const = default;
 };
@@ -124,6 +124,8 @@ public:
     Splatmap* splatmap(const std::string& path);
     void createSplatmap(const std::string& path, Splatmap map);
     void splatmapEdited(const std::string& path, const SampleRect& rect); // rect in splat texels
+    // Uploads changed second splat maps (layers 5..8) again. Outside a renderer frame only: the old texture is deleted
+    void refreshSplatTextures();
     // Painted heightmaps (16-bit PNG) and scatter files: unsaved edits, save them (scene save does), drop them (reload from disk)
     bool hasUnsavedEdits() const;
     bool saveEdits(std::string& error);
@@ -171,6 +173,8 @@ private:
         u32 generation = ~0u;
         TerrainLook look;
         u32 splatGeneration = ~0u;
+        u32 splat2Texture = kNoTexture; // the one the material reads
+        u32 splat2Size = 0;
         u32 material = 0; // kMaterialTerrain material (0 = none)
         TerrainView view;
     };
@@ -180,7 +184,13 @@ private:
         long long time = 0;
         u32 generation = 0;
         bool dirty = false;
+        // As a second splat map the GPU reads it (kNoTexture until a terrain uses it so)
+        u32 texture = kNoTexture;
+        u32 textureSize = 0;
+        bool textureStale = false;
     };
+    u32 uploadSplat(SplatFile& s);
+    std::vector<u32> m_retiredTextures; // of maps that were dropped or read again: deleted in refreshSplatTextures
     std::map<std::string, SplatFile> m_splats;
     SplatFile& splatFile(const std::string& path);
     void rebuildChunks(TerrainEntry& t, u32 x0, u32 z0, u32 x1, u32 z1);

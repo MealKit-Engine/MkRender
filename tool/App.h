@@ -873,7 +873,7 @@ private:
     f32 m_stampHeight = 2.0f;
     u64 m_erodeSeed = 1;
     ScatterLimits m_scatterLimits; // brush settings, not saved in the scene
-    int m_paintLayer = 1; // splat layer the paint brush adds (0..3)
+    int m_paintLayer = 1; // splat layer the paint brush adds (0..7)
     TerrainLook terrainLook(const Entity& e) const; // the terrain object's look fields
     f32 m_brushRadius = 4.0f, m_brushStrength = 0.5f;
     bool m_scatterErase = false;
@@ -887,6 +887,8 @@ private:
         std::string path;
         Heightmap map;
         Splatmap splatMap;
+        std::string path2; // the second splat map (layers 5..8), empty without one
+        Splatmap splatMap2;
         std::vector<ScatterInstance> items;
     };
     std::vector<BrushEdit> m_brushEdits; // undo entries "\x01<index>" point here

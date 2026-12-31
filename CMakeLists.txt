@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.51.1 LANGUAGES C CXX)
+project(mkrender VERSION 0.52.0 LANGUAGES C CXX)
 
 if(WIN32)
     set(mkrhi_default_backend DX12)

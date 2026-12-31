@@ -765,7 +765,7 @@ Joint = 관절
 
 # Cutscene window
 Cutscene = 컷신
-This project has no cutscenes. One plays the animated camera of a glTF file. = 이 프로젝트에는 컷신이 없어요. 컷신은 glTF 파일의 애니메이션 카메라를 재생해요.
+This project has no cutscenes. One plays a camera move, keyed here or animated in a glTF file. = 이 프로젝트에는 컷신이 없어요. 컷신은 여기서 키를 찍었거나 glTF 파일에 애니메이션한 카메라 움직임을 재생해요.
 Look through the camera = 카메라로 보기
 %.2f of %.2f s = %.2f / %.2f초
 The camera file or its animation is missing = 카메라 파일이나 애니메이션이 없어요
@@ -970,7 +970,6 @@ This view only = 이 화면에만
 Lower it to see what upscaling and sharpening do = 낮추면 업스케일링과 선명하게의 효과를 볼 수 있어요
 New cutscene = 새 컷신
 Camera file (glTF) = 카메라 파일 (glTF)
-Export a camera animation from Blender as glTF into assets/models/cutscenes first = 먼저 Blender에서 카메라 애니메이션을 glTF로 assets/models/cutscenes에 내보내 주세요
 A name has no spaces, slashes or other signs a file name can't have = 이름에는 공백, 빗금, 파일 이름에 못 쓰는 기호를 넣을 수 없어요
 A cutscene of this name exists = 같은 이름의 컷신이 있어요
 RenderDoc capture = RenderDoc 캡처
@@ -1038,3 +1037,23 @@ Own value (off: the base material's) = 따로 정한 값 (끄면 바탕 재질�
 Base color = 기본 색
 Revert = 되돌리기
 Save or revert %s first = %s을(를) 먼저 저장하거나 되돌리세요
+Key the camera here = 여기서 카메라 키 찍기
+A camera file of this name exists = 같은 이름의 카메라 파일이 있어요
+Key from view = 보는 화면으로 키 추가
+Fly the view where the camera should be, pick the time on the ruler, then add the key = 카메라를 둘 곳으로 화면을 옮기고, 눈금자에서 시간을 고른 뒤 키를 추가하세요
+Remove key = 키 지우기
+Field of view = 시야각
+
+# Compare Versions
+Compare Versions = 버전 비교
+Cannot read the other version: %s = 다른 버전을 읽을 수 없어요: %s
+No committed version of this scene: the project needs git and a commit that holds the file. = 이 씬의 커밋된 버전이 없어요. 프로젝트에 git과 이 파일이 든 커밋이 필요해요.
+Last commit = 마지막 커밋
+Saved file = 저장된 파일
+Another file... = 다른 파일...
+Choose what to compare the open scene with. = 열린 씬을 무엇과 비교할지 고르세요.
+Compared with: %s. The list does not follow later edits: compare again to refresh it. = 비교 대상: %s. 이후의 편집은 목록에 반영되지 않아요. 다시 비교하면 갱신돼요.
+Nothing differs. = 다른 점이 없어요.
+added = 추가됨
+removed = 삭제됨
+changed = 변경됨

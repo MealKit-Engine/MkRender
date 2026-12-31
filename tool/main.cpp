@@ -19,6 +19,7 @@
 #include <mkkit/Crash.h>
 #include <mkkit/AppFrame.h>
 #include <mkkit/Caption.h>
+#include <mkkit/Strings.h>
 #include "kAppIconPng.h" // the app icon PNG (CMakeLists.txt mkkit_embed_file)
 
 #include <SDL3/SDL.h>
@@ -38,12 +39,25 @@
 namespace {
 
 mkrender::tool::App* g_app = nullptr;
+SDL_Window* g_window = nullptr; // only a run with a person at it: a message box would stop a script
 
 void logLine(mkrhi::LogLevel level, const char* message, void*) {
     static const char* names[] = {"info", "warn", "error", "fatal"};
     const std::string line = std::string("[") + names[static_cast<int>(level)] + "] " + message;
     if (g_app) g_app->log(line);
     else SDL_Log("%s", line.c_str());
+    // A fatal message ends the program when this returns (most often a graphics driver that stopped or was updated): the unsaved
+    // work is written now rather than at the next autosave, and the user is told why the window goes
+    if (level != mkrhi::LogLevel::Fatal || !g_app || !g_window) return;
+    static bool once = false; // keeping the work may log again
+    if (once) return;
+    once = true;
+    const bool kept = g_app->keepNow();
+    const std::string text = std::string(mkkit::tr("The graphics device stopped, so MkRender has to close.")) + "\n\n" +
+                             (kept ? mkkit::tr("Unsaved work is kept and offered at the next start.")
+                                   : mkkit::tr("Your unsaved work could not be written. An earlier copy may be offered at the next start.")) +
+                             "\n\n" + message;
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "MkRender", text.c_str(), g_window);
 }
 
 // --check-terrain <file.png|file.scatter>: decode + encode with mkterrain, "TERRAIN same" when the bytes come back unchanged
@@ -363,6 +377,7 @@ int main(int argc, char** argv) {
 
     mkrender::tool::App app;
     g_app = &app;
+    if (forUser) g_window = window;
     app.iconFont = fonts.icons;
     app.languageOverride = common.lang; // before init: it loads the language
     app.setKeepPrefs(scriptFile.empty());
@@ -534,6 +549,7 @@ int main(int argc, char** argv) {
     renderer.waitIdle();
     if (!goldenShots.empty()) std::fflush(stdout);
     g_app = nullptr;
+    g_window = nullptr;
     app.shutdown();
     mkrhi::imguiShutdown(renderer.device());
     ImGui_ImplSDL3_Shutdown();

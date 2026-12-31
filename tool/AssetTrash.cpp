@@ -1,5 +1,6 @@
 #include "AssetTrash.h"
 
+#include "ImportSettings.h"
 #include "Strings.h"
 
 #include <mkcontract/Files.h>
@@ -27,6 +28,7 @@ bool inside(const std::string& asset) {
     return true;
 }
 
+bool isModel(const std::string& asset) { return asset.ends_with(".glb") || asset.ends_with(".gltf"); }
 fs::path assetsOf(const std::string& project) { return pathOf(project) / "assets"; }
 fs::path trashOf(const std::string& project) { return pathOf(project) / "build" / "trash"; }
 
@@ -151,7 +153,13 @@ std::string remove(const std::string& project, const std::string& asset) {
     fs::create_directories(to.parent_path(), ec);
     if (ec || !mkcontract::writeFile(utf8Of(entry / "list.txt"), asset + "\n")) return trn("The trash folder (build/trash) can't be written");
     fs::rename(from, to, ec);
-    if (!ec) return "";
+    if (!ec) {
+        // A model's import settings go with it (a folder has them inside already)
+        const fs::path settings = fs::path(from) += kImportSuffix;
+        std::error_code ignored;
+        if (isModel(asset) && fs::is_regular_file(settings, ignored)) fs::rename(settings, fs::path(to) += kImportSuffix, ignored);
+        return "";
+    }
     removeEntry(entry);
     return trn("It can't be moved to the trash (is it open in another program?)");
 }
@@ -174,6 +182,9 @@ std::string restore(const std::string& project, std::string* asset) {
     fs::create_directories(to.parent_path(), ec);
     fs::rename(from, to, ec);
     if (ec) return trn("It can't be moved back");
+    // Its import settings, unless there are others by now (they stay in the trash)
+    const fs::path settings = fs::path(from) += kImportSuffix, back = fs::path(to) += kImportSuffix;
+    if (isModel(name) && fs::is_regular_file(settings, ec) && !fs::exists(back, ec)) fs::rename(settings, back, ec);
     removeEntry(entry);
     return "";
 }

@@ -153,9 +153,67 @@ void testHull() {
     CHECK(collisionHullPoints(mesh).size() == 100);
 }
 
+void testImportSettings() {
+    CHECK(parseImport("").kind == CollisionKind::Hull);
+    CHECK(importText(parseImport("@format import 1\ncollision hull\n")).empty()); // the default needs no file
+    CHECK(parseImport("@format import 1\r\ncollision mesh\r\n").kind == CollisionKind::Mesh);
+    CHECK(importText(parseImport("collision none\n")) == "@format import 1\ncollision none\n");
+    // shapes replace the choice; comments and other settings stay
+    const ImportSettings s = parseImport("@format import 1\n# by hand\ncollision box\nbox 1 2 3 2 4 6 0 90 0\nsphere 0 0 0 0.5\ncapsule 0 1 0 0.25 2\nlater 5\nbox 1 1 1 0 1 1\n");
+    CHECK(s.kind == CollisionKind::Shapes && s.shapes.size() == 3 && s.others.size() == 3);
+    const std::string text = importText(s);
+    CHECK(text == "@format import 1\nbox 1 2 3 2 4 6 0 90 0\nsphere 0 0 0 0.5\ncapsule 0 1 0 0.25 2\n# by hand\nlater 5\nbox 1 1 1 0 1 1\n");
+    CHECK(importText(parseImport(text)) == text);
+
+    // what is drawn: the engine's shapes under the object's scale
+    const std::vector<Vec3> hull = {{0, 0, 0}, {1, 1, 1}};
+    const CollisionModel model{{0, 0, -1}, {2, 1, 0}, &hull, nullptr};
+    const auto extent = [&](const char* settings, Vec3 scale, Vec3 wantLo, Vec3 wantHi) {
+        const std::vector<Vec3> lines = collisionLines(parseImport(settings), model, scale);
+        if (lines.empty() || lines.size() % 2) return false;
+        Vec3 lo = lines[0], hi = lines[0];
+        for (const Vec3& p : lines) {
+            lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+            hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+        }
+        return length(lo - wantLo) < 0.02f && length(hi - wantHi) < 0.02f;
+    };
+    CHECK(extent("", {2, 3, 4}, {0, 0, 0}, {2, 3, 4}));
+    CHECK(extent("collision mesh\n", {2, 3, 4}, {0, 0, 0}, {2, 3, 4})); // no triangles: the hull
+    CHECK(collisionLines(parseImport("collision none\n"), model, {1, 1, 1}).empty());
+    CHECK(extent("collision box\n", {2, 3, 4}, {0, 0, -4}, {4, 3, 0}));
+    CHECK(extent("collision sphere\n", {1, 1, 1}, {0, -0.5f, -1.5f}, {2, 1.5f, 0.5f}));
+    CHECK(extent("collision capsule\n", {1, 1, 1}, {0, -0.5f, -1.5f}, {2, 1.5f, 0.5f}));
+    CHECK(extent("box 0 2 0 1 1 1\n", {2, 3, 4}, {-1, 4.5f, -2}, {1, 7.5f, 2}));
+    CHECK(extent("box 0 0 0 2 1 1 0 90 0\n", {2, 3, 4}, {-1, -1.5f, -4}, {1, 1.5f, 4}));
+    CHECK(extent("capsule 0 0 0 0.5 3 0 0 90\n", {1, 1, 1}, {-1.5f, -0.5f, -0.5f}, {1.5f, 0.5f, 0.5f}));
+
+    MeshData mesh;
+    mesh.vertices.resize(4);
+    mesh.indices = {0, 1, 2, 0, 2, 3};
+    CHECK(meshEdges(mesh).size() == 10); // the shared edge once
+
+    // the sidecar follows a renamed model, and comes back with an undone rename
+    namespace fs = std::filesystem;
+    fs::remove_all("import_project");
+    fs::create_directories("import_project/assets/models/a");
+    CHECK(writeImportText("import_project/assets/models/a/x.glb", "@format import 1\ncollision box\n"));
+    const std::vector<mkcontract::AssetRename::Move> moves = {{"assets/models/a/x.glb", "assets/models/b/y.glb"}};
+    CHECK(moveImports("import_project", moves, false).empty());
+    CHECK(fs::exists("import_project/assets/models/b/y.glb.import") && !fs::exists("import_project/assets/models/a/x.glb.import"));
+    CHECK(moveImports("import_project", moves, true).empty());
+    CHECK(fs::exists("import_project/assets/models/a/x.glb.import"));
+    CHECK(writeImportText("import_project/assets/models/b/y.glb", "@format import 1\ncollision none\n"));
+    CHECK(moveImports("import_project", moves, false) == "assets/models/a/x.glb.import"); // not written over
+    CHECK(writeImportText("import_project/assets/models/b/y.glb", ""));
+    CHECK(!fs::exists("import_project/assets/models/b/y.glb.import"));
+    fs::remove_all("import_project");
+}
+
 } // namespace
 
 int main() {
+    testImportSettings();
     testNavMesh();
     testBakeOutput();
     testHeadlessProgram();

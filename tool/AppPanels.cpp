@@ -1,5 +1,7 @@
 // MkRender window: Hierarchy, Inspector, Composition, Environment, Stats, viewport overlay.
 #include "AppShared.h"
+
+#include "CollisionShape.h"
 #include "Lights.h"
 
 namespace mkrender::tool {
@@ -432,6 +434,7 @@ void App::drawInspector() {
                     if (m.ok) ImGui::TextDisabled(tr("%u triangles, %u materials, %u textures"), m.triangles, m.materials, m.textures);
                     else ImGui::TextColored(mkkit::danger(), "%s", m.error.c_str());
                     for (const std::string& w : m.warnings) ImGui::TextDisabled("%s", w.c_str());
+                    if (m.ok) drawCollisionSettings(e.model, m);
                 }
             }
             f32 c[4];
@@ -842,10 +845,12 @@ void App::drawOverlay() {
                 boxLines(w, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, color, 1.0f);
                 continue;
             }
-            const auto place = [&](Vec3 p) { return w.position + rotate(w.rotation, {p.x * w.scale.x, p.y * w.scale.y, p.z * w.scale.z}); };
-            for (size_t i = 0; i + 1 < model->hull.size(); i += 2) {
+            // What the model's import settings say (the hull without them), stretched as the engine does
+            const std::vector<Vec3> lines = collisionLines(importOf(e.model).settings, {model->boundsMin, model->boundsMax, &model->hull, &model->triangleEdges}, w.scale);
+            const auto place = [&](Vec3 p) { return w.position + rotate(w.rotation, p); };
+            for (size_t i = 0; i + 1 < lines.size(); i += 2) {
                 f32 ax, ay, bx, by;
-                if (project(place(model->hull[i]), ax, ay) && project(place(model->hull[i + 1]), bx, by)) dl->AddLine({ax, ay}, {bx, by}, color, 1.0f);
+                if (project(place(lines[i]), ax, ay) && project(place(lines[i + 1]), bx, by)) dl->AddLine({ax, ay}, {bx, by}, color, 1.0f);
             }
         }
     if (m_showNavMesh) drawNavMesh(dl);

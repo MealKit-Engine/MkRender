@@ -24,7 +24,7 @@ else()
     target_compile_options(mkrender_meshopt PRIVATE -w)
 endif()
 
-add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppProblems.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp AssetTrash.h AssetTrash.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp AnimFile.h AnimFile.cpp AppAnim.cpp CameraClip.h CameraClip.cpp TerrainTools.h TerrainTools.cpp AppTerrain.cpp CollisionShape.h CollisionShape.cpp NavMeshFile.h NavMeshFile.cpp AppNavMesh.cpp Strings.h ${imguizmo})
+add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppProblems.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp AssetTrash.h AssetTrash.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp AnimFile.h AnimFile.cpp AppAnim.cpp CameraClip.h CameraClip.cpp TerrainTools.h TerrainTools.cpp AppTerrain.cpp CollisionShape.h CollisionShape.cpp NavMeshFile.h NavMeshFile.cpp AppNavMesh.cpp ImportSettings.h ImportSettings.cpp AppCollision.cpp Strings.h ${imguizmo})
 # Measuring and capture
 target_sources(MkRender PRIVATE Measure.h Measure.cpp AppCapture.cpp)
 # Copies of a model or prefab along a path
@@ -133,8 +133,8 @@ if(MKRENDER_BUILD_TESTS)
     add_test(NAME mkrender_sceneedit_test COMMAND mkrender_sceneedit_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # Folders, deleting into the trash and bringing back (tests/AssetTrashTest.cpp)
-    add_executable(mkrender_assettrash_test ../tests/AssetTrashTest.cpp AssetTrash.cpp)
-    target_include_directories(mkrender_assettrash_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_executable(mkrender_assettrash_test ../tests/AssetTrashTest.cpp AssetTrash.cpp ImportSettings.cpp)
+    target_include_directories(mkrender_assettrash_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../include) # ImportSettings: Vec3
     target_compile_features(mkrender_assettrash_test PRIVATE cxx_std_20) # links neither mkrhi nor mkrender
     target_link_libraries(mkrender_assettrash_test PRIVATE mkcontract mkkit_strings)
     if(MSVC)
@@ -193,9 +193,9 @@ if(MKRENDER_BUILD_TESTS)
     add_test(NAME mkrender_pickmesh_test COMMAND mkrender_pickmesh_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # The engine's navmesh file and the collision hull of a model (tests/NavShapesTest.cpp)
-    add_executable(mkrender_navshapes_test ../tests/NavShapesTest.cpp NavMeshFile.cpp CollisionShape.cpp)
+    add_executable(mkrender_navshapes_test ../tests/NavShapesTest.cpp NavMeshFile.cpp CollisionShape.cpp ImportSettings.cpp)
     target_include_directories(mkrender_navshapes_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(mkrender_navshapes_test PRIVATE mkrender)
+    target_link_libraries(mkrender_navshapes_test PRIVATE mkrender mkcontract)
     if(MSVC)
         target_compile_options(mkrender_navshapes_test PRIVATE /W4 /permissive- /utf-8)
     else()

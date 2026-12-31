@@ -123,6 +123,8 @@ void App::projectOpened() {
         return true;
     });
     m_prefabTimes.clear();
+    m_imports.clear();
+    m_importUndo.clear();
 }
 
 bool App::openProject(const std::string& dir) {

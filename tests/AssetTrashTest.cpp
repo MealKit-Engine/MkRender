@@ -92,6 +92,17 @@ int main() {
     CHECK(read("assets/models/crates/wooden/crate.glb") == "glTF");
     CHECK(!trash::canRestore(kRoot) && !trash::restore(kRoot).empty());
 
+    // A model's import settings: along with its folder's rename, into the trash with it, and back
+    put("assets/models/set/barrel.glb", "glTF");
+    put("assets/models/set/barrel.glb.import", "@format import 1\ncollision box\n");
+    const mkcontract::AssetRename folderMove = mkcontract::planRename(kRoot, "models/set", "models/casks");
+    CHECK(folderMove.error.empty() && mkcontract::applyRename(folderMove).empty());
+    CHECK(there("assets/models/casks/barrel.glb.import") && !there("assets/models/set/barrel.glb.import"));
+    CHECK(trash::remove(kRoot, "models/casks/barrel.glb").empty());
+    CHECK(!there("assets/models/casks/barrel.glb.import"));
+    CHECK(trash::restore(kRoot).empty());
+    CHECK(there("assets/models/casks/barrel.glb") && read("assets/models/casks/barrel.glb.import") == "@format import 1\ncollision box\n");
+
     fs::remove_all(kRoot);
     std::printf(g_failed ? "FAIL (%d)\n" : "PASS\n", g_failed);
     return g_failed ? 1 : 0;

@@ -4,6 +4,7 @@
 #include "CameraClip.h"
 
 #include "Assets.h"
+#include "ImportSettings.h"
 #include "MatGraphPanel.h"
 #include "NavMeshFile.h"
 #include "ProjectLook.h"
@@ -456,7 +457,20 @@ private:
     BlockoutRoom m_room;
     BlockoutRamp m_ramp;
     BlockoutCylinder m_cylinder;
-    bool m_showCollision = false; // the edges of what the game collides with: solid objects' boxes, or their model's hull
+    bool m_showCollision = false; // the edges of what the game collides with: solid objects' boxes, or what their model's settings say
+    // Collision shape per model (AppCollision.cpp, ImportSettings.h): in the Inspector, written to <model>.import at once
+    struct ImportView {
+        ImportSettings settings;
+        std::string text; // of the file, "" without one
+        std::filesystem::file_time_type time{};
+        f64 checked = 0.0;
+    };
+    ImportView& importOf(const std::string& model); // read again when the file changes
+    void drawCollisionSettings(const std::string& model, const ModelEntry& entry);
+    void saveImport(const std::string& model);      // the view's settings to the file
+    void takeImportsAlong(const std::vector<mkcontract::AssetRename::Move>& moves, bool back);
+    std::map<std::string, ImportView> m_imports;
+    std::vector<std::pair<std::string, std::string>> m_importUndo; // model and the file's text before each change
     // Navigation mesh (AppNavMesh.cpp, NavMeshFile.h)
     bool navBaking() const;
     void bakeNavMesh();   // starts the project's <name>_headless --bake-navmesh

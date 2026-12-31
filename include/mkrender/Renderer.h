@@ -119,7 +119,7 @@ inline constexpr u32 kMaxParticlesPerFrame = 16384; // beyond this, from the fro
 struct ParticleLook {
     Vec3 position;       // center
     f32 size = 0.1f;     // across; along an axis: at its start
-    Vec3 axis;           // half of the way from its start to its end; 0: a square that faces the camera
+    Vec3 axis;           // half of the way from its start to its end; 0: a square that faces the camera. kLookFlat: the normal it lies across
     f32 sizeEnd = 0.1f;  // across, at its end
     u32 color = 0xFFFFFFFFu;    // RGBA8 (sRGB), straight alpha, at its start (the bottom of a square)
     u32 colorEnd = 0xFFFFFFFFu; // at its end
@@ -136,6 +136,7 @@ inline constexpr u32 kLookAdditive = 1u;
 inline constexpr u32 kLookMultiply = 2u; // darkens what is behind by its color (white changes nothing)
 inline constexpr u32 kLookLit = 4u;      // lit by the sun (with its shadow), the sky and the point lights
 inline constexpr u32 kLookSegment = 8u;  // a piece of a ribbon: soft across only, and its ends turn with the path so that pieces meet
+inline constexpr u32 kLookFlat = 16u;    // a square lying across `axis` (0: up, flat on the ground), turned by `rotation` in that plane
 inline constexpr u32 kMaxParticleLooksPerFrame = 32768; // beyond this, from the front (upload ring 3 MB)
 
 // GPU particles: one emitter whose particles live in a buffer of the graphics card and are moved there (shaders/GpuParticles.hlsl), for counts the CPU

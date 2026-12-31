@@ -409,6 +409,27 @@ void fillLooks(DrawList& list, const SceneIds&) {
     list.addParticleLook(rings, gRings);
 }
 
+// kLookFlat: rings and a picture lying on the floor, and squares across other directions
+void fillFlatLooks(DrawList& list) {
+    ParticleLook ring;
+    ring.flags = kLookFlat | particleSoftFlags(0.0f);
+    ring.softness = 0.1f;
+    for (int i = 0; i < 3; ++i) { // on the ground (no axis)
+        ring.position = {-2.4f + 2.2f * static_cast<f32>(i), 0.0f, -1.6f};
+        ring.size = ring.sizeEnd = 1.6f - 0.3f * static_cast<f32>(i);
+        ring.color = ring.colorEnd = rgba(255, 200, 80, 220);
+        ring.texture = i == 2 ? gSpriteIndex : ~0u;
+        ring.rotation = particleBits(0.6f * static_cast<f32>(i));
+        list.addParticleLook(ring);
+    }
+    ring.texture = gSpriteIndex;
+    ring.position = {-1.2f, 1.4f, -1.0f}, ring.axis = {1.0f, 0.4f, -0.4f}, ring.size = ring.sizeEnd = 1.0f;
+    list.addParticleLook(ring);
+    ring.position = {1.4f, 1.5f, -0.6f}, ring.axis = {0.0f, 0.0f, 1.0f}, ring.rotation = particleBits(0.8f);
+    ring.flags |= kLookAdditive;
+    list.addParticleLook(ring);
+}
+
 void fillDoubleSided(DrawList& list, const SceneIds& ids) {
     // floor, then three quads seen from behind: the single-sided one vanishes, the double-sided one is drawn (lit as the seen side),
     // the mixed mesh shows only its double-sided half
@@ -664,6 +685,7 @@ constexpr Shot kShots[] = {
     lookShot("particle_looks", 1),
     lookShot("particles_as_looks", 2),
     lookShot("particle_looks_fog", 4),
+    lookShot("particle_flat", 5),
     lookShot("gpu_particles", 3),
     {"double_sided", LightingModel::Pbr, false, DebugView{}, false, false, false, true},
     {"double_sided_toon", LightingModel::Toon, false, DebugView{}, false, false, false, true},
@@ -899,6 +921,7 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1)
     } else fill3d(list, ids);
     if (shot.looks == 1 || shot.looks == 4) fillLooks(list, ids);
     if (shot.looks == 3) fillGpuParticles(list, ids, frame);
+    if (shot.looks == 5) fillFlatLooks(list);
     if (shot.movers) {
         InstanceData mover{{1.0f, 0.3f, -2.0f}, rgba(240, 200, 60), {}, {0.6f, 0.6f, 0.6f}};
         if (shot.movers == 2) { // skinned: the palette moved the box 1 m (in the mesh's units: 1 / scale) since the last frame, the instance didn't

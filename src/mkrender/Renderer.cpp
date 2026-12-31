@@ -422,7 +422,7 @@ struct GpuPush {
 constexpr u32 kGpuParticleBytes = 48;
 constexpr u32 kFogAtlasWidth = 160 * 8, kFogAtlasHeight = 90 * 4;
 
-// shaders/ProbeGi.hlsl GiPush (push constants, 24 bytes). The probe volume is a fixed 8 x 4 x 8 grid of ambient cubes (6 float4 each), refreshed from 32 x 32 face renders
+// shaders/ProbeGi.hlsl GiPush (push constants, 28 bytes). The probe volume is a fixed 8 x 4 x 8 grid of ambient cubes (6 float4 each), refreshed from 32 x 32 face renders
 constexpr u32 kGiDimX = 8, kGiDimY = 4, kGiDimZ = 8, kGiFaceSize = 32;
 // Per probe: 6 float4 of irradiance (all probes first), then 6 x 8 x 8 distance tiles (mean, mean square)
 constexpr u64 kGiProbeBytes = 96 + 6 * 8 * 8 * 8;
@@ -433,8 +433,9 @@ struct GiPush {
     f32 blend = 1.0f;  // weight of the new value
     u32 size = kGiFaceSize;
     f32 maxDistance = 1.0f; // longer rays (and the sky) are stored as this
+    f32 stamp = 1.0f;       // marks a probe as written for the current box
 };
-static_assert(sizeof(GiPush) == 24);
+static_assert(sizeof(GiPush) == 28);
 // shaders/Ssr.hlsl SsrPush (push constants, 64 bytes)
 struct SsrPush {
     u32 ring = 0;
@@ -676,6 +677,10 @@ struct Renderer::Impl {
     Vec3 giCenter{}, giExtent{4.0f, 2.0f, 4.0f};
     u32 giPerFrame = 2, giNext = 0;
     f32 giStrength = 1.0f, giBlend = 0.2f;
+    struct GiBox { bool on = false; Vec3 center{}, extent{4.0f, 2.0f, 4.0f}; f32 strength = 1.0f; } giSet; // setProbeGi's; a frame can bring its own
+    void placeGi(const FrameParams& p);
+    f32 giStamp = 1.0f; // the probes written for this box carry it (w), others count as empty
+    u32 giFill = 0;     // probes still to write once since the box changed
     mkrhi::Buffer giBuffer;
     mkrhi::RenderTarget giFaces[kGiMaxPerFrame * 6]; // six faces for each probe slot of a frame (created when a slot is first used)
     mkrhi::RenderTarget giDistances[kGiMaxPerFrame * 6]; // each face's distances from its probe (ProbeDepth.hlsl)
@@ -1860,6 +1865,7 @@ bool Renderer::beginFrame(const FrameParams& p) {
         m->retiredClusterBuffers.clear();
     }
     if (m && m->view + 1 < m->lastViews) m->dropHistory(m->view + 1); // fewer views than the frame before: their pictures aren't needed
+    if (m) m->placeGi(p);
     if (m && m->giOn) m->ensureGi(); // outside a frame: the buffer and the face targets wait for the GPU
     if (!m || !m->mainChain.scene || !m->device.beginFrame()) return false;
     m->giList = nullptr;
@@ -2052,13 +2058,27 @@ void Renderer::Impl::ensureGi() {
     if (!giBuffer) giBuffer = device.createStorageBuffer(static_cast<u64>(kGiDimX) * kGiDimY * kGiDimZ * kGiProbeBytes);
 }
 
+// The box of this frame: the frame's own, else setProbeGi's
+void Renderer::Impl::placeGi(const FrameParams& p) {
+    GiBox box = giSet;
+    if (p.giHalfExtent.x > 0.0f && p.giHalfExtent.y > 0.0f && p.giHalfExtent.z > 0.0f && giCs)
+        box = {true, p.giCenter, {std::max(p.giHalfExtent.x, 0.5f), std::max(p.giHalfExtent.y, 0.5f), std::max(p.giHalfExtent.z, 0.5f)}, std::clamp(p.giIntensity, 0.0f, 4.0f)};
+    const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    if (box.on && !(same(box.center, giCenter) && same(box.extent, giExtent))) {
+        giStamp = giStamp >= 1.0e6f ? 1.0f : giStamp + 1.0f;
+        giFill = kGiDimX * kGiDimY * kGiDimZ;
+    }
+    giOn = box.on, giStrength = box.strength;
+    if (box.on) giCenter = box.center, giExtent = box.extent;
+}
+
 void Renderer::setProbeGi(bool enabled, Vec3 center, Vec3 halfExtent, u32 probesPerFrame, f32 intensity, f32 blend) {
     if (!m) return;
-    m->giOn = enabled && m->giCs;
-    m->giCenter = center;
-    m->giExtent = {std::max(halfExtent.x, 0.5f), std::max(halfExtent.y, 0.5f), std::max(halfExtent.z, 0.5f)};
+    m->giOn = m->giSet.on = enabled && m->giCs;
+    m->giSet.center = center;
+    m->giSet.extent = {std::max(halfExtent.x, 0.5f), std::max(halfExtent.y, 0.5f), std::max(halfExtent.z, 0.5f)};
     m->giPerFrame = std::clamp<u32>(probesPerFrame, 1, kGiMaxPerFrame);
-    m->giStrength = std::clamp(intensity, 0.0f, 4.0f);
+    m->giSet.strength = std::clamp(intensity, 0.0f, 4.0f);
     m->giBlend = std::clamp(blend, 0.02f, 1.0f);
     if (m->giOn && !m->inFrame) m->ensureGi();
 }
@@ -2106,7 +2126,8 @@ void Renderer::updateProbeGi() {
     mkrhi::CommandList& cmd = m->device.cmd();
     const Vec3 spacing{m->giExtent.x * 2.0f / kGiDimX, m->giExtent.y * 2.0f / kGiDimY, m->giExtent.z * 2.0f / kGiDimZ};
     u32 table[kGiMaxPerFrame][16] = {};
-    const u32 slots = m->giPerFrame;
+    const u32 slots = std::max(m->giPerFrame, m->giFill ? 8u : 0u); // a new box fills faster
+    m->giFill -= std::min(m->giFill, slots);
     for (u32 n = 0; n < slots; ++n) {
         const u32 probe = m->giNext;
         m->giNext = (m->giNext + 1) % count;
@@ -2161,6 +2182,7 @@ void Renderer::updateProbeGi() {
         push.outBuffer = m->device.storageBufferIndex(m->giBuffer);
         push.blend = m->giBlend;
         push.maxDistance = 2.0f * length(spacing);
+        push.stamp = m->giStamp;
         cmd.bufferBarrier(m->giBuffer, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
         cmd.setPipeline(m->giCs);
         cmd.pushConstants(&push, sizeof(push));
@@ -2854,7 +2876,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     }
     if (giOn && giBuffer) { // probe volume GI: every view reads it (the probe faces too, so the light bounces more than once over the frames)
         fc.giOrigin[0] = giCenter.x - giExtent.x, fc.giOrigin[1] = giCenter.y - giExtent.y, fc.giOrigin[2] = giCenter.z - giExtent.z, fc.giOrigin[3] = giStrength;
-        fc.giSpacing[0] = giExtent.x * 2.0f / kGiDimX, fc.giSpacing[1] = giExtent.y * 2.0f / kGiDimY, fc.giSpacing[2] = giExtent.z * 2.0f / kGiDimZ;
+        fc.giSpacing[0] = giExtent.x * 2.0f / kGiDimX, fc.giSpacing[1] = giExtent.y * 2.0f / kGiDimY, fc.giSpacing[2] = giExtent.z * 2.0f / kGiDimZ, fc.giSpacing[3] = giStamp;
         fc.giGrid[0] = device.bufferIndex(giBuffer) + 1, fc.giGrid[1] = kGiDimX, fc.giGrid[2] = kGiDimY, fc.giGrid[3] = kGiDimZ;
     }
     if (mainView && !fpActive && frameLights.size() > kMaxPointLights) frameLights.resize(kMaxPointLights); // 8-bit picks

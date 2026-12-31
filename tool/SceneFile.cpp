@@ -656,13 +656,18 @@ std::vector<KindInfo> builtinKindList() {
                        field("useHeightFog", "bool", "false", "Set the height fog", "group=Height fog"), field("heightFogDensity", "float", "0", "Height fog density (per m at the base height)"),
                        field("heightFogBase", "float", "0", "Height fog base height (m)"), field("heightFogFalloff", "float", "0.5", "Height fog falloff (per m above the base)"),
                        field("heightFogMaxOpacity", "float", "0.92", "Height fog max opacity (0..1)")};
+    KindInfo decal = k(kKindDecal, "Decal", false, true, true); // engine scene::DecalFields
+    decal.fields = {field("image", "string", "", "Picture (PNG relative to assets)"), field("tint", "color", "#FFFFFF", "Tint"),
+                    field("opacity", "float", "1", "Opacity (0..1)"), field("order", "int", "0", "Order (where decals overlap the higher one is on top)"),
+                    field("fadeDistance", "float", "0", "Fades out at this distance from the camera (m, 0 = never)")};
     return {k(kKindSolid, "Solid box", false, false, false),       k(kKindDecoration, "Decoration (no collision)", false, false, true),
             k(kKindSpawn, "Spawn point", true, false, false),      k(kKindProbe, "Reflection probe", false, true, true),
             light,                                                k(kKindReverb, "Reverb zone", false, true, true),
             k(kKindCamera, "Virtual camera", true, false, true),   k(kKindTerrain, "Terrain", false, false, false),
             k(kKindScatter, "Scatter layer", false, false, true),  k(kKindSprite, "Sprite", false, false, true),
             k(kKindTilemap, "Tilemap", false, false, false),       k(kKindPath, "Path", true, false, false),
-            k(kKindWater, "Water volume", false, true, false),     postArea};
+            k(kKindWater, "Water volume", false, true, false),     postArea,
+            decal};
 }
 
 std::vector<KindInfo>& kindList() {

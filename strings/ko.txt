@@ -958,3 +958,9 @@ Shader = 셰이더
 Counting... = 계산 중...
 Does not compile = 컴파일되지 않아요
 What each surface shader adds to the plain material. Red: over the project's budget = 각 서피스 셰이더가 기본 재질에 더하는 비용이에요. 빨강은 프로젝트 예산 초과예요
+Decal = 데칼
+Picture (PNG relative to assets) = 그림 (에셋 기준 PNG)
+Tint = 색조
+Opacity (0..1) = 불투명도 (0~1)
+Order (where decals overlap the higher one is on top) = 순서 (데칼이 겹치면 높은 쪽이 위)
+Fades out at this distance from the camera (m, 0 = never) = 카메라에서 이 거리만큼 멀어지면 사라짐 (m, 0 = 안 사라짐)

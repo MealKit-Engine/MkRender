@@ -632,6 +632,7 @@ struct Shot {
     bool uiBlur = false;          // uiBlurQuads
     u32 looks = 0;                // 3D: 1 = particles with a look (ParticleLook), 2 = the plain ones drawn as looks (the same picture as lit_pbr),
                                   // 3 = two emitters of GPU particles that hit the floor and the boxes, 4 = 1 in fog
+    u32 cascades = 0;             // 3D: ShadowSettings::cascades with blending and the smooth filter (0 = the default 2 without them)
 };
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
     Shot s{name, LightingModel::Pbr, false, view};
@@ -704,6 +705,7 @@ constexpr Shot kShots[] = {
     {"subsurface", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 2},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
     {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
+    {.name = "sun_shadow_cascades", .lighting = LightingModel::Pbr, .sprites = false, .cascades = 4}, // 4 cascades, blended, 6×6 filter
     lookShot("view_overdraw_particles", 1, DebugView::Overdraw),
 #if MKRENDER_DEBUG_VIEWS
     {"view_base_color", LightingModel::Pbr, false, DebugView::BaseColor},
@@ -1213,6 +1215,9 @@ int main(int argc, char** argv) {
         ShadowSettings shadows = renderer.shadows();
         shadows.localSlots = shot.spot == 3 || shot.spot >= 5 ? 6 : 0;
         shadows.sunSoftness = shot.sunSoft ? 1.5f : 0.0f;
+        shadows.cascades = shot.cascades ? shot.cascades : 2;
+        shadows.cascadeBlend = shot.cascades ? 0.2f : 0.0f;
+        shadows.smoothFilter = shot.cascades != 0;
         renderer.setTaa(shot.taa);
         renderer.setDepthOfField(shot.dof, 7.0f, 8.0f, 0.1f);
         renderer.setMotionBlur(shot.mblur, 1.0f, 20.0f);
@@ -1453,6 +1458,18 @@ int main(int argc, char** argv) {
             }
             const bool ok = differ >= 100 && differ < captured.image.rgba.size() / 16;
             std::printf("%s sun_shadow_soft: %zu pixels differ from lit_pbr (expected 100 up to a sixteenth of the image)\n", ok ? "OK  " : "FAIL", differ);
+            failures += ok ? 0 : 1;
+        }
+        if (std::strcmp(shot.name, "sun_shadow_cascades") == 0 && !litPbr.rgba.empty()) {
+            // The same scene as lit_pbr: shadow edges move, the rest stays
+            size_t differ = 0;
+            for (size_t i = 0; i + 3 < captured.image.rgba.size() && i + 3 < litPbr.rgba.size(); i += 4) {
+                const int a = captured.image.rgba[i] + captured.image.rgba[i + 1] + captured.image.rgba[i + 2];
+                const int b = litPbr.rgba[i] + litPbr.rgba[i + 1] + litPbr.rgba[i + 2];
+                differ += std::abs(a - b) > 6 ? 1 : 0;
+            }
+            const bool ok = differ >= 100 && differ < captured.image.rgba.size() / 16;
+            std::printf("%s sun_shadow_cascades: %zu pixels differ from lit_pbr (expected 100 up to a sixteenth of the image)\n", ok ? "OK  " : "FAIL", differ);
             failures += ok ? 0 : 1;
         }
         if (std::strcmp(shot.name, "lit_pbr") == 0) litPbr = captured.image;

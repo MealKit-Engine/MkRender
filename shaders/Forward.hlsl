@@ -218,8 +218,28 @@ Material loadMaterial(FrameConstants frame, uint index)
     return m;
 }
 
+// MK_GPU_CULLED (Renderer::setGpuCulling): the instances and picks come from the culling pass's output buffer (g_buffers[pc.paletteOffset],
+// free for static meshes), instanceOffset and lightOffset being offsets in it
+#ifndef MK_GPU_CULLED
+#define MK_GPU_CULLED 0
+#endif
+
 Instance loadInstance(uint index)
 {
+#if MK_GPU_CULLED
+    uint at = pc.instanceOffset + index * 64;
+    uint4 a = mkBufferLoad4(pc.paletteOffset, at), r = mkBufferLoad4(pc.paletteOffset, at + 16);
+    uint4 s = mkBufferLoad4(pc.paletteOffset, at + 32), p = mkBufferLoad4(pc.paletteOffset, at + 48);
+    Instance i;
+    i.position = asfloat(a.xyz);
+    i.color = a.w;
+    i.rotation = asfloat(r);
+    i.scale = asfloat(s.xyz);
+    i.flags = s.w;
+    i.prevPosition = asfloat(p.xyz);
+    i.prevRotation = p.w;
+    return i;
+#else
     ByteAddressBuffer b = mkBuffer(pc.ring);
     uint o = pc.instanceOffset + index * 64;
     Instance i;
@@ -231,6 +251,7 @@ Instance loadInstance(uint index)
     i.prevPosition = loadFloat3(b, o + 48);
     i.prevRotation = b.Load(o + 60);
     return i;
+#endif
 }
 
 struct VSInput
@@ -445,7 +466,14 @@ VSOutput transformVertex(VSInput input, bool outline)
     // Lights and reflection probe picked per instance on the CPU (Renderer::drawInstances)
     uint3 picks = uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0u);
     if (frame.lights.y != 0 || frame.probes.y != 0)
+#if MK_GPU_CULLED
+    {
+        uint at = pc.lightOffset + input.instanceId * 12;
+        picks = uint3(mkBufferLoad(pc.paletteOffset, at), mkBufferLoad(pc.paletteOffset, at + 4), mkBufferLoad(pc.paletteOffset, at + 8));
+    }
+#else
         picks = mkBuffer(pc.ring).Load3(pc.lightOffset + input.instanceId * 12);
+#endif
     o.lights = picks.xy;
     o.probe = picks.z;
     return o;

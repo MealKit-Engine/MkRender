@@ -827,7 +827,7 @@ Buffer Device::createStorageBuffer(u64 bytes) {
     entry.bytes = std::max<u64>((bytes + 3) & ~u64{3}, 4);
     wgpu::BufferDescriptor bd;
     bd.size = entry.bytes;
-    bd.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst; // WebGPU buffers start zeroed
+    bd.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::Indirect; // WebGPU buffers start zeroed
     entry.buffer = m->device.CreateBuffer(&bd);
     m->buffers.push_back(entry);
     const u32 id = static_cast<u32>(m->buffers.size());
@@ -1590,6 +1590,11 @@ void CommandList::setIndexBuffer(Buffer buffer) { m_device->impl()->indexBuffer 
 void CommandList::drawIndexed(u32 indexCount, u32 instanceCount) {
     Device::Impl* m = m_device->impl();
     if (m->flushDraw()) m->pass.DrawIndexed(indexCount, instanceCount);
+}
+
+void CommandList::drawIndexedIndirect(Buffer args, u64 offset) {
+    Device::Impl* m = m_device->impl();
+    if (args && args.id <= m->buffers.size() && m->flushDraw()) m->pass.DrawIndexedIndirect(m->buffers[args.id - 1].buffer, offset);
 }
 
 void CommandList::draw(u32 vertexCount, u32 instanceCount) {

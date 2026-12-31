@@ -4,13 +4,14 @@
 // Output (g_rwBuffers[outBuffer]): per probe 6 float4 (rgb, w = 1 once written; Forward.hlsl giAmbient reads them). Blends with the old value (temporal smoothing).
 #include "Compute.hlsli"
 
-struct GiPush // 20 bytes (render::Renderer GiPush)
+struct GiPush // 24 bytes (render::Renderer GiPush)
 {
     uint ring;       // g_ring index
-    uint table;      // byte offset in the ring: per probe of this frame 8 words (probe index, the +X -X +Y -Y +Z -Z face textures, 0)
+    uint table;      // byte offset in the ring: per probe of this frame 16 words (probe index, the six +X -X +Y -Y +Z -Z face textures, the six distance textures, 0 0 0)
     uint outBuffer;  // g_rwBuffers index of the probe buffer
     float blend;     // weight of the new value (1 = replace)
     uint size;       // face size in texels
+    float maxDistance;
 };
 [[vk::push_constant]] ConstantBuffer<GiPush> pc : register(b0);
 
@@ -23,8 +24,10 @@ groupshared float3 g_sum[64][6];
 void CSMain(uint tid : SV_GroupIndex, uint3 group : SV_GroupID)
 {
     ByteAddressBuffer ring = mkBuffer(pc.ring);
-    uint4 entryA = ring.Load4(pc.table + group.x * 32);
-    uint4 entryB = ring.Load4(pc.table + group.x * 32 + 16);
+    uint4 entryA = ring.Load4(pc.table + group.x * 64);
+    uint4 entryB = ring.Load4(pc.table + group.x * 64 + 16);
+    uint4 entryC = ring.Load4(pc.table + group.x * 64 + 32);
+    uint3 entryD = ring.Load3(pc.table + group.x * 64 + 48);
     uint probe = entryA.x;
     uint faces[6] = {entryA.y, entryA.z, entryA.w, entryB.x, entryB.y, entryB.z};
     float3 acc[6];
@@ -53,7 +56,31 @@ void CSMain(uint tid : SV_GroupIndex, uint3 group : SV_GroupID)
     }
     [unroll] for (uint a = 0; a < 6; ++a)
         g_sum[tid][a] = acc[a];
-    GroupMemoryBarrierWithGroupSync();
+    // The distances: per face 8 x 8 tiles, this thread takes tile tid of each face
+    uint distances[6] = {entryB.w, entryC.x, entryC.y, entryC.z, entryC.w, entryD.x};
+    uint base = 256u * 96u + probe * 3072u + tid * 8u; // 256 probes (Renderer.cpp kGiDimX * kGiDimY * kGiDimZ)
+    uint block = n / 8u;
+    bool seen = asfloat(mkRwLoad(pc.outBuffer, probe * 96 + 12)) > 0.5;
+    [loop] for (uint face = 0; face < 6; ++face)
+    {
+        float2 moments = 0.0;
+        [loop] for (uint i = 0; i < block * block; ++i)
+        {
+            uint2 p = uint2(tid % 8u, tid / 8u) * block + uint2(i % block, i / block);
+            float d = min(mkLoad2D(distances[face], int2(p), 0).r, pc.maxDistance);
+            moments += float2(d, d * d);
+        }
+        moments /= float(block * block);
+        uint offset = base + face * 512u;
+        if (seen)
+        {
+            float2 previous = float2(asfloat(mkRwLoad(pc.outBuffer, offset)), asfloat(mkRwLoad(pc.outBuffer, offset + 4)));
+            moments = lerp(previous, moments, pc.blend);
+        }
+        mkRwStore(pc.outBuffer, offset, asuint(moments.x));
+        mkRwStore(pc.outBuffer, offset + 4, asuint(moments.y));
+    }
+    GroupMemoryBarrierWithGroupSync(); // the +X value below (and `seen` above) is written only after every thread has read it
     for (uint s = 32; s > 0; s >>= 1)
     {
         if (tid < s)

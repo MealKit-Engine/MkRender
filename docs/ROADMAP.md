@@ -45,7 +45,7 @@ The user asked for MkRender to reach a commercial engine's level in three stages
 
 ### Stage 2: Unity level
 - [ ] **Editor**: scenes made of sub-scenes, a scene diff and merge that understand objects, a project-wide problems list (RD10); pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8, row first); shader cost view and RenderDoc button (RD11).
-- [ ] **Graphics**: area lights, global illumination, occlusion culling.
+- [ ] **Graphics**: area lights, global illumination, occlusion culling. In the renderer since 2026-12-31: rectangle lights, occluder boxes, probe GI that leaks less light through walls; not yet in the editor or the engine.
 - Reached when: two people's edits to one scene merge without editing the file by hand; a scene of 10,000 objects holds 60 frames a second in the view on a mid-range graphics card (measured on Windows); and the lines above are done.
 
 ### Stage 3: Unreal level

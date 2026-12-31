@@ -250,6 +250,7 @@ int main(int argc, char** argv) {
     std::string project, file;
     bool fileIsAsset = false; // the file came from --file (relative to the project's assets), not a plain argument
     std::string focusWindow; // --window Assets: that window in front
+    bool animation = false;
     std::string graphName;   // --graph <name>: the Material Graph window with assets/shaders/<name>.matgraph
     std::string goldenShots, goldenOut; // --render-golden <shots.txt> <folder>: the engine's graphics regression shots, saved as <name>.png
     bool editorPlay = false; // --editor-play: ask the project's running editor to play the scene once it's found
@@ -285,6 +286,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--grading-capture") == 0) gradingCapture = true;
         else if (std::strcmp(argv[i], "--editor-play") == 0) editorPlay = true;
         else if (std::strcmp(argv[i], "--window") == 0 && i + 1 < argc) focusWindow = argv[++i];
+        else if (std::strcmp(argv[i], "--animation") == 0) animation = true; // the Animation window
         else if (std::strcmp(argv[i], "--graph") == 0 && i + 1 < argc) graphName = argv[++i];
         else if (std::strcmp(argv[i], "--render-golden") == 0 && i + 2 < argc) goldenShots = argv[++i], goldenOut = argv[++i];
         else if (std::strcmp(argv[i], "--check-scene") == 0 && i + 1 < argc) return checkScene(argv[++i]);
@@ -417,6 +419,7 @@ int main(int argc, char** argv) {
     app.linkPlayWhenReady = editorPlay;
     app.focusWindow = focusWindow;
     if (!graphName.empty()) app.showMatGraph(graphName);
+    if (animation) app.showAnimation();
     app.showCrash(crashReport);
 
     // --render-golden: "name scene x y z yaw pitch [pbr|toon|unlit]" lines (MealKit engine/tests/golden/shots.txt), scenes relative to the project's assets

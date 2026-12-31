@@ -196,6 +196,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Side Views")),
         window(trn("History")),
         {.name = trn("Check all scenes and prefabs"), .enabled = project, .run = [this] { checkProject(); }, .section = trn("View")},
+        {.name = trn("Animation"), .enabled = project, .run = [this] { m_showAnim = !m_showAnim; }, .section = trn("View")},
         {.name = trn("Material Graph"), .enabled = project, .run = [this] { m_showMatGraph = !m_showMatGraph; }, .section = trn("View")},
         {.name = trn("Save material graph"), .enabled = [this] { return m_showMatGraph && m_matGraph.hasGraph(); },
          .run = [this] { m_matGraph.save(); }, .section = trn("View")},
@@ -479,6 +480,7 @@ void App::drawMenu() {
             c.menuItem("Bake reflection probes");
             c.menuItem("Grading capture");
             c.menuItem("Check all scenes and prefabs", false, glyph(kIconCheckAll));
+            c.menuItem("Animation", m_showAnim);
             c.menuItem("Material Graph", m_showMatGraph);
             bool compress = m_assets.compressTextures();
             if (ImGui::MenuItem(tr("Compress model textures (BC7/BC5)"), nullptr, &compress)) {

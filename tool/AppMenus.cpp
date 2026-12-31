@@ -218,6 +218,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Side Views")),
         window(trn("History")),
         {.name = trn("Compare Objects"), .run = [this] { m_showCompare = !m_showCompare; }, .section = trn("View")},
+        {.name = trn("Material Library"), .enabled = project, .run = [this] { m_showLibrary = !m_showLibrary; }, .section = trn("View")},
         {.name = trn("Check all scenes and prefabs"), .enabled = project, .run = [this] { checkProject(); }, .section = trn("View")},
         {.name = trn("Animation"), .enabled = project, .run = [this] { m_showAnim = !m_showAnim; }, .section = trn("View")},
         {.name = trn("Cutscene"), .enabled = project, .run = [this] { m_showCutscene = !m_showCutscene; }, .section = trn("View")},
@@ -523,6 +524,7 @@ void App::drawMenu() {
             c.menuItem("Animation", m_showAnim);
             c.menuItem("Cutscene", m_showCutscene);
             c.menuItem("Material Graph", m_showMatGraph);
+            c.menuItem("Material Library", m_showLibrary);
             c.menuItem("Project Settings", m_showProject);
             c.menuItem("Shader Costs", m_showShaderCosts);
             bool compress = m_assets.compressTextures();
@@ -807,6 +809,8 @@ void App::drawTreeNode(const Entity& e) {
     }
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragEntity)) reparent(*static_cast<const u32*>(p->Data), e.id);
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragMaterial))
+            dropMaterial(std::string(static_cast<const char*>(p->Data), static_cast<size_t>(p->DataSize)), e.id);
         ImGui::EndDragDropTarget();
     }
     if (ImGui::BeginPopupContextItem("ctx")) {

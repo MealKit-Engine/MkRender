@@ -71,6 +71,13 @@ void samplePose(const Skeleton& skeleton, const AnimationClip& clip, f32 seconds
     framesBetween(skeleton, clip, f0, f1, frame - static_cast<f32>(f0), out);
 }
 
+void blendPoses(const std::vector<JointPose>& a, const std::vector<JointPose>& b, f32 weight, std::vector<JointPose>& out) {
+    const size_t count = std::min(a.size(), b.size());
+    out.resize(count);
+    weight = std::clamp(weight, 0.0f, 1.0f);
+    for (size_t j = 0; j < count; ++j) out[j] = lerpPose(a[j], b[j], weight);
+}
+
 void jointMatrices(const Skeleton& skeleton, const std::vector<JointPose>& pose, std::vector<Mat4>& out) {
     const size_t count = skeleton.joints.size();
     out.resize(count);

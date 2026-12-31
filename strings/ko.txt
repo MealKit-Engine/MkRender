@@ -697,6 +697,13 @@ State = 상태
 Event = 이벤트
 the feedback reaction it plays = 재생할 피드백 반응
 Undo event change = 이벤트 변경 되돌리기
+This project has no animation states. They are written in assets/animation/<set>.anim. = 이 프로젝트에는 애니메이션 상태가 없어요. 상태는 assets/animation/<set>.anim에 적혀요.
+State file = 상태 파일
+Place in the cycle = 주기 안의 위치
+This model has no such clip = 이 모델에는 없는 클립이에요
+Clips = 클립
+State preview = 상태 미리보기
+Joints = 관절
 
 # Cutscene window
 Cutscene = 컷신

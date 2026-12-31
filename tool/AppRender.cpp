@@ -461,12 +461,10 @@ void App::prepareThumbnail() {
 
 // The "anim" field: "<clip> [offset seconds]", looping (render::addModel); no clip = rest pose
 const std::vector<BoneMatrix>& App::posePalette(const Entity& e, const ModelEntry& model) {
-    if (m_showAnim && e.id == m_anim.entity) // the Animation window shows its own moment
-        if (const AnimationClip* shown = findClip(model.clips, m_anim.clip)) {
-            samplePose(model.skeleton, *shown, m_anim.time, false, m_pose);
-            skinPalette(model.skeleton, m_pose, m_palette);
-            return m_palette;
-        }
+    if (animShownPose(e, model, m_pose)) { // the Animation window shows its own moment
+        skinPalette(model.skeleton, m_pose, m_palette);
+        return m_palette;
+    }
     const std::string anim = e.field("anim");
     const size_t space = anim.find(' ');
     const AnimationClip* clip = anim.empty() ? nullptr : findClip(model.clips, anim.substr(0, space));

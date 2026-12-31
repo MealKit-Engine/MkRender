@@ -141,8 +141,11 @@ void App::buildCommands(const std::string& userDir) {
              m_measured = 0;
          },
          .section = trn("View")},
-        {.name = trn("Collision boxes"),
+        {.name = trn("Collision shapes"),
          .run = [this] { m_showCollision = !m_showCollision; },
+         .section = trn("View")},
+        {.name = trn("Navigation mesh"),
+         .run = [this] { m_showNavMesh = !m_showNavMesh; },
          .section = trn("View")},
         {.name = trn("Markers and areas"),
          .run = [this] {
@@ -185,6 +188,8 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Play animations"), .run = [this] { m_playAnims = !m_playAnims; }, .section = trn("View")},
         {.name = trn("Bake reflection probes"), .enabled = [this] { return !bakingProbes() && !m_project.empty(); },
          .run = [this] { bakeProbes(); }, .section = trn("View")},
+        {.name = trn("Bake navmesh"), .enabled = [this] { return !navBaking() && !m_project.empty(); },
+         .run = [this] { bakeNavMesh(); }, .section = trn("View")},
         {.name = trn("Grading capture"), .enabled = project, .run = [this] { requestGradingCapture(); }, .section = trn("View")},
         {.name = trn("Reset layout"), .run = [this] { layoutDocks(ImGui::GetID("MkRenderDock")); }, .section = trn("View")},
         window(trn("Hierarchy")),
@@ -320,7 +325,10 @@ void App::drawStatusBar() {
     mkkit::StatusItem bad = mkkit::problemsStatus(problems, [this] { m_shell.dock.show("Stats"); });
     bad.tooltip = tr("Scene lines and models that can't be read. Click for the log.");
     std::string scene = m_path.empty() ? std::string(tr("The new scene")) : m_assets.assetsDir().empty() ? m_path : "assets/" + m_assets.relative(m_path);
-    mkkit::statusBar({mkkit::unsavedStatus(m_dirtyNow ? 1 : 0, [this] { save(); }), std::move(bad), {.text = std::move(scene)}, {.text = selected}},
+    mkkit::StatusItem baking;
+    if (navBaking()) baking = {.text = tr("Baking the navigation mesh... (click to cancel)"), .click = [this] { cancelNavBake(); }};
+    mkkit::statusBar({mkkit::unsavedStatus(m_dirtyNow ? 1 : 0, [this] { save(); }), std::move(bad), {.text = std::move(scene)}, {.text = selected},
+                      std::move(baking)},
                      {{.text = trf("%d object(s)", static_cast<int>(m_scene.entities.size()))},
                       {.text = std::string(mkrhi::backendName()) + ", " + m_renderer->adapterName()}});
 }
@@ -441,7 +449,8 @@ void App::drawMenu() {
             ImGui::SetItemTooltip("%s", tr("While N is held and an object is dragged: its up axis turns to the surface"));
             c.menuItem("Measure", m_measuring);
             c.menuItem("Markers and areas", m_showMarkers);
-            c.menuItem("Collision boxes", m_showCollision);
+            c.menuItem("Collision shapes", m_showCollision);
+            c.menuItem("Navigation mesh", m_showNavMesh);
             drawIconKindMenu();
             c.menuItem("Camera preview", m_showCameraPreview);
             c.menuItem("Grid", m_showGrid);
@@ -485,6 +494,8 @@ void App::drawMenu() {
             ImGui::SetItemTooltip(tr("Only where the project turns them on. The focus distance is meant for the game's camera"));
             ImGui::Separator();
             c.menuItem("Bake reflection probes");
+            c.menuItem("Bake navmesh");
+            if (navBaking() && ImGui::MenuItem(tr("Cancel navmesh bake"))) cancelNavBake();
             c.menuItem("Grading capture");
             c.menuItem("Check all scenes and prefabs", false, glyph(kIconCheckAll));
             c.menuItem("Animation", m_showAnim);

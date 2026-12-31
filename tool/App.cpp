@@ -23,7 +23,10 @@ bool App::init(SDL_Window* sdlWindow, Renderer& renderer) {
     return true;
 }
 
-void App::shutdown() { m_recovery.close(); }
+void App::shutdown() {
+    cancelNavBake();
+    m_recovery.close();
+}
 
 void App::post(const std::string& line, const std::string& notice) {
     SDL_Log("%s", line.c_str());

@@ -7,6 +7,7 @@
 //   MkRender --check-edits ...            every frame, the scene must equal the scene text of the last check plus the edit ops recorded since (always on in debug builds)
 //   MkRender --write <file.scene|file.prefab under assets> --from <text file> --project <folder> [--base <text file>] [--dry-run]   the whole new
 //            text of the file, checked first; --undo-write <file> --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
+//   MkRender --check-files --project <folder>   the same check of every scene and prefab, --check-file <file> of one, writing nothing
 //   MkRender --check-scene <file.scene>   reads and writes the scene in memory: "SCENE same" when the text comes back
 //            unchanged, "SCENE equal" when only float text differs (old %.9g files), else the first differing line (exit 1)
 #include "App.h"

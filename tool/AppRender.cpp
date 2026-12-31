@@ -501,6 +501,7 @@ MeshId App::modelMesh(const ModelEntry& model, Vec3 at, Vec3 scale, bool keep, u
 void App::addScene(DrawList& list) {
     m_lights.clear();
     m_postAreas.clear();
+    m_giVolumes.clear();
     m_waters.clear();
     const Vec3 eye = cameraEye();
     const bool lodColors = m_debugView == DebugView::Lod;
@@ -614,6 +615,11 @@ void App::addScene(DrawList& list) {
                     return picture;
                 }))
                 decals.push_back({order, decal});
+        }
+        if (e.is(kKindGiVolume)) {
+            f32 intensity = 1.0f;
+            parseFloat(e.field("intensity"), intensity);
+            m_giVolumes.push_back({w.position, Vec3{std::fabs(w.scale.x), std::fabs(w.scale.y), std::fabs(w.scale.z)} * 0.5f, intensity});
         }
         if (e.is(kKindPostArea)) m_postAreas.push_back(postAreaOf(m_scene, e));
         if (e.is(kKindOccluder)) { // as the game has it: a box larger than its wall makes things vanish here too

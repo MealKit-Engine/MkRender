@@ -796,6 +796,7 @@ private:
     void drawViewMode();
     bool viewModeItems(); // the seven choices, as menu items (View menu and the pill); true when one was picked
     std::vector<PointLight> m_lights;
+    std::vector<GiVolume> m_giVolumes;
     bool m_playAnims = true;
     bool m_shot = false;
     // Asset thumbnails (Assets window): models and PNGs drawn into small offscreen targets, one per frame, redrawn when the file changes

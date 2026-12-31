@@ -75,4 +75,25 @@ inline void applyPostAreas(FrameParams& frame, std::vector<PostArea>& areas) {
     }
 }
 
+// A box with probe global illumination (FrameParams::giCenter). Axis-aligned
+struct GiVolume {
+    Vec3 center, halfSize{12, 3, 12};
+    f32 intensity = 1.0f;
+};
+
+// The renderer lights one box at a time: the smallest one the camera is in, else the nearest. Leaves the frame as it is without volumes
+inline void applyGiVolumes(FrameParams& frame, const std::vector<GiVolume>& volumes) {
+    const GiVolume* best = nullptr;
+    f32 bestDistance = 0.0f, bestSize = 0.0f;
+    for (const GiVolume& v : volumes) {
+        if (v.halfSize.x <= 0.0f || v.halfSize.y <= 0.0f || v.halfSize.z <= 0.0f) continue;
+        const Vec3 d = frame.cameraPos - v.center;
+        const f32 distance = length(Vec3{std::max(std::fabs(d.x) - v.halfSize.x, 0.0f), std::max(std::fabs(d.y) - v.halfSize.y, 0.0f), std::max(std::fabs(d.z) - v.halfSize.z, 0.0f)});
+        const f32 size = v.halfSize.x * v.halfSize.y * v.halfSize.z;
+        if (best && (distance > bestDistance || (distance == bestDistance && size >= bestSize))) continue;
+        best = &v, bestDistance = distance, bestSize = size;
+    }
+    if (best) frame.giCenter = best->center, frame.giHalfExtent = best->halfSize, frame.giIntensity = best->intensity;
+}
+
 } // namespace mkrender

@@ -1,10 +1,10 @@
 // Probe volume global illumination, the compute half (Renderer::setProbeGi). The renderer drew the scene from one probe position into six 32 x 32 HDR faces (+X -X +Y -Y +Z -Z,
 // the same view basis as Renderer.cpp giFaces); this pass turns them into an ambient cube: for each of the six axes, the cosine weighted average of the light arriving
 // around it, (1 / pi) * sum(L * max(dot(dir, axis), 0) * solid angle). One thread group per probe (all the probes of a frame in one dispatch), 64 threads, each adds up a slice of the 6144 texels, then a tree reduction.
-// Output (g_rwBuffers[outBuffer]): per probe 6 float4 (rgb, w = 1 once written; Forward.hlsl giAmbient reads them). Blends with the old value (temporal smoothing).
+// Output (g_rwBuffers[outBuffer]): per probe 6 float4 (rgb, w = the stamp once written; Forward.hlsl giAmbient reads them). Blends with the old value (temporal smoothing).
 #include "Compute.hlsli"
 
-struct GiPush // 24 bytes (render::Renderer GiPush)
+struct GiPush // 28 bytes (render::Renderer GiPush)
 {
     uint ring;       // g_ring index
     uint table;      // byte offset in the ring: per probe of this frame 16 words (probe index, the six +X -X +Y -Y +Z -Z face textures, the six distance textures, 0 0 0)
@@ -12,6 +12,7 @@ struct GiPush // 24 bytes (render::Renderer GiPush)
     float blend;     // weight of the new value (1 = replace)
     uint size;       // face size in texels
     float maxDistance;
+    float stamp;     // w of a probe written for the current box
 };
 [[vk::push_constant]] ConstantBuffer<GiPush> pc : register(b0);
 
@@ -60,7 +61,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 group : SV_GroupID)
     uint distances[6] = {entryB.w, entryC.x, entryC.y, entryC.z, entryC.w, entryD.x};
     uint base = 256u * 96u + probe * 3072u + tid * 8u; // 256 probes (Renderer.cpp kGiDimX * kGiDimY * kGiDimZ)
     uint block = n / 8u;
-    bool seen = asfloat(mkRwLoad(pc.outBuffer, probe * 96 + 12)) > 0.5;
+    bool seen = asfloat(mkRwLoad(pc.outBuffer, probe * 96 + 12)) == pc.stamp;
     [loop] for (uint face = 0; face < 6; ++face)
     {
         float2 moments = 0.0;
@@ -95,7 +96,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 group : SV_GroupID)
         uint offset = probe * 96 + tid * 16;
         float3 value = g_sum[0][tid];
         float old = asfloat(mkRwLoad(pc.outBuffer, offset + 12));
-        if (old > 0.5)
+        if (old == pc.stamp)
         {
             float3 previous = float3(asfloat(mkRwLoad(pc.outBuffer, offset)), asfloat(mkRwLoad(pc.outBuffer, offset + 4)), asfloat(mkRwLoad(pc.outBuffer, offset + 8)));
             value = lerp(previous, value, pc.blend);
@@ -103,6 +104,6 @@ void CSMain(uint tid : SV_GroupIndex, uint3 group : SV_GroupID)
         mkRwStore(pc.outBuffer, offset, asuint(value.x));
         mkRwStore(pc.outBuffer, offset + 4, asuint(value.y));
         mkRwStore(pc.outBuffer, offset + 8, asuint(value.z));
-        mkRwStore(pc.outBuffer, offset + 12, asuint(1.0));
+        mkRwStore(pc.outBuffer, offset + 12, asuint(pc.stamp));
     }
 }

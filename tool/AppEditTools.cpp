@@ -122,6 +122,12 @@ void App::viewportInput() {
         if (!groundPoint(mouse.x, mouse.y, m_menuPoint)) m_menuPoint = m_pivot;
         ImGui::OpenPopup("##viewctx");
     }
+    // A material of the Material Library released on an object in the view
+    if (const ImGuiPayload* payload = ImGui::GetDragDropPayload(); payload && payload->IsDataType(kDragMaterial) && inside &&
+        !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        const std::string material(static_cast<const char*>(payload->Data), static_cast<size_t>(payload->DataSize));
+        if (const u32 hit = pick(mouse.x, mouse.y, nullptr, false)) dropMaterial(material, hit);
+    }
     // Assets dragged from the Assets window and released over the view
     if (const ImGuiPayload* payload = ImGui::GetDragDropPayload(); payload && payload->IsDataType(kDragAsset) && inside &&
         !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow)) {

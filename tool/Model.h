@@ -52,6 +52,14 @@ struct ModelData {
 // The first skin and its animations are read like the engine's asset/ModelImport.cpp (other skins are drawn in the bind pose)
 bool loadGltf(const std::string& path, ModelData& out, std::string& error);
 
+// The materials of a .gltf/.glb without its meshes (the Material Library's list)
+struct GltfMaterial {
+    std::string name; // as the file has it, "" without one
+    f32 baseColor[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // linear
+    bool textured = false; // it has a base color texture
+};
+bool loadGltfMaterials(const std::string& path, std::vector<GltfMaterial>& out, std::string& error);
+
 u32 packHalf2(f32 u, f32 v);
 void computeBounds(ModelData& model);
 // UV sphere / box / floor with one material

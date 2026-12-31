@@ -5,6 +5,7 @@
 
 #include "Assets.h"
 #include "ImportSettings.h"
+#include "MaterialLibrary.h"
 #include "MatCost.h"
 #include "MatGraphPanel.h"
 #include "NavMeshFile.h"
@@ -256,6 +257,16 @@ private:
     // Project problems: what --check-files finds in every scene and prefab, listed in a window (AppProblems.cpp)
     void checkProject();
     void drawProblems();
+    // Material Library (AppMaterials.cpp, MaterialLibrary.h): every named material of the project's models, for the `material` field
+    void drawMaterialLibrary();
+    void applyMaterial(const std::string& material); // on the selection, one undo step. "": the model's own again
+    void dropMaterial(const std::string& material, u32 object);
+    void selectMaterialUsers(const std::string& material);
+    bool m_showLibrary = false;
+    MaterialList m_library;
+    std::string m_libraryDir, m_libraryPick; // the assets folder it was read from; the picked material
+    f64 m_libraryScanned = 0.0;
+    char m_librarySearch[64] = {};
     // Compare Objects (AppCompare.cpp): pinned objects side by side with the selected one
     void pinObject(u32 id);
     void drawCompare();
@@ -822,7 +833,8 @@ private:
         long long fileTime = 0;
         f64 checked = -10.0;
     };
-    std::map<std::string, Thumb> m_thumbs;
+    std::map<std::string, Thumb> m_thumbs; // by asset path, or `material` field value: that material on a ball
+    std::map<u32, MeshId> m_materialBalls; // by renderer material
     std::string m_thumbNext; // set by fill(), drawn by renderOffscreen()
     DrawList m_thumbList;
     FrameParams m_thumbFrame;

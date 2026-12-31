@@ -587,9 +587,10 @@ struct GpuCullMesh {
     const InstanceData* instances;
     u32 count;
 };
-// What the last GPU culling pass did: instances tested, instances inside the frustum (drawn), meshes drawn indirectly
+// What the last GPU culling pass did: instances tested, drawn (inside the frustum and not hidden), meshes drawn indirectly, instances inside
+// the frustum (inside - drawn = hidden behind other things)
 struct GpuCullStats {
-    u32 tested = 0, drawn = 0, meshes = 0;
+    u32 tested = 0, drawn = 0, meshes = 0, inside = 0;
 };
 
 enum class GpuPass : u8 { Opaque, Shadow, Post, Vfx, Ui, LightCull, Count };
@@ -711,13 +712,15 @@ public:
     const Mat4& viewProj() const; // of the view being drawn (occlusion culling)
     void addCulled(u32 count); // for stats (DrawList::submit)
 
-    // Opt-in (off by default, nothing changes while off): the main view's static instances are frustum culled by a compute pass, which writes
-    // a compacted instance list and the arguments of one indirect draw per mesh; the picture is the CPU path's. No occlusion culling on the GPU.
-    // Still drawn the CPU way: skinned, translucent and water meshes, meshes with a surface shader, and everything while a view mode or screen
-    // space reflections are on, the list has occluders, in the planar reflection and offscreen views. Every instance of a GPU culled mesh is
-    // uploaded each frame (64 bytes, +12 with point lights or probes), so more of the upload ring is used; RenderStats::instances counts them all.
-    // Shader hot reload does not rebuild the culled path's pipelines. Not on WebGPU
-    void setGpuCulling(bool enabled);
+    // Opt-in (off by default, nothing changes while off): the main view's static instances are culled by compute passes, which write a compacted
+    // instance list and the arguments of one indirect draw per mesh; the picture is the CPU path's. occlusion: instances hidden behind what is
+    // drawn are left out too (two rounds a frame against a depth pyramid, shaders/GpuCull.hlsl), without `occluder` boxes and without popping.
+    // Still drawn the CPU way: skinned, translucent and water meshes, meshes with a surface shader, everything while a view mode is on, the planar
+    // reflection, offscreen views and shadows. Every instance of a GPU culled mesh is uploaded each frame (64 bytes, +12 with point lights or
+    // probes), so more of the upload ring is used; RenderStats::instances counts them all. Pays off with many instances or much hidden; a small
+    // open scene gets slower. Shader hot reload does not rebuild the culled path's pipelines. Not on WebGPU
+    void setGpuCulling(bool enabled, bool occlusion = true);
+    bool gpuOcclusionCulling() const; // on and supported
     bool gpuCullingSupported() const;
     // Waits for the GPU and reads the last culling pass's counts back (tests, statistics overlays that accept the stall): outside a frame only
     GpuCullStats gpuCullStats();
@@ -726,6 +729,7 @@ public:
     bool gpuCulls(MeshId mesh) const;
     bool cullOnGpu(const GpuCullMesh* meshes, u32 count);
     void drawGpuCulled(MeshId mesh);
+    void finishGpuCulling(); // after the last solid static mesh: the second round of occlusion culling (nothing without it)
 
     // Uploads a sky HDRI environment to the GPU and returns an index (FrameParams::environment). Not deleted: the user (ModelCache) reuses the index for the same HDRI
     u32 createEnvironment(const EnvironmentData& data);

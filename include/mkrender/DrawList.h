@@ -158,7 +158,7 @@ public:
         }
         const Frustum& frustum = renderer.frustum();
         const OcclusionBuffer* occlusion = buildOcclusion(renderer);
-        if (!occlusion) cullOnGpu(renderer); // setGpuCulling: fills m_cull.skip with the buckets the GPU culls
+        cullOnGpu(renderer); // setGpuCulling: fills m_cull.skip with the buckets the GPU culls
         cullInstances(renderer, m_buckets, m_buckets.size(), frustum, [&](size_t mesh) { return renderer.meshBounds(static_cast<MeshId>(mesh)); }, m_cull, occlusion);
         const bool gpuUsed = !m_cull.skip.empty();
         // Front to back so early depth rejects hidden pixels (overdraw is the main pixel cost on integrated graphics):
@@ -203,6 +203,7 @@ public:
             if (mesh < m_cull.skip.size() && m_cull.skip[mesh]) renderer.drawGpuCulled(static_cast<MeshId>(mesh));
             else drawBucket(renderer, mesh);
         }
+        if (gpuUsed) renderer.finishGpuCulling();
         m_cull.skip.clear();
         if (probeFace) return; // the probe faces see the static scene: no skinned meshes, sprites, particles or screen space passes
         submitSkinned(renderer, frustum, occlusion);
@@ -244,7 +245,7 @@ private:
             const auto& bucket = m_buckets[mesh];
             if (bucket.empty() || !renderer.gpuCulls(static_cast<MeshId>(mesh))) continue;
             const InstanceData* instances = bucket.data();
-            if (bucket.size() <= kSortedBucketMax) {
+            if (bucket.size() <= kSortedBucketMax && !renderer.gpuOcclusionCulling()) { // occlusion: the flags of last frame go by the order
                 std::vector<InstanceData>& sorted = m_gpuSorted[mesh];
                 sorted = bucket;
                 std::sort(sorted.begin(), sorted.end(), [&](const InstanceData& a, const InstanceData& b) { return lengthSq(a.position - eye) < lengthSq(b.position - eye); });

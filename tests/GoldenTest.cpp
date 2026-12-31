@@ -1202,11 +1202,14 @@ int checkGpuCulling(NativeWindow& window, const RendererDesc& desc) {
         const char* name;
         LightingModel lighting;
         u32 extraLights;
-        bool big, moving, occluder; // the grid (else the usual scene); motion blur over moving instances; an occluder (the CPU path stays)
+        bool big, moving, occluder; // the grid (else the usual scene); motion blur over moving instances; an occluder box (the GPU culls its meshes itself)
+        bool wall = false, ssr = false, plain = false; // a big wall in front of the grid; screen space reflections; without occlusion
     };
     const Case cases[] = {{"usual scene", LightingModel::Pbr, 0, false, false, false}, {"grid", LightingModel::Pbr, 0, true, false, false},
                           {"grid with 40 lights", LightingModel::Pbr, 40, true, false, false}, {"grid toon outlines", LightingModel::Toon, 0, true, false, false},
-                          {"moving instances, motion blur", LightingModel::Pbr, 0, false, true, false}, {"with an occluder", LightingModel::Pbr, 0, true, false, true}};
+                          {"moving instances, motion blur", LightingModel::Pbr, 0, false, true, false}, {"with an occluder", LightingModel::Pbr, 0, true, false, true},
+                          {"frustum only", LightingModel::Pbr, 0, true, false, false, false, false, true}, {"grid behind a wall", LightingModel::Pbr, 40, true, false, false, true},
+                          {"reflections", LightingModel::Pbr, 0, true, false, false, true, true}};
     for (const Case& c : cases) {
         const Shot shot{"gpu_culling", c.lighting, false, DebugView{}, false, false, false, false, false, c.extraLights};
         renderer.setLightingModel(c.lighting);
@@ -1215,12 +1218,14 @@ int checkGpuCulling(NativeWindow& window, const RendererDesc& desc) {
         GpuCullStats stats[2];
         size_t total = 0, inside = 0;
         for (int gpu = 0; gpu < 2; ++gpu) {
-            renderer.setGpuCulling(gpu == 1);
+            renderer.setGpuCulling(gpu == 1, !c.plain);
+            renderer.setScreenSpaceReflections(c.ssr);
             for (int frame = 0; frame < 3; ++frame) {
                 pumpMessages(window);
                 list.clear();
                 if (c.big) grid(list);
                 else fill3d(list, ids, false);
+                if (c.wall) list.add(ids.box, {{0.0f, 1.5f, 3.0f}, rgba(200, 200, 200), {}, {9.0f, 5.0f, 0.2f}});
                 if (c.moving) {
                     InstanceData inst{{0.0f, 1.6f, 0.0f}, rgba(250, 210, 60), {}, {0.7f, 0.7f, 0.7f}};
                     setPreviousTransform(inst, {-0.5f, 1.6f, 0.0f}, {});
@@ -1244,11 +1249,11 @@ int checkGpuCulling(NativeWindow& window, const RendererDesc& desc) {
         size_t off = 0;
         for (size_t i = 0; i < images[0].rgba.size() && i < images[1].rgba.size(); ++i) off += images[0].rgba[i] != images[1].rgba[i] ? 1 : 0;
         const bool same = !images[0].rgba.empty() && images[0].rgba.size() == images[1].rgba.size() && off == 0;
-        // The occluder case stays on the CPU: the pass must not have run
-        const bool counts = stats[0].meshes == 0 &&
-                            (c.occluder ? stats[1].meshes == 0 : stats[1].meshes > 0 && stats[1].tested == total && stats[1].drawn == inside && inside > 0 && (!c.big || inside < total));
-        std::printf("%s gpu culling, %s: %zu bytes differ from the CPU path; %u meshes, %u instances tested, %u drawn, %u culled (CPU: %zu of %zu inside)\n",
-                    same && counts ? "OK  " : "FAIL", c.name, off, stats[1].meshes, stats[1].tested, stats[1].drawn, stats[1].tested - stats[1].drawn, inside, total);
+        const GpuCullStats& g = stats[1];
+        const bool counts = stats[0].meshes == 0 && g.meshes > 0 && g.tested == total && g.inside == inside && inside > 0 && (!c.big || inside < total) &&
+                            g.drawn <= inside && (!c.plain || g.drawn == inside) && (!c.wall || g.drawn < inside);
+        std::printf("%s gpu culling, %s: %zu bytes differ from the CPU path; %u meshes, %u instances tested, %u drawn, %u hidden (CPU: %zu of %zu inside)\n",
+                    same && counts ? "OK  " : "FAIL", c.name, off, stats[1].meshes, stats[1].tested, stats[1].drawn, g.inside - g.drawn, inside, total);
         failures += same && counts ? 0 : 1;
     }
     renderer.shutdown();

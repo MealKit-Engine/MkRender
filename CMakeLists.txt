@@ -442,6 +442,7 @@ if(MKRENDER_DXC)
     # GPU culling of static instances (Renderer::setGpuCulling): the culling pass and the vertex shaders that read its output
     if(NOT MKRHI_BACKEND STREQUAL "WebGPU") # Renderer::gpuCullingSupported
         mkrender_shader(GpuCull.hlsl CSMain cs_6_6 g_GpuCullCS)
+        mkrender_shader(GpuCull.hlsl CSPyramid cs_6_6 g_DepthPyramidCS)
         set(MKRENDER_SHADER_DEPS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Forward.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/GpuParticles.hlsli)
         mkrender_shader(Forward.hlsl VSMain vs_6_6 g_ForwardCulledVS MK_GPU_CULLED=1)
         mkrender_shader(Forward.hlsl VSOutline vs_6_6 g_OutlineCulledVS MK_GPU_CULLED=1)

@@ -22,6 +22,7 @@
 #ifndef MKRHI_BACKEND_WEBGPU
 #include "g_ForwardCulledVS.h"
 #include "g_GpuCullCS.h"
+#include "g_DepthPyramidCS.h"
 #include "g_OutlineCulledVS.h"
 #endif
 #include "g_ForwardMagicPS.h"
@@ -156,20 +157,29 @@ static_assert(offsetof(FrameConstants, lights) == 480 && offsetof(FrameConstants
 
 // shaders/GpuCull.hlsl: push constants, a mesh's record and the frustum
 struct GpuCullPush {
-    u32 ring, mesh, planes, outBuffer, pass;
+    u32 ring, mesh, view, outBuffer, pass, history, pyramid;
 };
+constexpr u32 kGpuCullSecondRound = 256, kGpuCullOcclusion = 512, kMaxPyramidLevels = 15;
 struct GpuCullRecord {
     f32 bounds[4];
     f32 margin;
     u32 count, instances, picks;
     u32 args, flags, blocks, outInstances;
-    u32 outPicks, indexCount, pad[2];
+    u32 outPicks, indexCount, inside, history;
+    f32 boxCenter[3];
+    u32 firstFlags;
+    f32 boxExtent[3];
+    f32 hiddenMargin; // meters around the box for the occlusion test: margin, wind and outlines
 };
-static_assert(sizeof(GpuCullRecord) == 64);
-struct GpuCullPlanes {
-    u32 count, pad[3];
+static_assert(sizeof(GpuCullRecord) == 96);
+struct GpuCullView {
+    u32 count, levels, width, height;
     f32 planes[6][4];
+    f32 viewProj[4][4];
+    f32 viewport[4];
+    u32 levelOffsets[kMaxPyramidLevels + 1];
 };
+static_assert(sizeof(GpuCullView) == 256);
 constexpr u32 kGpuCullArgsBytes = 5 * sizeof(u32);
 
 // Push constants of shaders/LightCull.hlsl (CullPush)
@@ -813,9 +823,25 @@ struct Renderer::Impl {
     struct GpuCulledMesh {
         MeshId mesh;
         const InstanceData* instances; // the caller's list, valid through DrawList::submit
-        GpuCullRecord record;
+        GpuCullRecord record, second; // the second round's (occlusion)
     };
     std::vector<GpuCulledMesh> gpuCulled; // the last culling pass's meshes
+    // Occlusion: the depth pyramid and one visibility flag per instance kept between frames, a range per mesh
+    struct GpuHistoryRange {
+        u32 at = 0, capacity = 0;
+    };
+    bool gpuOcclusion = false;
+    bool gpuOcclusionPending = false; // the first round ran, Renderer::finishGpuCulling owes the second
+    mkrhi::Pipeline depthPyramidCs, ssrNormalCulled;
+    mkrhi::Buffer gpuPyramid, gpuHistory;
+    u64 gpuPyramidBytes = 0, gpuHistoryBytes = 0;
+    std::vector<GpuHistoryRange> gpuHistoryRanges; // by mesh
+    u32 gpuHistoryUsed = 0;
+    u32 gpuCullArgsStride = 0; // meshes of the last pass (gpuCullStats: where the second round's arguments start)
+    bool ensureGpuBuffer(mkrhi::Buffer& buffer, u64& capacity, u64 bytes);
+    bool prepareGpuHistory(const GpuCullMesh* meshes, u32 count);
+    void dispatchGpuCull(u32 count, u64 recordsAt, u64 viewAt, u32 flags);
+    void drawGpuList(const GpuCulledMesh& culled, const GpuCullRecord& record);
     bool buildGpuCulling();
     bool buildPicks(const GpuMesh& mesh, const InstanceData* instances, u32 count);
     void noteVelocity(MeshId mesh, const InstanceData* instances, u32 count, u32 paletteOffset);
@@ -860,6 +886,7 @@ struct Renderer::Impl {
     struct NormalDraw {
         MeshId mesh;
         u32 offset, count, lightOffset; // the instances and picks of the main draw (the same ring offsets)
+        u32 args = ~0u; // drawn by drawGpuCulled: the arguments' offset; offset and lightOffset are in gpuCullBuffer
     };
     bool ssr = false;
     f32 ssrIntensity = 1.0f, ssrDistance = 20.0f, ssrRoughMax = 0.6f;
@@ -1030,7 +1057,7 @@ struct Renderer::Impl {
     f32 contactLength = 0.6f, contactStrength = 0.7f, contactThickness = 0.4f;
     u32 contactSteps = 12;
     bool waterMaterials = false; // a kMaterialWater material exists: the scene pass keeps its depth for the water's depth color and foam
-    bool keepDepth() const { return ssgi || waterMaterials || softParticles || gpuParticlesAlive || decals || ssao || shafts || edge || contact || taa || resolution.upscaler == Upscaler::Temporal || dof || motionBlur || volFog || ssr; }
+    bool keepDepth() const { return (gpuCulling && gpuOcclusion) || ssgi || waterMaterials || softParticles || gpuParticlesAlive || decals || ssao || shafts || edge || contact || taa || resolution.upscaler == Upscaler::Temporal || dof || motionBlur || volFog || ssr; }
     mkrhi::RenderTarget depthTarget{}; // the bound scene target when its depth is kept (invalid otherwise)
     f32 depthViewport[4] = {};         // its viewport in target pixels (x, y, width, height)
     f32 sceneClear[4] = {};
@@ -4022,6 +4049,7 @@ bool Renderer::Impl::buildGpuCulling() {
     if (gpuCullCs) return true;
     gpuCullCs = device.createComputePipeline({{g_GpuCullCS, sizeof(g_GpuCullCS)}});
     if (!gpuCullCs) return false;
+    depthPyramidCs = device.createComputePipeline({{g_DepthPyramidCS, sizeof(g_DepthPyramidCS)}});
     for (u32 i = 0; i < kLightingModelCount; ++i) {
         mkrhi::PipelineDesc d = forwardDesc[i];
         d.vs = {g_ForwardCulledVS, sizeof(g_ForwardCulledVS)};
@@ -4032,13 +4060,20 @@ bool Renderer::Impl::buildGpuCulling() {
     mkrhi::PipelineDesc d = outlineDesc;
     d.vs = {g_OutlineCulledVS, sizeof(g_OutlineCulledVS)};
     outlineCulled = device.createPipeline(d);
+    d = ssrNormalDesc;
+    d.vs = {g_ForwardCulledVS, sizeof(g_ForwardCulledVS)};
+    ssrNormalCulled = device.createPipeline(d);
     return true;
 #endif
 }
 
-void Renderer::setGpuCulling(bool enabled) {
-    if (m) m->gpuCulling = enabled && m->buildGpuCulling();
+void Renderer::setGpuCulling(bool enabled, bool occlusion) {
+    if (!m) return;
+    m->gpuCulling = enabled && m->buildGpuCulling();
+    m->gpuOcclusion = m->gpuCulling && occlusion && m->depthPyramidCs && softParticlesSupported();
 }
+
+bool Renderer::gpuOcclusionCulling() const { return m && m->gpuOcclusion; }
 
 bool Renderer::gpuCullingSupported() const {
 #ifdef MKRHI_BACKEND_WEBGPU
@@ -4049,7 +4084,7 @@ bool Renderer::gpuCullingSupported() const {
 }
 
 bool Renderer::gpuCulls(MeshId meshId) const {
-    if (!m || !m->gpuCulling || !m->inFrame || m->inOffscreen || m->sceneBound || m->debugView != DebugView::None || m->ssr || meshId >= m->meshes.size()) return false;
+    if (!m || !m->gpuCulling || !m->inFrame || m->inOffscreen || m->sceneBound || m->debugView != DebugView::None || meshId >= m->meshes.size()) return false;
     const GpuMesh& mesh = m->meshes[meshId];
     if (mesh.skinned || mesh.blend || mesh.water) return false;
     if (!m->surfaces.empty())
@@ -4058,12 +4093,73 @@ bool Renderer::gpuCulls(MeshId meshId) const {
     return true;
 }
 
+// A storage buffer of at least bytes: a larger one replaces it (its contents are lost; the old one may still be in use by a frame in flight)
+bool Renderer::Impl::ensureGpuBuffer(mkrhi::Buffer& buffer, u64& capacity, u64 bytes) {
+    if (buffer && capacity >= bytes) return true;
+    const u64 grown = bytes + bytes / 2;
+    const mkrhi::Buffer fresh = device.createStorageBuffer(grown);
+    if (!fresh) return false;
+    if (buffer) retiredClusterBuffers.push_back(buffer); // destroyed at the next beginFrame
+    buffer = fresh;
+    capacity = grown;
+    return true;
+}
+
+// A range of visibility flags for every mesh. What a new range or buffer holds doesn't matter (GpuCull.hlsl)
+bool Renderer::Impl::prepareGpuHistory(const GpuCullMesh* list, u32 count) {
+    const auto place = [&] {
+        for (u32 i = 0; i < count; ++i) {
+            if (list[i].mesh >= gpuHistoryRanges.size()) gpuHistoryRanges.resize(list[i].mesh + 1);
+            GpuHistoryRange& r = gpuHistoryRanges[list[i].mesh];
+            if (r.capacity >= list[i].count) continue;
+            r = {gpuHistoryUsed, list[i].count + list[i].count / 2};
+            gpuHistoryUsed += r.capacity;
+        }
+    };
+    place();
+    if (gpuHistory && u64{gpuHistoryUsed} * 4 <= gpuHistoryBytes) return true;
+    gpuHistoryRanges.clear(); // full: laid out again without the ranges that were outgrown
+    gpuHistoryUsed = 0;
+    place();
+    return ensureGpuBuffer(gpuHistory, gpuHistoryBytes, u64{gpuHistoryUsed} * 4);
+}
+
+void Renderer::Impl::dispatchGpuCull(u32 count, u64 recordsAt, u64 viewAt, u32 flags) {
+    mkrhi::CommandList& cmd = device.cmd();
+    cmd.setPipeline(gpuCullCs);
+    GpuCullPush push{device.uploadBufferIndex(), 0, static_cast<u32>(viewAt), device.storageBufferIndex(gpuCullBuffer), 0, 0, 0};
+    if (flags & kGpuCullOcclusion) push.history = device.storageBufferIndex(gpuHistory), push.pyramid = device.storageBufferIndex(gpuPyramid);
+    for (u32 pass = 0; pass < 4; ++pass) {
+        if (pass) cmd.uavBarrier();
+        for (u32 i = 0; i < count; ++i) {
+            const u32 blocks = (gpuCulled[i].record.count + 63) / 64;
+            push.mesh = static_cast<u32>(recordsAt + i * sizeof(GpuCullRecord));
+            push.pass = pass | flags;
+            cmd.pushConstants(&push, sizeof(push));
+            cmd.dispatch(pass == 1 ? (blocks + 63) / 64 : pass == 2 ? 1 : blocks, 1, 1);
+        }
+    }
+}
+
+// The view and the records of one round in the upload ring
+static bool uploadGpuCull(mkrhi::Device& device, const GpuCullView& view, u32 count, u64& viewAt, u64& recordsAt, u8*& records) {
+    u8* cpu = device.allocUpload(sizeof(view), kRingAlignment, &viewAt);
+    records = device.allocUpload(u64{count} * sizeof(GpuCullRecord), kRingAlignment, &recordsAt);
+    if (!cpu || !records) return false;
+    std::memcpy(cpu, &view, sizeof(view));
+    return true;
+}
+
 bool Renderer::cullOnGpu(const GpuCullMesh* meshes, u32 count) {
     if (!m || !m->gpuCulling || !m->inFrame || m->inOffscreen || m->sceneBound || !count) return false;
     const auto align16 = [](u64 v) { return (v + 15) & ~u64{15}; };
-    // Uploads the inputs and lays the output buffer out: arguments of every mesh first (gpuCullStats), then each mesh's ranges
     m->gpuCulled.clear();
-    u64 size = align16(u64{count} * kGpuCullArgsBytes);
+    m->gpuOcclusionPending = false;
+    const bool occlusion = m->gpuOcclusion && m->prepareGpuHistory(meshes, count);
+    // Uploads the inputs and lays the output buffer out: arguments of every mesh first (both rounds), the counts inside the frustum
+    // (gpuCullStats), then each mesh's ranges
+    m->gpuCullArgsStride = count;
+    u64 size = align16(u64{count} * (2 * kGpuCullArgsBytes + sizeof(u32)));
     for (u32 i = 0; i < count; ++i) {
         const GpuCullMesh& in = meshes[i];
         const GpuMesh& mesh = m->meshes[in.mesh];
@@ -4072,6 +4168,7 @@ bool Renderer::cullOnGpu(const GpuCullMesh* meshes, u32 count) {
         u8* cpu = m->device.allocUpload(bytes, kRingAlignment, &instances);
         if (!cpu) {
             m->warnOverflow(bytes);
+            m->gpuCulled.clear();
             return false;
         }
         std::memcpy(cpu, in.instances, bytes);
@@ -4079,110 +4176,175 @@ bool Renderer::cullOnGpu(const GpuCullMesh* meshes, u32 count) {
             u8* dst = m->device.allocUpload(m->instancePicks.size(), kRingAlignment, &picks);
             if (!dst) {
                 m->warnOverflow(m->instancePicks.size());
+                m->gpuCulled.clear();
                 return false;
             }
             std::memcpy(dst, m->instancePicks.data(), m->instancePicks.size());
         }
         GpuCullRecord r{};
         r.bounds[0] = mesh.bounds.center.x, r.bounds[1] = mesh.bounds.center.y, r.bounds[2] = mesh.bounds.center.z, r.bounds[3] = mesh.bounds.radius;
-        r.margin = mesh.bounds.margin;
+        r.boxCenter[0] = mesh.boxCenter.x, r.boxCenter[1] = mesh.boxCenter.y, r.boxCenter[2] = mesh.boxCenter.z;
+        r.boxExtent[0] = mesh.boxExtent.x, r.boxExtent[1] = mesh.boxExtent.y, r.boxExtent[2] = mesh.boxExtent.z;
+        r.margin = r.hiddenMargin = mesh.bounds.margin;
+        for (const u16 i : mesh.materials) {
+            const MaterialGpu& mat = m->materials[i];
+            f32 reach = mat.features & kMaterialOutline ? std::abs(mat.outlineWidth) : 0.0f;
+            if (mat.features & kMaterialWind) reach += std::abs(mat.windStrength * m->sceneParams.windStrength);
+            r.hiddenMargin = std::max(r.hiddenMargin, mesh.bounds.margin + reach);
+        }
         r.count = in.count;
         r.instances = static_cast<u32>(instances);
         r.picks = static_cast<u32>(picks);
-        r.args = i * kGpuCullArgsBytes;
-        r.flags = static_cast<u32>(size);
-        size += align16(u64{in.count} * 4);
-        r.blocks = static_cast<u32>(size);
-        size += align16(u64{(in.count + 63) / 64} * 4);
-        r.outInstances = static_cast<u32>(size);
-        size += align16(bytes);
-        r.outPicks = static_cast<u32>(size);
-        size += align16(u64{in.count} * kInstancePickBytes);
         r.indexCount = mesh.indexCount;
-        m->gpuCulled.push_back({in.mesh, in.instances, r});
+        r.history = occlusion ? m->gpuHistoryRanges[in.mesh].at * 4 : 0;
+        const auto ranges = [&](GpuCullRecord& to) {
+            to.flags = static_cast<u32>(size);
+            size += align16(u64{in.count} * 4);
+            to.blocks = static_cast<u32>(size);
+            size += align16(u64{(in.count + 63) / 64} * 4);
+            to.outInstances = static_cast<u32>(size);
+            size += align16(bytes);
+            to.outPicks = static_cast<u32>(size);
+            if (r.picks != ~0u) size += align16(u64{in.count} * kInstancePickBytes);
+        };
+        r.args = i * kGpuCullArgsBytes;
+        r.inside = count * 2 * kGpuCullArgsBytes + i * static_cast<u32>(sizeof(u32));
+        ranges(r);
+        GpuCullRecord second = r;
+        if (occlusion) {
+            second.args = (count + i) * kGpuCullArgsBytes;
+            second.inside = ~0u;
+            second.firstFlags = r.flags;
+            ranges(second);
+        }
+        m->gpuCulled.push_back({in.mesh, in.instances, r, second});
     }
-    GpuCullPlanes planes{};
-    planes.count = m->frustum.count;
-    std::memcpy(planes.planes, m->frustum.planes, sizeof(planes.planes));
-    u64 planesAt = 0, recordsAt = 0;
-    u8* planesCpu = m->device.allocUpload(sizeof(planes), kRingAlignment, &planesAt);
-    u8* recordsCpu = m->device.allocUpload(u64{count} * sizeof(GpuCullRecord), kRingAlignment, &recordsAt);
-    if (!planesCpu || !recordsCpu) {
+    GpuCullView view{};
+    view.count = m->frustum.count;
+    std::memcpy(view.planes, m->frustum.planes, sizeof(view.planes));
+    u64 viewAt = 0, recordsAt = 0;
+    u8* records = nullptr;
+    if (!uploadGpuCull(m->device, view, count, viewAt, recordsAt, records) || !m->ensureGpuBuffer(m->gpuCullBuffer, m->gpuCullBytes, size)) {
         m->warnOverflow(u64{count} * sizeof(GpuCullRecord));
         m->gpuCulled.clear();
         return false;
     }
-    std::memcpy(planesCpu, &planes, sizeof(planes));
-    for (u32 i = 0; i < count; ++i) std::memcpy(recordsCpu + i * sizeof(GpuCullRecord), &m->gpuCulled[i].record, sizeof(GpuCullRecord));
-    if (!m->gpuCullBuffer || m->gpuCullBytes < size) {
-        const u64 grown = size + size / 2;
-        const mkrhi::Buffer fresh = m->device.createStorageBuffer(grown);
-        if (!fresh) {
-            m->gpuCulled.clear();
-            return false;
-        }
-        if (m->gpuCullBuffer) m->retiredClusterBuffers.push_back(m->gpuCullBuffer); // destroyed at the next beginFrame
-        m->gpuCullBuffer = fresh;
-        m->gpuCullBytes = grown;
+    for (u32 i = 0; i < count; ++i) std::memcpy(records + i * sizeof(GpuCullRecord), &m->gpuCulled[i].record, sizeof(GpuCullRecord));
+    if (occlusion) { // the pyramid's size: every level from half size down to one texel
+        u64 bytes = 0;
+        for (u32 w = m->mainChain.width, h = m->mainChain.height; w > 1 || h > 1;) w = (w + 1) / 2, h = (h + 1) / 2, bytes += u64{w} * h * 4;
+        m->gpuOcclusionPending = m->ensureGpuBuffer(m->gpuPyramid, m->gpuPyramidBytes, std::max<u64>(bytes, 16));
     }
     mkrhi::CommandList& cmd = m->device.cmd();
     m->endPass(); // the dispatches aren't part of the pass measured before (the shadows)
     cmd.bufferBarrier(m->gpuCullBuffer, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
-    cmd.setPipeline(m->gpuCullCs);
-    for (u32 pass = 0; pass < 4; ++pass) {
-        if (pass) cmd.uavBarrier();
-        for (u32 i = 0; i < count; ++i) {
-            const u32 blocks = (meshes[i].count + 63) / 64;
-            const GpuCullPush push{m->device.uploadBufferIndex(), static_cast<u32>(recordsAt + i * sizeof(GpuCullRecord)), static_cast<u32>(planesAt),
-                                   m->device.storageBufferIndex(m->gpuCullBuffer), pass};
-            cmd.pushConstants(&push, sizeof(push));
-            cmd.dispatch(pass == 1 ? (blocks + 63) / 64 : pass == 2 ? 1 : blocks, 1, 1);
-        }
-    }
+    if (m->gpuOcclusionPending) cmd.bufferBarrier(m->gpuHistory, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+    m->dispatchGpuCull(count, recordsAt, viewAt, m->gpuOcclusionPending ? kGpuCullOcclusion : 0);
+    if (m->gpuOcclusionPending) cmd.bufferBarrier(m->gpuHistory, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
     cmd.bufferBarrier(m->gpuCullBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
     return true;
 }
 
-// drawMesh for a mesh of the culling pass: the same draws with the culled vertex shaders and indirect arguments
+// drawMesh for one round's list of a mesh: the same draws with the culled vertex shaders and indirect arguments
+void Renderer::Impl::drawGpuList(const GpuCulledMesh& culled, const GpuCullRecord& r) {
+    const GpuMesh& mesh = meshes[culled.mesh];
+    ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), r.outInstances, 0, r.picks != ~0u ? r.outPicks : 0};
+    push.paletteOffset = device.bufferIndex(gpuCullBuffer); // MK_GPU_CULLED reads there
+    push.highlight = highlight;
+    mesh.setBox(push);
+    mkrhi::CommandList& cmd = device.cmd();
+    const u32 model = static_cast<u32>(lighting);
+    cmd.setPipeline(mesh.doubleSided ? forwardCulledTwo[model] : forwardCulled[model]);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
+    cmd.setIndexBuffer(mesh.indexBuffer);
+    cmd.drawIndexedIndirect(gpuCullBuffer, r.args);
+    stats.drawCalls += 1;
+    if (mesh.outline) {
+        cmd.setPipeline(outlineCulled);
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.drawIndexedIndirect(gpuCullBuffer, r.args);
+        stats.drawCalls += 1;
+    }
+    if ((ssr || ssgi) && !sceneResolved && normalDraws.size() < kMaxNormalDraws)
+        normalDraws.push_back({culled.mesh, r.outInstances, r.count, push.lightOffset, r.args});
+}
+
 void Renderer::drawGpuCulled(MeshId meshId) {
     if (!m || !m->inFrame) return;
     const auto culled = std::lower_bound(m->gpuCulled.begin(), m->gpuCulled.end(), meshId, // in mesh order (DrawList::submit)
                                          [](const Impl::GpuCulledMesh& c, MeshId id) { return c.mesh < id; });
     if (culled == m->gpuCulled.end() || culled->mesh != meshId) return;
     m->ensureScene();
-    const GpuMesh& mesh = m->meshes[meshId];
-    const GpuCullRecord& r = culled->record;
-    m->noteVelocity(meshId, culled->instances, r.count, 0); // every moving instance: those outside the view cover no pixels
-    ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->frameOffset), r.outInstances, 0, r.outPicks};
-    push.paletteOffset = m->device.bufferIndex(m->gpuCullBuffer); // MK_GPU_CULLED reads there
-    push.highlight = m->highlight;
-    mesh.setBox(push);
-    mkrhi::CommandList& cmd = m->device.cmd();
-    const u32 lighting = static_cast<u32>(m->lighting);
-    cmd.setPipeline(mesh.doubleSided ? m->forwardCulledTwo[lighting] : m->forwardCulled[lighting]);
-    cmd.pushConstants(&push, sizeof(push));
-    cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
-    cmd.setIndexBuffer(mesh.indexBuffer);
-    cmd.drawIndexedIndirect(m->gpuCullBuffer, r.args);
-    m->stats.drawCalls += 1;
-    m->stats.instances += r.count;
-    if (mesh.outline) {
-        cmd.setPipeline(m->outlineCulled);
-        cmd.pushConstants(&push, sizeof(push));
-        cmd.drawIndexedIndirect(m->gpuCullBuffer, r.args);
-        m->stats.drawCalls += 1;
+    m->noteVelocity(meshId, culled->instances, culled->record.count, 0); // every moving instance: those outside the view cover no pixels
+    m->drawGpuList(*culled, culled->record);
+    m->stats.instances += culled->record.count;
+    m->device.cmd().setPipeline(m->scenePipeline());
+}
+
+// The second round of occlusion culling: the depth drawn so far becomes the pyramid, and what the first round left out but can be seen is drawn
+void Renderer::finishGpuCulling() {
+    if (!m || !m->inFrame || !m->gpuOcclusionPending) return;
+    m->gpuOcclusionPending = false;
+    m->ensureScene();
+    const u32 count = static_cast<u32>(m->gpuCulled.size());
+    GpuCullView view{};
+    view.count = m->frustum.count;
+    std::memcpy(view.planes, m->frustum.planes, sizeof(view.planes));
+    std::memcpy(view.viewProj, m->sceneParams.viewProj.m, sizeof(view.viewProj));
+    std::copy(m->depthViewport, m->depthViewport + 4, view.viewport);
+    view.width = m->mainChain.width, view.height = m->mainChain.height;
+    u32 at = 0;
+    for (u32 w = view.width, h = view.height; (w > 1 || h > 1) && view.levels < kMaxPyramidLevels;) {
+        w = (w + 1) / 2, h = (h + 1) / 2;
+        view.levelOffsets[++view.levels] = at;
+        at += w * h * 4;
     }
+    u64 viewAt = 0, recordsAt = 0;
+    u8* records = nullptr;
+    const u32 depth = m->depthTarget ? m->device.depthTextureIndex(m->depthTarget) : 0;
+    const bool uploaded = uploadGpuCull(m->device, view, count, viewAt, recordsAt, records);
+    if (!uploaded || !depth || !view.levels) { // the upload ring is full (or no depth to read): draws what the first round left out the plain way
+        m->warnOverflow(u64{count} * sizeof(GpuCullRecord));
+        for (const Impl::GpuCulledMesh& c : m->gpuCulled) drawInstances(c.mesh, c.instances, c.record.count);
+        return;
+    }
+    for (u32 i = 0; i < count; ++i) std::memcpy(records + i * sizeof(GpuCullRecord), &m->gpuCulled[i].second, sizeof(GpuCullRecord));
+    mkrhi::CommandList& cmd = m->device.cmd();
+    cmd.beginDepthRead(m->depthTarget);
+    cmd.bufferBarrier(m->gpuPyramid, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+    cmd.setPipeline(m->depthPyramidCs);
+    for (u32 level = 1, w = view.width, h = view.height; level <= view.levels; ++level) {
+        w = (w + 1) / 2, h = (h + 1) / 2;
+        const GpuCullPush push{m->device.uploadBufferIndex(), level, static_cast<u32>(viewAt), depth, 0, 0, m->device.storageBufferIndex(m->gpuPyramid)};
+        cmd.pushConstants(&push, sizeof(push));
+        cmd.dispatch((w + 7) / 8, (h + 7) / 8, 1);
+        cmd.uavBarrier();
+    }
+    cmd.bufferBarrier(m->gpuCullBuffer, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+    cmd.bufferBarrier(m->gpuHistory, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+    m->dispatchGpuCull(count, recordsAt, viewAt, kGpuCullOcclusion | kGpuCullSecondRound);
+    cmd.bufferBarrier(m->gpuHistory, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+    cmd.bufferBarrier(m->gpuCullBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+    cmd.bufferBarrier(m->gpuPyramid, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+    cmd.resumeDepthRead(m->depthTarget);
+    cmd.endDepthRead(m->depthTarget);
+    cmd.setViewport(m->depthViewport[0], m->depthViewport[1], m->depthViewport[2], m->depthViewport[3]);
+    for (const Impl::GpuCulledMesh& c : m->gpuCulled) m->drawGpuList(c, c.second);
     cmd.setPipeline(m->scenePipeline());
 }
 
 GpuCullStats Renderer::gpuCullStats() {
     GpuCullStats stats;
     if (!m || m->inFrame || m->gpuCulled.empty()) return stats;
-    std::vector<u32> args(m->gpuCulled.size() * 5);
-    if (!m->device.readBuffer(m->gpuCullBuffer, 0, args.data(), args.size() * sizeof(u32))) return stats;
-    for (size_t i = 0; i < m->gpuCulled.size(); ++i) {
+    const size_t count = m->gpuCullArgsStride;
+    std::vector<u32> data(count * 11); // two rounds of arguments, then the counts inside the frustum
+    if (!m->device.readBuffer(m->gpuCullBuffer, 0, data.data(), data.size() * sizeof(u32))) return stats;
+    const bool twoRounds = m->gpuCulled[0].second.args != m->gpuCulled[0].record.args;
+    for (size_t i = 0; i < count; ++i) {
         stats.tested += m->gpuCulled[i].record.count;
-        stats.drawn += args[i * 5 + 1];
+        stats.drawn += data[i * 5 + 1] + (twoRounds ? data[(count + i) * 5 + 1] : 0);
+        stats.inside += data[count * 10 + i];
         ++stats.meshes;
     }
     return stats;
@@ -4548,14 +4710,22 @@ void Renderer::Impl::drawNormalPass(mkrhi::RenderTarget target, u32 mode, u32 de
     cmd.beginTarget(target, nullptr, 0.0f);
     cmd.setViewport(depthViewport[0], depthViewport[1], depthViewport[2], depthViewport[3]);
     cmd.setPipeline(ssrNormal);
+    bool culledBound = false;
     for (const NormalDraw& d : normalDraws) {
         const GpuMesh& mesh = meshes[d.mesh];
+        if (culledBound != (d.args != ~0u)) culledBound = !culledBound, cmd.setPipeline(culledBound ? ssrNormalCulled : ssrNormal);
         ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frameOffset), d.offset, depthTexture, d.lightOffset};
         push.highlight = mode;
+        if (culledBound) push.paletteOffset = device.bufferIndex(gpuCullBuffer);
         mesh.setBox(push);
         cmd.pushConstants(&push, sizeof(push));
         cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
         cmd.setIndexBuffer(mesh.indexBuffer);
+        if (culledBound) {
+            cmd.drawIndexedIndirect(gpuCullBuffer, d.args);
+            stats.drawCalls += 1;
+            continue;
+        }
         cmd.drawIndexed(mesh.indexCount, d.count);
         stats.drawCalls += 1;
         if (drawMoved(mesh, push, d.count, [](const SurfaceShader& s) { return s.normal; })) cmd.setPipeline(ssrNormal);

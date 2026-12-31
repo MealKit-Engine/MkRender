@@ -15,7 +15,7 @@ struct Look // 96 bytes (render::ParticleLook)
 {
     float3 position;
     float size;       // across (meters); a segment: at its start
-    float3 axis;      // half of the way from its start to its end; 0: a square that faces the camera
+    float3 axis;      // half of the way from its start to its end; 0: a square that faces the camera. kLookFlat: its normal
     float sizeEnd;    // across at the end
     uint color;       // sRGB RGBA8, straight alpha
     uint colorEnd;    // at the end
@@ -33,6 +33,7 @@ static const uint kLookAdditive = 1u;
 static const uint kLookMultiply = 2u;
 static const uint kLookLit = 4u;
 static const uint kLookSegment = 8u; // part of a ribbon or a beam
+static const uint kLookFlat = 16u;   // a square across the axis
 
 // pc (Forward.hlsl): instanceOffset = the Look array, paletteOffset = first look of the draw, lightOffset = the point lights' light per look (12
 // bytes, for lit ones; ~0 = none), debugView = scene depth (g_textures index, 0 = not readable this draw), highlight = 1: the overdraw view
@@ -89,7 +90,19 @@ LookVSOutput lookVertex(Look p, uint vertexId, float3 light)
     float3 toCamera = normalize(f.cameraPos.xyz - p.position);
     float3 right, up, world;
     bool segment = (p.flags & kLookSegment) != 0;
-    if (segment || dot(p.axis, p.axis) > 1e-12)
+    if (p.flags & kLookFlat)
+    {
+        float3 n = dot(p.axis, p.axis) > 1e-12 ? normalize(p.axis) : float3(0, 1, 0);
+        float3 x = normalize(cross(abs(n.y) > 0.99 ? float3(0, 0, 1) : float3(0, 1, 0), n));
+        float3 y = cross(n, x);
+        float s = sin(asfloat(p.rotation)), co = cos(asfloat(p.rotation));
+        right = x * co + y * s;
+        up = y * co - x * s;
+        // Lifted a little toward the camera, or one that lies on the floor flickers with it
+        float side = dot(n, f.cameraPos.xyz - p.position) < 0.0 ? -1.0 : 1.0;
+        world = p.position + n * (side * 0.01) + (right * c.x + up * c.y) * (p.size * 0.5);
+    }
+    else if (segment || dot(p.axis, p.axis) > 1e-12)
     {
         // Along its axis, turned about it toward the camera. A segment's ends turn with the path, so that the next one goes on without a gap
         up = p.axis;

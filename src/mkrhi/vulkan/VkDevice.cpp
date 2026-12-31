@@ -227,7 +227,9 @@ VkInstance createInstance(bool withSurface, bool validation, bool* debugUtils) {
 #elif defined(__APPLE__)
         extensions.push_back(VK_EXT_METAL_SURFACE_EXTENSION_NAME);
 #elif defined(__linux__)
-        extensions.push_back("VK_KHR_xlib_surface");
+        // Asked for by name: a system may have only one of them. createSurface says what is missing
+        for (const char* name : {"VK_KHR_xlib_surface", "VK_KHR_wayland_surface"})
+            if (hasInstanceExtension(name)) extensions.push_back(name);
 #endif
     }
     // macOS (MoltenVK through the Vulkan loader): the loader lists MoltenVK only when asked for portability drivers
@@ -657,6 +659,21 @@ std::string Device::Impl::createSurface(void* window) {
     using CreateXlibSurface = VkResult(VKAPI_PTR*)(VkInstance, const XlibSurfaceCreateInfo*, const VkAllocationCallbacks*,
                                                    VkSurfaceKHR*);
     const auto* xlib = static_cast<const XlibWindow*>(window);
+    if (xlib && xlib->waylandDisplay && xlib->waylandSurface) { // vulkan_wayland.h needs the Wayland headers
+        struct WaylandSurfaceCreateInfo {
+            VkStructureType sType;
+            const void* pNext;
+            VkFlags flags;
+            void* display;
+            void* surface;
+        };
+        using CreateWaylandSurface = VkResult(VKAPI_PTR*)(VkInstance, const WaylandSurfaceCreateInfo*, const VkAllocationCallbacks*, VkSurfaceKHR*);
+        const auto createWayland = reinterpret_cast<CreateWaylandSurface>(vkGetInstanceProcAddr(instance, "vkCreateWaylandSurfaceKHR"));
+        if (!createWayland) return failed("Vulkan Wayland surface support (VK_KHR_wayland_surface) is missing");
+        const WaylandSurfaceCreateInfo wayland{VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR, nullptr, 0, xlib->waylandDisplay, xlib->waylandSurface};
+        VK(createWayland(instance, &wayland, nullptr, &surface));
+        return {};
+    }
     const auto createSurface =
         reinterpret_cast<CreateXlibSurface>(vkGetInstanceProcAddr(instance, "vkCreateXlibSurfaceKHR"));
     if (!xlib || !xlib->display || !createSurface) return failed("Vulkan X11 surface support (VK_KHR_xlib_surface) is missing");

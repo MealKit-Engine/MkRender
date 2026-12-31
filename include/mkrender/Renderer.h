@@ -483,7 +483,7 @@ void packVertexOffsets(const VertexOffset* offsets, u32 count, const VertexOffse
 using CaptureFn = void (*)(const Image& image, void* user);
 
 struct RendererDesc {
-    void* window = nullptr; // native window handle (HWND on Windows, mkrhi::XlibWindow* on Linux)
+    void* window = nullptr; // native window handle (HWND on Windows, mkrhi::XlibWindow* on Linux: X11 or Wayland)
     u32 width = 0;
     u32 height = 0;
     bool vsync = true;

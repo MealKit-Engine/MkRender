@@ -311,7 +311,7 @@ void MatGraphPanel::drawCost() {
     }
     const auto line = [](const char* format, int value, int budget) {
         const bool over = budget > 0 && value > budget;
-        if (over) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.35f, 1.0f));
+        if (over) ImGui::PushStyleColor(ImGuiCol_Text, mkkit::danger());
         if (budget > 0) ImGui::Text("%s: %d / %d", format, value, budget);
         else ImGui::Text("%s: %d", format, value);
         if (over) ImGui::PopStyleColor();
@@ -337,7 +337,7 @@ void MatGraphPanel::drawCustom() {
 void MatGraphPanel::drawCode(Renderer& renderer) {
     m_preview.draw(renderer, std::min(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y * 0.55f));
     if (!m_error.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, mkkit::danger());
         ImGui::TextWrapped("%s", m_error.c_str());
         ImGui::PopStyleColor();
     }

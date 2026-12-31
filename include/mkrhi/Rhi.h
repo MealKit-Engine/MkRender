@@ -179,10 +179,13 @@ struct PipelineDesc {
     bool depthWrite = true; // doesn't write even when depth testing (translucent particles)
 };
 
-// Linux (X11) window for DeviceDesc::window: the host's Display* and Window, without Xlib headers here
+// Linux window for DeviceDesc::window, without Xlib or Wayland headers here. X11: the host's Display* and Window. A native Wayland window
+// sets the other two (wl_display*, wl_surface*) and is used when they are there; its size is the host's (DeviceDesc width/height, resize)
 struct XlibWindow {
     void* display = nullptr;
     unsigned long window = 0;
+    void* waylandDisplay = nullptr;
+    void* waylandSurface = nullptr;
 };
 
 // Browser (Emscripten, WebGPU backend) window for DeviceDesc::window: the canvas element's CSS selector. The canvas size is the
@@ -192,7 +195,7 @@ struct WebCanvas {
 };
 
 struct DeviceDesc {
-    void* window = nullptr; // native window handle: HWND on Windows, XlibWindow* on Linux (X11), CAMetalLayer* on macOS, WebCanvas* in a browser
+    void* window = nullptr; // native window handle: HWND on Windows, XlibWindow* on Linux (X11 or Wayland), CAMetalLayer* on macOS, WebCanvas* in a browser
     u32 width = 0;
     u32 height = 0;
     bool debug = false; // validation layer (DX12 debug layer, Vulkan validation)

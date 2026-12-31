@@ -7,7 +7,7 @@ namespace mkrender::tool {
 
 // ---------------------------------------------------------------- Setup and files
 
-bool App::init(void* sdlWindow, Renderer& renderer) {
+bool App::init(SDL_Window* sdlWindow, Renderer& renderer) {
     m_window = sdlWindow;
     m_renderer = &renderer;
     m_assets.init(renderer);
@@ -269,11 +269,7 @@ bool App::save() {
 
 void App::saveAs() {
     std::string where = m_assets.assetsDir().empty() ? std::string() : utf8Of(pathOf(m_assets.assetsDir()) / "scenes");
-    SDL_ShowSaveFileDialog(
-        [](void* user, const char* const* files, int) {
-            if (files && files[0]) static_cast<App*>(user)->setPending(std::string("save:") + files[0]);
-        },
-        this, static_cast<SDL_Window*>(m_window), kSceneFilters, 1, where.empty() ? nullptr : where.c_str());
+    m_saveDialog.saveFile(m_window, {{tr("Scene"), "scene"}}, where);
 }
 
 void App::reloadFromDisk() {
@@ -319,26 +315,35 @@ void App::checkExternalChange() {
     }
 }
 
-void App::setPending(const std::string& path) {
-    std::lock_guard<std::mutex> lock(m_pendingMutex);
-    m_pending = path;
-}
-
 void App::openPending() {
+    for (mkkit::FileDialog* dialog : {&m_sceneDialog, &m_projectDialog, &m_saveDialog})
+        if (const std::string why = dialog->takeProblem(); !why.empty()) say(trn("Cannot open the file dialog: %s"), why.c_str());
     std::string path;
-    {
-        std::lock_guard<std::mutex> lock(m_pendingMutex);
-        path.swap(m_pending);
-    }
-    if (path.empty()) return;
-    if (path.rfind("save:", 0) == 0) {
-        std::string target = path.substr(5);
-        if (lower(utf8Of(pathOf(target).extension())) != ".scene") target += ".scene";
-        m_path = target;
+    if (m_saveDialog.take(path)) {
+        if (lower(utf8Of(pathOf(path).extension())) != ".scene") path += ".scene";
+        m_path = path;
         save();
         return;
     }
-    guarded(Pending::OpenPath, path); // "project:<folder>" or a file
+    if (m_projectDialog.take(path)) m_pending = "project:" + path;
+    if (m_sceneDialog.take(path)) m_pending = path;
+    path.clear();
+    path.swap(m_pending);
+    if (!path.empty()) guarded(Pending::OpenPath, path); // "project:<folder>" or a file
+}
+
+// A file from the file manager or another tool: an asset of this project goes into the scene where it was let go, anything else is opened
+void App::dropFile(const std::string& file, f32 x, f32 y) {
+    const std::string path = utf8Of(pathOf(file).lexically_normal()), dir = m_assets.assetsDir().empty() ? std::string() : mkcontract::normalizeDirectory(m_assets.assetsDir());
+    std::string asset = !dir.empty() && path.size() > dir.size() + 1 && mkcontract::sameDirectory(path.substr(0, dir.size()), dir) ? path.substr(dir.size() + 1) : std::string();
+    std::replace(asset.begin(), asset.end(), '\\', '/');
+    if (asset.empty() || showStart() || !mkkit::hasExtension(asset, {".glb", ".prefab", ".png"})) {
+        setPending(file);
+        return;
+    }
+    Vec3 at = m_pivot;
+    groundPoint(x, y, at);
+    placeAsset(asset, at);
 }
 
 // Runs now when nothing is edited, else drawSaveDialog asks first
@@ -1437,7 +1442,7 @@ void App::drawBrushInspector(Entity& e) {
     if (terrain) {
         const Heightmap* map = m_assets.heightmap(path);
         if (!map) {
-            ImGui::TextColored({1.0f, 0.6f, 0.2f, 1.0f}, tr("Cannot read %s"), path.c_str());
+            ImGui::TextColored(mkkit::warning(), tr("Cannot read %s"), path.c_str());
             return;
         }
         ImGui::TextDisabled(tr("%u x %u samples, %.2f m cells"), map->size, map->size, worldTransform(m_scene, e).scale.x / static_cast<f32>(map->size - 1));
@@ -1497,7 +1502,7 @@ void App::drawBrushInspector(Entity& e) {
                     if (i) form::sameLineIfFits(radioWidth(layers[i]));
                     if (radioButton(layers[i], m_paintLayer == i)) m_paintLayer = i;
                 }
-                if (e.field("layers").empty()) ImGui::TextColored({1.0f, 0.6f, 0.2f, 1.0f}, "%s", tr("Set a layer material (layers field) to see the layers."));
+                if (e.field("layers").empty()) ImGui::TextColored(mkkit::warning(), "%s", tr("Set a layer material (layers field) to see the layers."));
             }
         }
     } else {

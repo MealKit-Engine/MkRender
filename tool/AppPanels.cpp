@@ -389,7 +389,7 @@ void App::drawInspector() {
                 if (!e.model.empty()) {
                     const ModelEntry& m = m_assets.model(e.model);
                     if (m.ok) ImGui::TextDisabled(tr("%u triangles, %u materials, %u textures"), m.triangles, m.materials, m.textures);
-                    else ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", m.error.c_str());
+                    else ImGui::TextColored(mkkit::danger(), "%s", m.error.c_str());
                     for (const std::string& w : m.warnings) ImGui::TextDisabled("%s", w.c_str());
                 }
             }
@@ -591,7 +591,7 @@ void App::drawComposition() {
                     writeCompose(composeRemove(m_compose, kind.name, use.system));
                 }
                 if (!m_systems.empty() && (!system || (!system->component && !system->view)))
-                    ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", tr("The game code has no such system"));
+                    ImGui::TextColored(mkkit::danger(), "%s", tr("The game code has no such system"));
                 if (open) {
                     if (system) {
                         for (const std::string& input : system->inputs) drawComposeInput(kind, use, input);
@@ -761,7 +761,7 @@ void App::drawStats() {
         form::section(tr("Log"));
         if (ImGui::BeginChild("log", {0, 0}, ImGuiChildFlags_Borders)) {
             ImGui::PushTextWrapPos(0.0f);
-            for (const std::string& w : m_warnings) ImGui::TextColored({1.0f, 0.75f, 0.3f, 1.0f}, "%s", w.c_str());
+            for (const std::string& w : m_warnings) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
             for (const std::string& line : m_log) ImGui::TextUnformatted(line.c_str());
             ImGui::PopTextWrapPos();
             if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
@@ -962,7 +962,7 @@ void App::drawEmptyView() {
     ImGui::PopFont();
     ImGui::SetNextWindowContentSize({width, 0.0f});
     // On the view mode pill's dark glass: a light sky behind white text is unreadable
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.08f, 0.09f, 0.82f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, glass());
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {ImGui::GetFontSize() * 1.5f, ImGui::GetFontSize() * 1.25f});
     ImGui::Begin("##emptyView", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking |
                                              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings |

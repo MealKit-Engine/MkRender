@@ -640,3 +640,7 @@ Co-edit: hosting on 127.0.0.1:%u = 공동 편집: 127.0.0.1:%u에서 열었어�
 Co-edit: joined %s (%u objects) = 공동 편집: %s에 참여했어요 (오브젝트 %u개)
 Co-edit: left the session = 공동 편집: 세션에서 나왔어요
 Undo asset rename = 에셋 이름 바꾸기 되돌리기
+
+# File dialogs
+glTF model = glTF 모델
+Cannot open the file dialog: %s = 파일 창을 열 수 없어요: %s

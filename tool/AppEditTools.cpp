@@ -235,7 +235,7 @@ void App::drawSpriteInspector(Entity& e) {
         }
         ImGui::SetItemTooltip(tr("A row of tables/sprite_clips.table: it replaces the image, grid and cell below"));
     }
-    if (!clipName.empty() && !clip) ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", trf("No clip named %s in sprite_clips.table: the sprite's own image is drawn", clipName.c_str()).c_str());
+    if (!clipName.empty() && !clip) ImGui::TextColored(mkkit::danger(), "%s", trf("No clip named %s in sprite_clips.table: the sprite's own image is drawn", clipName.c_str()).c_str());
     if (clip) {
         ImGui::TextDisabled("%s", trf("%s, %d frames at %g fps, %s", clip->image.c_str(), clip->frames, static_cast<double>(clip->fps), clip->loop ? tr("looping") : tr("once")).c_str());
         if (!m_playAnims) ImGui::TextDisabled("%s", tr("Animation is paused: the first frame is shown"));
@@ -250,7 +250,7 @@ void App::drawSpriteInspector(Entity& e) {
     }
     const SpriteEntry& whole = m_assets.sprite(image, 1, 1, 0, 0.5f, 0.5f, false, false);
     if (!whole.error.empty()) {
-        ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", whole.error.c_str());
+        ImGui::TextColored(mkkit::danger(), "%s", whole.error.c_str());
         return;
     }
     int columns = std::max(1, fieldInt(e, "columns", 1)), rows = std::max(1, fieldInt(e, "rows", 1));
@@ -431,7 +431,7 @@ void App::drawTilemapInspector(Entity& e) {
     }
     const SpriteEntry& whole = m_assets.sprite(image, 1, 1, 0, 0.5f, 0.5f, false, false);
     if (!whole.error.empty()) {
-        ImGui::TextColored({1.0f, 0.5f, 0.4f, 1.0f}, "%s", whole.error.c_str());
+        ImGui::TextColored(mkkit::danger(), "%s", whole.error.c_str());
         return;
     }
     row(tr("Sheet columns, rows"));

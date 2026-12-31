@@ -495,7 +495,7 @@ bool Device::init(const DeviceDesc& desc) {
     m->surface = m->instance.CreateSurface(&surfaceDesc);
 #elif defined(__linux__)
     const auto* xlib = static_cast<const XlibWindow*>(desc.window);
-    if (!xlib || !xlib->display) return fail("WebGPU needs an X11 window (XlibWindow)");
+    if (!xlib || !xlib->display) return fail("WebGPU needs an X11 window (XlibWindow without Wayland)");
     wgpu::SurfaceSourceXlibWindow source;
     source.display = xlib->display;
     source.window = xlib->window;

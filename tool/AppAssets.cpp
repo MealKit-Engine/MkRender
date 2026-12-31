@@ -1,6 +1,8 @@
 // MkRender window: Look Dev and the Assets panel.
 #include "AppShared.h"
 
+#include <mkkit/AssetDrag.h>
+
 namespace mkrender::tool {
 namespace {
 constexpr f32 kLookFovY = 35.0f * kDeg;
@@ -409,6 +411,7 @@ void App::drawAssets() {
                             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) placeAsset(f, m_pivot);
                             if (ImGui::BeginDragDropSource()) {
                                 ImGui::SetDragDropPayload(kDragAsset, f.data(), f.size());
+                                mkkit::offerAssets(m_project, {f});
                                 ImGui::Text(tr("Place %s"), f.c_str());
                                 ImGui::EndDragDropSource();
                             }

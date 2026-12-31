@@ -473,6 +473,7 @@ void App::drawInspector() {
             form::section(tr("Fields"));
             drawFields(e);
             m_edit.update(base, e);
+            if (m_alongRequest) placeAlongPath(std::exchange(m_alongRequest, 0));
         }
     }
     ImGui::End();

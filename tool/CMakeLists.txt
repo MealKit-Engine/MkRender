@@ -27,6 +27,8 @@ endif()
 add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppProblems.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp AssetTrash.h AssetTrash.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp AnimFile.h AnimFile.cpp AppAnim.cpp CameraClip.h CameraClip.cpp TerrainTools.h TerrainTools.cpp AppTerrain.cpp CollisionShape.h CollisionShape.cpp NavMeshFile.h NavMeshFile.cpp AppNavMesh.cpp Strings.h ${imguizmo})
 # Measuring and capture
 target_sources(MkRender PRIVATE Measure.h Measure.cpp AppCapture.cpp)
+# Copies of a model or prefab along a path
+target_sources(MkRender PRIVATE PathPlace.h PathPlace.cpp AppPath.cpp)
 target_include_directories(MkRender PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo)
 target_include_directories(MkRender SYSTEM PRIVATE ${MKKIT_IMNODES_DIR}) # MatGraphPanel: selection and group frames
 target_link_libraries(MkRender PRIVATE mkrender mkbake mkterrain mkcontract_client mkrender_imgui mkkit mkkit_nodes mkrender_meshopt SDL3::SDL3-static)
@@ -251,6 +253,18 @@ if(MKRENDER_BUILD_TESTS)
         target_compile_options(mkrender_scenefilter_test PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME mkrender_scenefilter_test COMMAND mkrender_scenefilter_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    # Placing along a path (tests/PathPlaceTest.cpp)
+    add_executable(mkrender_pathplace_test ../tests/PathPlaceTest.cpp PathPlace.cpp SceneEdit.cpp SceneFile.cpp)
+    target_include_directories(mkrender_pathplace_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(mkrender_pathplace_test PRIVATE mkrender mkcontract mkkit)
+    if(MSVC)
+        target_compile_options(mkrender_pathplace_test PRIVATE /W4 /permissive- /utf-8)
+        target_compile_definitions(mkrender_pathplace_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(mkrender_pathplace_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME mkrender_pathplace_test COMMAND mkrender_pathplace_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # GPU time history, picture sizes, the turntable's camera (tests/MeasureTest.cpp)
     add_executable(mkrender_measure_test ../tests/MeasureTest.cpp Measure.cpp)

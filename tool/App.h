@@ -15,6 +15,7 @@
 #include "SceneFilter.h"
 #include "Strings.h"
 #include "TerrainTools.h"
+#include "PathPlace.h"
 #include "Prefab.h"
 #include "ViewTools.h"
 
@@ -542,6 +543,15 @@ private:
     void drawFieldHandles();
     void drawPathHandles();               // the selected path object's points: hover, drag, shift+click on the ground adds one, delete removes the hovered one
     void drawPathInspector(Entity& e);
+    // ---- Copies of a model or prefab along a path (AppPath.cpp, PathPlace.h). The choices are not saved
+    void drawPlaceAlongPath(const Entity& path);
+    void placeAlongPath(u32 pathId); // replaces what was placed along it before, one undo step
+    bool pathAssetBox(const std::string& asset, Vec3& lo, Vec3& hi);
+    PathPlaceOptions m_along;
+    std::string m_alongAsset;
+    std::vector<std::string> m_alongFiles; // of the open combo
+    int m_alongKind = -1;                  // 0 as in the prefab, 1 solid, 2 decoration; -1 not chosen: a prefab as it is, a model solid
+    u32 m_alongFor = 0, m_alongRequest = 0;
     int m_pathDrag = -1;                  // index of the point being dragged
     u32 m_pathDragId = 0;
     bool m_handleUsing = false; // the mouse belongs to a handle this frame (no click select)

@@ -763,6 +763,7 @@ void App::drawPathInspector(Entity& e) {
     }
     if (changed) e.setField("points", formatPathPoints(points));
     ImGui::TextDisabled("%s", tr("Drag a point in the view to move it. Shift+click on the ground adds one at the end, Delete removes the point under the cursor."));
+    drawPlaceAlongPath(e);
 }
 
 // ---------------------------------------------------------------- Hierarchy icons and problems

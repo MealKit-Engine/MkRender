@@ -786,6 +786,11 @@ std::vector<mkkit::RecoveryFile> App::unsavedWork() {
     return files;
 }
 
+bool App::keepNow() {
+    m_keptPaintedNext = 0.0; // painting is encoded now, however long ago the last time was
+    return m_recovery.saveNow([this] { return unsavedWork(); });
+}
+
 void App::keepUnsaved() {
     // A session has the scene of its host: what a crash left waits for the next start
     if (m_coedit.active() && !m_recovery.found().empty()) m_recovery.later();

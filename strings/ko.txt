@@ -644,3 +644,8 @@ Undo asset rename = 에셋 이름 바꾸기 되돌리기
 # File dialogs
 glTF model = glTF 모델
 Cannot open the file dialog: %s = 파일 창을 열 수 없어요: %s
+
+# A lost graphics device
+The graphics device stopped, so MkRender has to close. = 그래픽 장치가 멈춰서 MkRender를 닫아야 해요.
+Unsaved work is kept and offered at the next start. = 저장하지 않은 작업이 있으면 보관하고, 다음에 켤 때 다시 불러올지 물어봐요.
+Your unsaved work could not be written. An earlier copy may be offered at the next start. = 저장하지 않은 작업을 보관하지 못했어요. 다음에 켤 때 이전 복사본을 물어볼 수 있어요.

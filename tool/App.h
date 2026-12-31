@@ -74,6 +74,7 @@ public:
     void setPixelInspect(i32 x, i32 y) { m_pixelInspect = true, m_pixelAutoX = x, m_pixelAutoY = y; } // --pixel x,y: reads that window pixel every frame
     std::string title() const;
     void log(const std::string& line) { post(line, line); }
+    bool keepNow(); // the unsaved work to the recovery folder at once, before the program has to end
     // What just happened, in both forms: the log keeps the English line, the notice is in the UI language (english is a trn() text)
     template <class... Args>
     void say(const char* english, Args... args) {

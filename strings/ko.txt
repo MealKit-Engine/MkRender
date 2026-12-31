@@ -745,6 +745,9 @@ This model has no such clip = 이 모델에는 없는 클립이에요
 Clips = 클립
 State preview = 상태 미리보기
 Joints = 관절
+Hold a model at a joint = 관절에 모델 쥐여 보기
+Joint = 관절
+A preview only: the engine has no attach points, so nothing is saved. = 미리보기 전용이에요. 엔진에 부착점이 없어서 아무것도 저장하지 않아요.
 
 # Cutscene window
 Cutscene = 컷신

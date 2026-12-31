@@ -31,7 +31,48 @@ void framesBetween(const Skeleton& skeleton, const AnimationClip& clip, u32 f0, 
     for (u32 j = 0; j < count; ++j) out[j] = t == 0.0f ? a[j] : lerpPose(a[j], b[j], t);
 }
 
+// The rotation whose turned x, y, z axes are these (orthonormal, right handed)
+Quat quatOfAxes(Vec3 x, Vec3 y, Vec3 z) {
+    const f32 trace = x.x + y.y + z.z;
+    if (trace > 0.0f) {
+        const f32 s = std::sqrt(trace + 1.0f) * 2.0f;
+        return {(y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25f * s};
+    }
+    if (x.x > y.y && x.x > z.z) {
+        const f32 s = std::sqrt(1.0f + x.x - y.y - z.z) * 2.0f;
+        return {0.25f * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s};
+    }
+    if (y.y > z.z) {
+        const f32 s = std::sqrt(1.0f + y.y - x.x - z.z) * 2.0f;
+        return {(y.x + x.y) / s, 0.25f * s, (z.y + y.z) / s, (z.x - x.z) / s};
+    }
+    const f32 s = std::sqrt(1.0f + z.z - x.x - y.y) * 2.0f;
+    return {(z.x + x.z) / s, (z.y + y.z) / s, 0.25f * s, (x.y - y.x) / s};
+}
+
 } // namespace
+
+JointPlace jointPlace(const Mat4& jointWorld, Vec3 objectPosition, Quat objectRotation, Vec3 objectScale) {
+    const auto& m = jointWorld.m;
+    const Vec3 local{m[3][0] * objectScale.x, m[3][1] * objectScale.y, -m[3][2] * objectScale.z}; // glTF to MealKit: z flipped
+    // The joint's axes (rows), flipped on both sides (S·M·S), made orthonormal again
+    Vec3 x{m[0][0], m[0][1], -m[0][2]}, y{m[1][0], m[1][1], -m[1][2]};
+    x = normalize(x);
+    y = normalize(y - x * dot(x, y));
+    const Quat joint = quatOfAxes(x, y, cross(x, y));
+    const Quat a = objectRotation, b = joint; // a * b: b first
+    return {objectPosition + rotate(objectRotation, local),
+            {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+             a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z}};
+}
+
+i32 jointNamed(const Skeleton& skeleton, const std::string& name, i32 hint) {
+    const i32 count = static_cast<i32>(skeleton.joints.size());
+    if (hint >= 0 && hint < count && skeleton.joints[static_cast<size_t>(hint)].name == name) return hint;
+    for (i32 j = 0; j < count; ++j)
+        if (skeleton.joints[static_cast<size_t>(j)].name == name) return j;
+    return -1;
+}
 
 Mat4 composeTrs(const JointPose& p) {
     const Quat q = p.rotation;

@@ -366,6 +366,8 @@ private:
     bool animShownPose(const Entity& e, const ModelEntry& model, std::vector<JointPose>& out) const; // the window's moment of this entity
     void drawAnimStates(const ModelEntry& model);
     void drawAnimJoints(const Entity& e, const ModelEntry& model);
+    void drawAnimHold(const ModelEntry& model); // the joint and the model held there
+    void addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model); // after e's pose is in m_pose
     struct AnimView {
         u32 entity = 0;          // posed by the window while it is open, 0: none
         std::string clip;
@@ -375,6 +377,8 @@ private:
         std::string state;       // "file state"
         char name[64] = "";      // of the picked or the next event
         bool states = false, joints = false; // the state preview instead of a clip; joints drawn on the posed character
+        std::string holdJoint, holdModel; // the preview of a model held at a joint; never saved
+        i32 holdIndex = -1;               // of holdJoint, for joints of the same name
         std::string set, stateName; // the previewed file and its state
         AnimPreview preview;
         std::map<std::string, float> params; // the blend parameters' sliders

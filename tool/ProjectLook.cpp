@@ -47,6 +47,20 @@ ProjectLook parseProjectLook(const std::string& projectText) {
     read("shadowLocalSlots", look.shadowLocalSlots);
     read("shadowLocalSize", look.shadowLocalSize);
     read("shadowSunSoftness", look.shadowSunSoftness);
+    read("shadowCascadeBlend", look.shadowCascadeBlend);
+    read("shadowSplitLambda", look.shadowSplitLambda);
+    read("shadowSmoothFilter", look.shadowSmoothFilter);
+    read("physicalShading", look.physicalShading);
+    read("autoExposure", look.autoExposure);
+    read("autoExposureMin", look.autoExposureMin);
+    read("autoExposureMax", look.autoExposureMax);
+    read("autoExposureSpeedBright", look.autoExposureSpeedBright);
+    read("autoExposureSpeedDark", look.autoExposureSpeedDark);
+    read("proceduralSky", look.proceduralSky);
+    read("proceduralSkyIntensity", look.proceduralSkyIntensity);
+    read("proceduralSkyHaze", look.proceduralSkyHaze);
+    read("proceduralSkySunSize", look.proceduralSkySunSize);
+    read("proceduralSkyFog", look.proceduralSkyFog);
     read("shadowCache", look.shadowCache);
     read("forwardPlus", look.forwardPlus);
     read("forwardPlusAutoLights", look.forwardPlusAutoLights);
@@ -119,7 +133,11 @@ void applyProjectLook(const ProjectLook& s, Renderer& r, bool lens) {
     shadows.localSlots = s.shadowLocalSlots;
     shadows.localSize = s.shadowLocalSize;
     shadows.sunSoftness = s.shadowSunSoftness;
+    shadows.cascadeBlend = s.shadowCascadeBlend;
+    shadows.splitLambda = s.shadowSplitLambda;
+    shadows.smoothFilter = s.shadowSmoothFilter;
     r.setShadows(shadows);
+    r.setPhysicalShading(s.physicalShading);
     r.setAmbientOcclusion(s.ambientOcclusion, s.ambientOcclusionRadius, s.ambientOcclusionStrength, s.ambientOcclusionSamples, s.ambientOcclusionGtao);
     r.setLightShafts(s.lightShafts, s.lightShaftsIntensity, s.lightShaftsLength);
     r.setContactShadows(s.contactShadows, s.contactShadowsLength, s.contactShadowsStrength, s.contactShadowsSteps);
@@ -133,6 +151,19 @@ void applyProjectLook(const ProjectLook& s, Renderer& r, bool lens) {
     forwardPlus.maxLights = s.forwardPlusMaxLights;
     forwardPlus.maxPerCluster = s.forwardPlusMaxPerCluster;
     r.setForwardPlus(forwardPlus);
+}
+
+void applyProjectViewStyle(const ProjectLook& s, FrameParams& frame) {
+    frame.proceduralSky.enabled = s.proceduralSky;
+    frame.proceduralSky.intensity = s.proceduralSkyIntensity;
+    frame.proceduralSky.haze = s.proceduralSkyHaze;
+    frame.proceduralSky.sunDiskSize = s.proceduralSkySunSize;
+    frame.proceduralSky.fog = s.proceduralSkyFog;
+    frame.post.autoExposure = s.autoExposure;
+    frame.post.autoExposureMin = s.autoExposureMin;
+    frame.post.autoExposureMax = s.autoExposureMax;
+    frame.post.autoExposureSpeedBright = s.autoExposureSpeedBright;
+    frame.post.autoExposureSpeedDark = s.autoExposureSpeedDark;
 }
 
 } // namespace mkrender::tool

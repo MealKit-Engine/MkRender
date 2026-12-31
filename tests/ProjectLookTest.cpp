@@ -33,6 +33,25 @@ void testLook() {
     CHECK(!look.taa && !look.lightShafts && look.depthOfFieldFocus == 8.0f && look.shadowMapSize == 1024); // a comment, unreadable values: the defaults
 }
 
+void testViewStyle() {
+    const ProjectLook plain = parseProjectLook("");
+    CHECK(!plain.physicalShading && !plain.autoExposure && !plain.proceduralSky && plain.shadowCascadeBlend == 0.0f && plain.shadowSplitLambda == 0.8f);
+    FrameParams frame;
+    frame.post.exposure = 1.5f;
+    applyProjectViewStyle(plain, frame);
+    CHECK(!frame.proceduralSky.enabled && !frame.post.autoExposure && frame.proceduralSky.fog);
+
+    const ProjectLook look = parseProjectLook("physicalShading true\nshadowCascades 4\nshadowCascadeBlend 0.15\nshadowSplitLambda 0.5\nshadowSmoothFilter true\n"
+                                              "autoExposure true\nautoExposureMin -2\nautoExposureMax 1.5\nautoExposureSpeedBright 5\nautoExposureSpeedDark 0.5\n"
+                                              "proceduralSky true\nproceduralSkyIntensity 2\nproceduralSkyHaze 4\nproceduralSkySunSize 0\nproceduralSkyFog false\n");
+    CHECK(look.physicalShading && look.shadowCascades == 4 && look.shadowCascadeBlend == 0.15f && look.shadowSplitLambda == 0.5f && look.shadowSmoothFilter);
+    applyProjectViewStyle(look, frame);
+    const ProceduralSky& sky = frame.proceduralSky;
+    CHECK(sky.enabled && sky.intensity == 2.0f && sky.haze == 4.0f && sky.sunDiskSize == 0.0f && !sky.fog);
+    CHECK(frame.post.autoExposure && frame.post.autoExposureMin == -2.0f && frame.post.autoExposureMax == 1.5f);
+    CHECK(frame.post.autoExposureSpeedBright == 5.0f && frame.post.autoExposureSpeedDark == 0.5f && frame.post.exposure == 1.5f); // the scene's stays
+}
+
 void testLods() {
     const std::vector<MeshData> lods = makeLods(makeSphere(1.0f, 64, 32, 7));
     CHECK(lods.size() == kMaxLods);
@@ -63,6 +82,7 @@ void testPick() {
 
 int main() {
     testLook();
+    testViewStyle();
     testLods();
     testPick();
     std::printf(g_failures ? "FAILED: %d\n" : "PASS\n", g_failures);

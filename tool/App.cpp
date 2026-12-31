@@ -1227,6 +1227,7 @@ FrameParams App::frameParams(bool areas) const {
     p.probes = m_probeList.data();
     p.probeCount = static_cast<u32>(std::min<size_t>(m_probeList.size(), kMaxReflectionProbes));
     post.lut = m_lutId;
+    applyProjectViewStyle(m_gameLook ? m_look : ProjectLook{}, p);
     if (areas && !m_postAreas.empty()) {
         std::vector<PostArea> sorted = m_postAreas;
         applyPostAreas(p, sorted);

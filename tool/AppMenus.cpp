@@ -185,6 +185,12 @@ void App::buildCommands(const std::string& userDir) {
              savePrefs();
          },
          .section = trn("View")},
+        {.name = trn("Fog"), .enabled = [this] { return m_gameLook; },
+         .run = [this] {
+             m_showFog = !m_showFog;
+             savePrefs();
+         },
+         .section = trn("View")},
         {.name = trn("Depth of field and motion blur"), .enabled = [this] { return m_gameLook; },
          .run = [this] {
              m_lensEffects = !m_lensEffects;
@@ -503,6 +509,8 @@ void App::drawMenu() {
             if (ImGui::Combo(tr("Lighting model"), &model, "PBR\0Toon\0Unlit\0")) setLightingModel(static_cast<LightingModel>(model));
             c.menuItem("Game look", m_gameLook);
             ImGui::SetItemTooltip(tr("Shadows, ambient occlusion, reflections, fog, outlines and draw distances as mealkit.project sets them"));
+            c.menuItem("Fog", m_gameLook && m_showFog);
+            ImGui::SetItemTooltip(tr("The scene's fog in this view. Turn it off to see a large scene while editing; the game is not changed"));
             c.menuItem("Depth of field and motion blur", m_gameLook && m_lensEffects);
             ImGui::SetItemTooltip(tr("Only where the project turns them on. The focus distance is meant for the game's camera"));
             ImGui::Separator();

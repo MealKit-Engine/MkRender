@@ -993,3 +993,5 @@ Attach point = 부착 지점
 Save attach point = 부착 지점 저장
 Delete attach point = 부착 지점 삭제
 Saved next to the model. Game code asks for it by name; the model held here is only a preview. = 모델 옆에 저장해요. 게임 코드는 이름으로 찾아요. 여기 든 모델은 미리보기예요.
+Fog = 안개
+The scene's fog in this view. Turn it off to see a large scene while editing; the game is not changed = 이 화면의 씬 안개예요. 큰 씬을 편집할 때 끄면 잘 보여요. 게임은 바뀌지 않아요

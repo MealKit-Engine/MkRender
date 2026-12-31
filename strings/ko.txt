@@ -1016,3 +1016,17 @@ Put on the selection = 선택에 입히기
 Select objects with a model to put a material on = 재질을 입힐 모델 오브젝트를 선택하세요
 %u objects have their model's own material again = 오브젝트 %u개를 모델 재질로 되돌렸어요
 %s: put on %u objects = %s: 오브젝트 %u개에 입혔어요
+
+# Material instances
+New material instance = 새 재질 인스턴스
+Material Instance = 재질 인스턴스
+New instance... = 새 인스턴스...
+Edit material instance = 재질 인스턴스 편집
+A copy of the picked material with values of its own = 고른 재질을 바탕으로 값을 따로 갖는 재질을 만들어요
+Letters, digits, - and _ only = 글자, 숫자, -, _만 쓸 수 있어요
+There is a file of that name already = 같은 이름의 파일이 이미 있어요
+The base material isn't there = 바탕 재질이 없어요
+Own value (off: the base material's) = 따로 정한 값 (끄면 바탕 재질의 값)
+Base color = 기본 색
+Revert = 되돌리기
+Save or revert %s first = %s을(를) 먼저 저장하거나 되돌리세요

@@ -201,15 +201,21 @@ void App::drawMaterialPicker(Entity& e, const std::string& model) {
             if (!n.empty()) return n;
         return std::string();
     };
+    const bool instanced = isMaterialInstance(material);
     form::label(tr("Material"));
     ImGui::SetNextItemWidth(-1);
     if (ImGui::BeginCombo("##material", material.empty() ? tr("(the model's own)") : file.empty() ? material.c_str() : file.c_str(), ImGuiComboFlags_HeightLarge)) {
         static char search[64];
-        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::IsWindowAppearing()) {
+            ImGui::SetKeyboardFocusHere();
+            m_libraryInstances = m_assets.files(".material");
+        }
         ImGui::SetNextItemWidth(-1);
         ImGui::InputTextWithHint("##search", tr("Search"), search, sizeof(search));
         if (ImGui::Selectable(tr("(the model's own)"), material.empty())) e.setField("material", "");
         const std::string s = lower(search);
+        for (const std::string& m : m_libraryInstances)
+            if ((s.empty() || lower(m).find(s) != std::string::npos) && ImGui::Selectable(m.c_str(), m == material)) e.setField("material", m);
         for (const std::string& m : m_assets.modelFiles())
             if ((s.empty() || lower(m).find(s) != std::string::npos) && ImGui::Selectable(m.c_str(), m == file)) {
                 const std::string first = firstName(m);
@@ -219,13 +225,18 @@ void App::drawMaterialPicker(Entity& e, const std::string& model) {
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", tr("A material of any model replaces the model's materials, in the view and in the game"));
-    if (file.empty()) return;
-    form::label(tr("Material name"));
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo("##materialName", name.c_str())) {
-        for (const std::string& n : m_assets.model(file).materialNames)
-            if (!n.empty() && ImGui::Selectable(n.c_str(), n == name)) e.setField("material", file + "#" + n);
-        ImGui::EndCombo();
+    if (instanced) {
+        form::label("");
+        if (ImGui::Button(tr("Edit material instance"))) openMaterialInstance(material);
+    } else {
+        if (file.empty()) return;
+        form::label(tr("Material name"));
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##materialName", name.c_str())) {
+            for (const std::string& n : m_assets.model(file).materialNames)
+                if (!n.empty() && ImGui::Selectable(n.c_str(), n == name)) e.setField("material", file + "#" + n);
+            ImGui::EndCombo();
+        }
     }
     if (const std::string problem = m_assets.materialError(model, e.field("material")); !problem.empty()) ImGui::TextColored(mkkit::danger(), "%s", problem.c_str());
 }

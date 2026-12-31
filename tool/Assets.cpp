@@ -74,6 +74,7 @@ void Assets::setAssetsDir(const std::string& dir) {
     m_clipsTime = -2; // another project: reread its clips
     m_models.clear();
     m_variants.clear();
+    m_instances.clear();
     m_terrains.clear();
     m_environments.clear();
     m_luts.clear();
@@ -261,6 +262,7 @@ const ModelEntry& Assets::model(const std::string& path) {
         d.emissiveTexture = tex(d.emissiveTexture);
         d.occlusionTexture = tex(d.occlusionTexture);
         materials.push_back(r.createMaterial(d));
+        entry.materialData.push_back(d);
     }
     entry.materialNames = data.gltfNames;
     entry.materialIds = materials;
@@ -312,25 +314,113 @@ void Assets::uploadMeshes(ModelData& data, ModelEntry& entry) {
     }
 }
 
+bool Assets::baseMaterial(const std::string& base, MaterialData& out) {
+    std::string name;
+    const std::string file = materialFile(base, &name);
+    if (file.empty()) return false;
+    const ModelEntry& source = model(file);
+    const auto found = std::find(source.materialNames.begin(), source.materialNames.end(), name);
+    if (!source.ok || found == source.materialNames.end()) return false;
+    out = source.materialData[static_cast<size_t>(found - source.materialNames.begin())];
+    return true;
+}
+
+Assets::Instance& Assets::instance(const std::string& path) {
+    Instance& in = m_instances[path];
+    const auto now = std::chrono::steady_clock::now();
+    if (!in.preview && (!in.read || now - in.checked >= std::chrono::milliseconds(500))) {
+        in.checked = now;
+        std::error_code ec;
+        const std::string file = resolve(path);
+        const bool exists = std::filesystem::is_regular_file(pathOf(file), ec);
+        const long long time = exists ? writeTime(file) : -1;
+        if (!in.read || time != in.time) {
+            in.read = true;
+            in.time = time;
+            std::string text, error = "there is no file " + path;
+            MaterialInstance values;
+            if (exists && readBytes(file, text) && parseMaterialInstance(text, values, error)) {
+                in.values = values;
+                in.fileError.clear();
+                in.stale = true;
+            } else {
+                in.fileError = exists ? path + ": " + error : error; // a material made before stays as it was
+            }
+        }
+    }
+    if (!in.stale) return in;
+    in.stale = false;
+    MaterialData data;
+    if (!baseMaterial(in.values.base, data)) {
+        in.baseError = path + ": there is no base material " + in.values.base;
+        return in;
+    }
+    in.baseError.clear();
+    applyMaterialInstance(in.values, data);
+    if (in.made) {
+        m_renderer->updateMaterial(in.material, data);
+    } else {
+        in.material = m_renderer->createMaterial(data);
+        in.made = true;
+        std::erase_if(m_variants, [&](const auto& v) { return v.first.second == path && !v.second.ok; });
+    }
+    return in;
+}
+
+void Assets::staleInstances() {
+    for (auto& [path, in] : m_instances) in.stale = !in.values.base.empty();
+}
+
+u32 Assets::instanceMaterial(const std::string& path) {
+    const Instance& in = instance(path);
+    return in.made ? in.material : 0;
+}
+
+std::string Assets::instanceBase(const std::string& path) { return instance(path).values.base; }
+
+void Assets::previewMaterial(const std::string& path, const MaterialInstance& values) {
+    Instance& in = m_instances[path];
+    in.values = values;
+    in.fileError.clear();
+    in.read = in.preview = in.stale = true;
+    instance(path);
+}
+
+void Assets::endPreview(const std::string& path) {
+    const auto it = m_instances.find(path);
+    if (it == m_instances.end()) return;
+    it->second.preview = it->second.read = false;
+    instance(path);
+}
+
 const ModelEntry& Assets::model(const std::string& path, const std::string& material) {
     const ModelEntry& base = model(path);
     if (material.empty() || !base.ok) return base;
+    u32 id = 0;
+    const bool instanced = isMaterialInstance(material);
+    if (instanced) {
+        const Instance& in = instance(material);
+        if (!in.made) return base;
+        id = in.material;
+    }
     const auto [it, added] = m_variants.try_emplace({path, material});
     ModelEntry& entry = it->second;
     if (!added) return entry.ok ? entry : base;
-    std::string name;
-    const std::string file = materialFile(material, &name);
-    if (file.empty()) {
-        entry.error = "material " + material + ": not <model file>.glb#<material name>";
-        return base;
+    if (!instanced) {
+        std::string name;
+        const std::string file = materialFile(material, &name);
+        if (file.empty()) {
+            entry.error = "material " + material + ": not <model file>.glb#<material name> or a .material file";
+            return base;
+        }
+        const ModelEntry& source = model(file);
+        const auto found = std::find(source.materialNames.begin(), source.materialNames.end(), name);
+        if (!source.ok || found == source.materialNames.end()) {
+            entry.error = source.ok ? file + " has no material named " + name : file + ": " + source.error;
+            return base;
+        }
+        id = source.materialIds[static_cast<size_t>(found - source.materialNames.begin())];
     }
-    const ModelEntry& source = model(file);
-    const auto found = std::find(source.materialNames.begin(), source.materialNames.end(), name);
-    if (!source.ok || found == source.materialNames.end()) {
-        entry.error = source.ok ? file + " has no material named " + name : file + ": " + source.error;
-        return base;
-    }
-    const u32 id = source.materialIds[static_cast<size_t>(found - source.materialNames.begin())];
     ModelData data; // the meshes aren't kept after upload: read again
     std::string error;
     if (!loadGltf(resolve(path), data, error)) {
@@ -347,6 +437,11 @@ const ModelEntry& Assets::model(const std::string& path, const std::string& mate
 std::string Assets::materialError(const std::string& path, const std::string& material) {
     if (material.empty()) return {};
     model(path, material);
+    if (isMaterialInstance(material)) {
+        const Instance& in = instance(material);
+        if (!in.fileError.empty()) return in.fileError;
+        if (!in.baseError.empty()) return in.baseError;
+    }
     const auto it = m_variants.find({path, material});
     return it == m_variants.end() ? std::string() : it->second.error;
 }
@@ -355,18 +450,22 @@ void Assets::reload(const std::string& path) {
     m_renderer->waitIdle();
     m_models.erase(path);
     m_variants.clear(); // it may be a model drawn with another material, or hold one
+    staleInstances();
 }
 
 void Assets::reloadModels() {
     m_renderer->waitIdle();
     m_models.clear();
     m_variants.clear();
+    staleInstances();
 }
 
 void Assets::reloadAll() {
     m_renderer->waitIdle();
     m_models.clear();
     m_variants.clear();
+    staleInstances();
+    for (auto& [path, in] : m_instances) in.read = in.preview; // renamed or changed files are read again
     m_terrains.clear();
     m_images.clear();
     m_decalPictures.clear();

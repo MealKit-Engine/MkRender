@@ -31,7 +31,7 @@ target_sources(MkRender PRIVATE Measure.h Measure.cpp AppCapture.cpp)
 target_sources(MkRender PRIVATE PathPlace.h PathPlace.cpp AppPath.cpp)
 target_sources(MkRender PRIVATE AppLookDev.cpp)
 # Material Library
-target_sources(MkRender PRIVATE MaterialLibrary.h MaterialLibrary.cpp AppMaterials.cpp)
+target_sources(MkRender PRIVATE MaterialLibrary.h MaterialLibrary.cpp AppMaterials.cpp MaterialFile.h MaterialFile.cpp AppMaterialInstance.cpp)
 target_include_directories(MkRender PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo)
 target_include_directories(MkRender SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/renderdoc)
 target_link_libraries(MkRender PRIVATE ${CMAKE_DL_LIBS})

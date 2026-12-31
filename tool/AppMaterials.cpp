@@ -68,10 +68,15 @@ void App::drawMaterialLibrary() {
             m_libraryScanned = m_time;
             m_assets.rescan();
             m_library.refresh(m_libraryDir, m_assets.modelFiles());
+            m_libraryInstances = m_assets.files(".material");
         }
         const std::vector<const LibraryMaterial*> found = searchMaterials(m_library.all(), m_librarySearch);
+        std::vector<std::string> instances;
+        for (const std::string& f : m_libraryInstances)
+            if (lower(f).find(lower(m_librarySearch)) != std::string::npos) instances.push_back(f);
         mkkit::searchField("##materialsearch", tr("Search materials"), m_librarySearch, sizeof(m_librarySearch),
-                           {.shown = static_cast<int>(found.size()), .total = static_cast<int>(m_library.all().size())});
+                           {.shown = static_cast<int>(found.size() + instances.size()),
+                            .total = static_cast<int>(m_library.all().size() + m_libraryInstances.size())});
         ImGui::BeginDisabled(m_selection.empty());
         if (ImGui::Button(tr("Use the model's own material"))) applyMaterial({});
         ImGui::EndDisabled();
@@ -79,20 +84,41 @@ void App::drawMaterialLibrary() {
         ImGui::BeginDisabled(m_libraryPick.empty());
         if (ImGui::Button(tr("Select objects using this"))) selectMaterialUsers(m_libraryPick);
         ImGui::EndDisabled();
+        // A new instance starts from the picked material, or as a copy of the picked instance
+        const auto newInstance = [this](const std::string& id) {
+            if (!isMaterialInstance(id)) return askNewMaterialInstance(id);
+            std::string text, error;
+            MaterialInstance from;
+            if (mkcontract::readFile(m_assets.resolve(id), text) && parseMaterialInstance(text, from, error)) askNewMaterialInstance(from.base, from);
+            else say(trn("Cannot open %s: %s"), id.c_str(), error.c_str());
+        };
+        ImGui::SameLine();
+        ImGui::BeginDisabled(m_libraryPick.empty());
+        if (ImGui::Button(tr("New instance..."))) newInstance(m_libraryPick);
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("%s", tr("A copy of the picked material with values of its own"));
         ImGui::Separator();
-        if (m_library.all().empty()) mkkit::emptyState(tr("No model of the project has a named material."));
-        else if (found.empty()) mkkit::noMatches();
+        if (m_library.all().empty() && m_libraryInstances.empty()) mkkit::emptyState(tr("No model of the project has a named material."));
+        else if (found.empty() && instances.empty()) mkkit::noMatches();
         if (ImGui::BeginChild("##materials")) {
             const f32 side = ImGui::GetTextLineHeight() * 3.0f;
-            for (const LibraryMaterial* m : found) {
-                const std::string id = m->id();
+            // Instances first, then the models' own materials
+            struct Row {
+                std::string id, name, file;
+                const LibraryMaterial* model = nullptr; // nullptr: an instance
+            };
+            std::vector<Row> rows;
+            for (const std::string& f : instances) rows.push_back({f, utf8Of(pathOf(f).stem()), f});
+            for (const LibraryMaterial* m : found) rows.push_back({m->id(), m->look.name, m->file, m});
+            for (const Row& row : rows) {
+                const std::string& id = row.id;
                 ImGui::PushID(id.c_str());
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 if (ImGui::Selectable("##material", id == m_libraryPick, ImGuiSelectableFlags_AllowDoubleClick, {0.0f, side})) m_libraryPick = id;
                 if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) applyMaterial(id);
                 if (ImGui::BeginDragDropSource()) {
                     ImGui::SetDragDropPayload(kDragMaterial, id.data(), id.size());
-                    ImGui::Text(tr("Put %s on an object"), m->look.name.c_str());
+                    ImGui::Text(tr("Put %s on an object"), row.name.c_str());
                     ImGui::EndDragDropSource();
                 }
                 const bool shown = ImGui::IsItemVisible();
@@ -102,6 +128,13 @@ void App::drawMaterialLibrary() {
                     if (menuItem(kIconAdd, tr("Put on the selection"), nullptr, false, !m_selection.empty())) applyMaterial(id);
                     if (menuItem(kIconFrame, tr("Select objects using this"))) selectMaterialUsers(id);
                     if (menuItem(kIconCopy, tr("Copy path"))) ImGui::SetClipboardText(id.c_str());
+                    ImGui::Separator();
+                    if (!row.model && menuItem(kIconLookDev, tr("Edit material instance"))) openMaterialInstance(id);
+                    if (menuItem(kIconAdd, tr("New instance..."))) newInstance(id);
+                    if (!row.model) {
+                        m_assetRename.menuItems(m_project, id, iconFont);
+                        if (menuItem(kIconDelete, tr("Delete..."))) openAssetDelete(id);
+                    }
                     ImGui::EndPopup();
                 }
                 if (shown) { // only what is on screen asks for a picture: each one loads its model
@@ -109,12 +142,13 @@ void App::drawMaterialLibrary() {
                     const ImVec2 end{at.x + side, at.y + side};
                     if (const u64 picture = thumbnail(id)) {
                         draw->AddImage(ImTextureRef(static_cast<ImTextureID>(picture)), at, end);
-                    } else { // until it is drawn: the base color
-                        draw->AddRectFilled(at, end, IM_COL32(srgbByte(m->look.baseColor[0]), srgbByte(m->look.baseColor[1]), srgbByte(m->look.baseColor[2]), 255));
+                    } else if (row.model) { // until it is drawn: the base color
+                        const f32* color = row.model->look.baseColor;
+                        draw->AddRectFilled(at, end, IM_COL32(srgbByte(color[0]), srgbByte(color[1]), srgbByte(color[2]), 255));
                     }
                     const f32 x = end.x + ImGui::GetStyle().ItemSpacing.x, line = ImGui::GetTextLineHeight();
-                    draw->AddText({x, at.y + line * 0.4f}, ImGui::GetColorU32(ImGuiCol_Text), m->look.name.c_str());
-                    draw->AddText({x, at.y + line * 1.6f}, ImGui::GetColorU32(ImGuiCol_TextDisabled), m->file.c_str());
+                    draw->AddText({x, at.y + line * 0.4f}, ImGui::GetColorU32(ImGuiCol_Text), row.name.c_str());
+                    draw->AddText({x, at.y + line * 1.6f}, ImGui::GetColorU32(ImGuiCol_TextDisabled), row.file.c_str());
                 }
                 ImGui::PopID();
             }

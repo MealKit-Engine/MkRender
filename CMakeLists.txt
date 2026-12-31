@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.56.1 LANGUAGES C CXX)
+project(mkrender VERSION 0.57.1 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -373,6 +373,13 @@ if(MKRENDER_DXC)
     mkrender_shader(Ssr.hlsl VSMain vs_6_6 g_SsrVS)
     mkrender_shader(Ssr.hlsl PSMarch ps_6_6 g_SsrMarchPS)
     mkrender_shader(Ssr.hlsl PSComposite ps_6_6 g_SsrCompositePS)
+    mkrender_shader(Ssgi.hlsl VSMain vs_6_6 g_SsgiVS)
+    mkrender_shader(Ssgi.hlsl PSDepth ps_6_6 g_SsgiDepthPS)
+    mkrender_shader(Ssgi.hlsl PSTrace ps_6_6 g_SsgiTracePS)
+    mkrender_shader(Ssgi.hlsl PSGather ps_6_6 g_SsgiGatherPS)
+    mkrender_shader(Ssgi.hlsl PSTemporal ps_6_6 g_SsgiTemporalPS)
+    mkrender_shader(Ssgi.hlsl PSFilter ps_6_6 g_SsgiFilterPS)
+    mkrender_shader(Ssgi.hlsl PSComposite ps_6_6 g_SsgiCompositePS)
     mkrender_shader(Forward.hlsl PSVelocityObj ps_6_6 g_VelocityObjPS)
     mkrender_shader(Forward.hlsl VSSky vs_6_6 g_SkyVS)
     mkrender_shader(Forward.hlsl PSSky ps_6_6 g_SkyPS)
@@ -431,6 +438,15 @@ if(MKRENDER_DXC)
     mkrender_shader(LightCull.hlsl CSMain cs_6_6 g_LightCullCS)
     if(NOT MKRHI_BACKEND STREQUAL "WebGPU") # Renderer::autoExposureSupported
         mkrender_shader(AutoExposure.hlsl CSMain cs_6_6 g_AutoExposureCS)
+    endif()
+    # GPU culling of static instances (Renderer::setGpuCulling): the culling pass and the vertex shaders that read its output
+    if(NOT MKRHI_BACKEND STREQUAL "WebGPU") # Renderer::gpuCullingSupported
+        mkrender_shader(GpuCull.hlsl CSMain cs_6_6 g_GpuCullCS)
+        mkrender_shader(GpuCull.hlsl CSPyramid cs_6_6 g_DepthPyramidCS)
+        set(MKRENDER_SHADER_DEPS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Forward.hlsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/GpuParticles.hlsli)
+        mkrender_shader(Forward.hlsl VSMain vs_6_6 g_ForwardCulledVS MK_GPU_CULLED=1)
+        mkrender_shader(Forward.hlsl VSOutline vs_6_6 g_OutlineCulledVS MK_GPU_CULLED=1)
+        set(MKRENDER_SHADER_DEPS)
     endif()
     # Compute test shaders (tests/ComputeTest.cpp)
     mkrender_shader(ComputeTest.hlsl CSFill cs_6_6 g_ComputeFillCS)

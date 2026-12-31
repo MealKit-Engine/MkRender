@@ -43,6 +43,13 @@ struct ProjectLook {
     f32 volumetricFogDensity = 0.02f, volumetricFogDistance = 60.0f, volumetricFogHeightFalloff = 0.0f;
     bool screenSpaceReflections = false;
     f32 screenSpaceReflectionsIntensity = 1.0f, screenSpaceReflectionsDistance = 20.0f;
+    bool screenSpaceGi = false;
+    f32 screenSpaceGiIntensity = 1.0f, screenSpaceGiRadius = 4.0f;
+    u32 screenSpaceGiRays = 2;
+    bool virtualShadows = false;
+    f32 virtualShadowTexel = 0.006f;
+    u32 virtualShadowLevels = 4, virtualShadowPages = 64;
+    bool gpuCulling = false, gpuOcclusionCulling = true;
     bool motionBlur = false;
     f32 motionBlurShutter = 0.5f;
     bool depthOfField = false;

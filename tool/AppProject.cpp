@@ -49,6 +49,9 @@ const std::vector<Setting>& settings() {
         toggle("physicalShading", trn("Physically based shading"), &L::physicalShading),
         toggle("ambientOcclusion", trn("Ambient occlusion"), &L::ambientOcclusion),
         number("ambientOcclusionStrength", trn("Occlusion strength"), &L::ambientOcclusionStrength, 0.0f, 2.0f),
+        toggle("screenSpaceGi", trn("Screen space global illumination"), &L::screenSpaceGi),
+        number("screenSpaceGiIntensity", trn("Bounced light strength"), &L::screenSpaceGiIntensity, 0.0f, 4.0f),
+        number("screenSpaceGiRadius", trn("Bounced light reach (m)"), &L::screenSpaceGiRadius, 0.5f, 20.0f),
         section(trn("Shadows")),
         toggle("shadows", trn("Sun shadows"), &L::shadows),
         whole("shadowCascades", trn("Cascades"), &L::shadowCascades, 1, 4),
@@ -57,6 +60,8 @@ const std::vector<Setting>& settings() {
         number("shadowSunSoftness", trn("Sun softness (degrees)"), &L::shadowSunSoftness, 0.0f, 5.0f),
         number("shadowCascadeBlend", trn("Cascade blend"), &L::shadowCascadeBlend, 0.0f, 0.5f),
         toggle("shadowSmoothFilter", trn("Smoother edges"), &L::shadowSmoothFilter),
+        toggle("virtualShadows", trn("Virtual sun shadows"), &L::virtualShadows),
+        whole("virtualShadowPages", trn("Virtual shadow pages (1 MB each)"), &L::virtualShadowPages, 1, 256),
         toggle("contactShadows", trn("Contact shadows"), &L::contactShadows),
         section(trn("Exposure")),
         toggle("autoExposure", trn("Automatic exposure"), &L::autoExposure),
@@ -75,6 +80,9 @@ const std::vector<Setting>& settings() {
         number("upscaleSharpness", trn("Sharpening"), &L::upscaleSharpness, 0.0f, 1.0f),
         toggle("taa", trn("Temporal anti-aliasing"), &L::taa),
         number("probeBlendDistance", trn("Probe blend distance (m)"), &L::probeBlendDistance, 0.0f, 20.0f),
+        section(trn("Large scenes")),
+        toggle("gpuCulling", trn("Cull on the graphics card"), &L::gpuCulling),
+        toggle("gpuOcclusionCulling", trn("Skip hidden objects"), &L::gpuOcclusionCulling),
     };
     return all;
 }

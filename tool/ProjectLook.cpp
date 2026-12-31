@@ -90,6 +90,16 @@ ProjectLook parseProjectLook(const std::string& projectText) {
     read("screenSpaceReflections", look.screenSpaceReflections);
     read("screenSpaceReflectionsIntensity", look.screenSpaceReflectionsIntensity);
     read("screenSpaceReflectionsDistance", look.screenSpaceReflectionsDistance);
+    read("screenSpaceGi", look.screenSpaceGi);
+    read("screenSpaceGiIntensity", look.screenSpaceGiIntensity);
+    read("screenSpaceGiRadius", look.screenSpaceGiRadius);
+    read("screenSpaceGiRays", look.screenSpaceGiRays);
+    read("virtualShadows", look.virtualShadows);
+    read("virtualShadowTexel", look.virtualShadowTexel);
+    read("virtualShadowLevels", look.virtualShadowLevels);
+    read("virtualShadowPages", look.virtualShadowPages);
+    read("gpuCulling", look.gpuCulling);
+    read("gpuOcclusionCulling", look.gpuOcclusionCulling);
     read("motionBlur", look.motionBlur);
     read("motionBlurShutter", look.motionBlurShutter);
     read("depthOfField", look.depthOfField);
@@ -148,6 +158,9 @@ void applyProjectLook(const ProjectLook& s, Renderer& r, bool lens) {
     r.setVolumetricFog(s.volumetricFog, s.volumetricFogDensity, 0.5f, s.volumetricFogDistance, s.volumetricFogHeightFalloff);
     r.setShadowCache(s.shadowCache);
     r.setScreenSpaceReflections(s.screenSpaceReflections, s.screenSpaceReflectionsIntensity, s.screenSpaceReflectionsDistance);
+    r.setScreenSpaceGi(s.screenSpaceGi, s.screenSpaceGiIntensity, s.screenSpaceGiRadius, s.screenSpaceGiRays);
+    r.setVirtualShadows({s.virtualShadows, s.virtualShadowTexel, s.virtualShadowLevels, s.virtualShadowPages});
+    r.setGpuCulling(s.gpuCulling, s.gpuOcclusionCulling);
     r.setMotionBlur(lens && s.motionBlur, s.motionBlurShutter);
     r.setDepthOfField(lens && s.depthOfField, s.depthOfFieldFocus, s.depthOfFieldBlur);
     r.setLightsPerObject(s.pointLightsPerObject);

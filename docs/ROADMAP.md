@@ -42,6 +42,7 @@ The user asked for MkRender to reach a commercial engine's level in three stages
 - [ ] **Editor**: import settings (RD6); attach points saved (RD7, row first); more than 4 terrain layers (done: up to 8 with a second splat map, 0.52.0; compiled, not tested).
 - [x] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling (edge and temporal, 0.43.0), probe blending (0.43.0).
 - Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.
+- 2026-12-31: the level was made by hand and is kept as samples/level with the picture test mkrender_level_picture. All but the navmesh could be made in MkRender alone: baking it needs the game's built Release (MkEditor, Scene > Bake Navigation Mesh).
 
 ### Stage 2: Unity level
 - [ ] **Editor**: scenes made of sub-scenes (RD10); pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8, row first).
@@ -50,6 +51,6 @@ The user asked for MkRender to reach a commercial engine's level in three stages
 
 ### Stage 3: Unreal level
 - [ ] **Editor**: subgraphs in the material graph (RD6); large worlds that load by area, edited as one; texture streaming and recovery from a lost device (RD12).
-- [ ] **Graphics**: virtual shadow maps, ray-traced global illumination, GPU-driven geometry.
+- [ ] **Graphics**: virtual shadow maps (done: soft edges included, 0.57.0), traced global illumination (done in screen space, 0.57.0; light from outside the picture still needs a probe volume, hardware ray tracing is not used), GPU-driven geometry (done: view and occlusion culling of static instances with indirect draws, 0.57.0; not covered: skinned meshes, shadows, automatic detail levels). All opt-in, tried on Linux with a software Vulkan driver only.
 - Reached when: a world of at least 4 km by 4 km can be edited and played while it streams, within a fixed memory budget, and the lines above are done.
 

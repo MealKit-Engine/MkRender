@@ -1276,6 +1276,9 @@ wgpu::RenderPipeline buildPipeline(Device::Impl& m, const PipelineDesc& desc) {
 }
 } // namespace
 
+void Device::beginPipelines() {}
+void Device::endPipelines() {}
+
 Pipeline Device::createPipeline(const PipelineDesc& desc) {
     m->pipelines.push_back(buildPipeline(*m, desc));
     m->computePipelines.emplace_back();

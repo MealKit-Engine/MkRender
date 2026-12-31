@@ -1,6 +1,7 @@
 #pragma once
 
 // DX12 backend internals (only rhi/dx12/ files include this)
+#include "../PipelineBatch.h"
 #include "../PipelineCopy.h"
 #include "mkrhi/Rhi.h"
 
@@ -11,6 +12,7 @@
 #include <D3D12MemAlloc.h> // D3D12MA (third_party/d3d12ma)
 
 #include <memory>
+#include <mutex>
 
 #if defined(TRACY_ENABLE)
 #include <optional>
@@ -68,6 +70,7 @@ struct Device::Impl {
     std::string libraryData, libraryPath;
     std::vector<u64> libraryKeys;
     bool libraryDirty = false;
+    std::mutex libraryMutex; // keys and dirty: buildPipeline runs on several threads in endPipelines (the library itself locks)
 
     ComPtr<IDXGISwapChain3> swapchain;
     HANDLE frameLatencyWaitable = nullptr;
@@ -147,6 +150,9 @@ struct Device::Impl {
     std::vector<std::unique_ptr<OverlayPipeline>> overlayPipelines; // parallel to pipelines, null for the other targets
     DXGI_FORMAT boundFormat = DXGI_FORMAT_UNKNOWN;                  // color format of the bound target (which of the two setPipeline takes)
     ComPtr<ID3D12PipelineState> buildPipeline(const PipelineDesc& desc, DXGI_FORMAT colorFormat);
+    ComPtr<ID3D12PipelineState> buildComputePipeline(const ComputePipelineDesc& desc);
+    DXGI_FORMAT colorFormat(Target target) const;
+    detail::PipelineBatch batch;
     bool computeBound = false;         // the current pipeline is a compute one (root constants go to the compute root)
 
     // GPU time: kQueriesPerFrame slots per frame, results collected into a persistently mapped readback buffer

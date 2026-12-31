@@ -212,6 +212,19 @@ void testCulling() {
     const Mat4 vp = lookAtLH({0, 0, 0}, {0, 0, 1}, {0, 1, 0}) * perspectiveReversedZ(1.5707963f, 1.0f, 0.1f, 100.0f);
     const Frustum f = Frustum::fromViewProj(vp);
     check(f.sphereVisible({0, 0, 10}, 0.5f) && !f.sphereVisible({0, 0, -10}, 0.5f) && !f.sphereVisible({50, 0, 10}, 0.5f), "frustum planes");
+
+    // Shadow casters: against random receivers in the slice, whatever lies upstream of one along the light must stay
+    const Vec3 light = normalize({0.6f, -0.7f, 0.2f}), ahead{0, 0, 1};
+    Frustum casters;
+    casters.addCasterPlanes(f, {}, ahead, 5.0f, 20.0f, light, 0.1f);
+    u32 random = 1, lost = 0;
+    const auto next = [&](f32 lo, f32 hi) { return random = random * 1664525u + 1013904223u, lo + (hi - lo) * static_cast<f32>(random >> 8) / 16777216.0f; };
+    for (u32 i = 0; i < 20000; ++i) {
+        const Vec3 receiver{next(-20, 20), next(-20, 20), next(5, 20)};
+        if (f.sphereVisible(receiver, 0.0f) && !casters.sphereVisible(receiver - light * next(0, 60), 0.0f)) ++lost;
+    }
+    check(casters.count > 1 && lost == 0, "shadow casters: nothing that darkens the view is left out");
+    check(!casters.sphereVisible({30, 0, 10}, 0.5f) && casters.sphereVisible({-30, 35, 2}, 0.5f), "shadow casters: downstream of the view is left out, upstream stays");
     // cullInstances without a device: the renderer's parallel-for runs serially, the result keeps bucket order
     Renderer renderer;
     std::vector<std::vector<InstanceData>> buckets(2);

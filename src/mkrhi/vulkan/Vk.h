@@ -3,6 +3,7 @@
 // Vulkan backend internals (only rhi/vulkan/ files include this). Vulkan 1.1 + descriptor indexing + demote to helper (core or extensions),
 // render passes and Vulkan 1.0 barriers (no dynamic rendering or synchronization2, so 1.1 phones run it too).
 // Built without the SDK: headers in third_party/vulkan-headers, the loader (vulkan-1.dll, libvulkan.so.1, libvulkan.dylib/MoltenVK on macOS) loaded at runtime by volk, memory via VMA.
+#include "../PipelineBatch.h"
 #include "../PipelineCopy.h"
 #include "mkrhi/Rhi.h"
 
@@ -144,7 +145,12 @@ struct Device::Impl {
     };
     std::vector<std::unique_ptr<OverlayPipeline>> overlayPipelines; // parallel to pipelines, null for the other targets
     VkFormat boundFormat = VK_FORMAT_UNDEFINED;                     // color format of the bound pass (which of the two setPipeline takes)
+    // Both may run on several threads (endPipelines): they only read the device's state, and the render passes they need exist already
     VkPipeline buildPipeline(const PipelineDesc& desc, VkFormat colorFormat);
+    VkPipeline buildComputePipeline(const ComputePipelineDesc& desc);
+    VkFormat colorFormat(Target target) const;
+    VkRenderPass pipelinePass(Target target, VkFormat color); // a render pass compatible with every pass the pipeline is used in
+    detail::PipelineBatch batch;
     bool computeBound = false;         // the current pipeline is a compute one (push constants go to the compute stage)
 
     // GPU time: kQueriesPerFrame slots per frame

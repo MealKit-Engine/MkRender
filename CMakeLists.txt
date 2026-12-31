@@ -86,6 +86,7 @@ set(mkrhi_sources
     src/mkrhi/Log.cpp
     src/mkrhi/Files.h
     src/mkrhi/Files.cpp
+    src/mkrhi/PipelineBatch.h
     src/mkrhi/PipelineCache.h
     include/mkrhi/BcDecode.h
     src/mkrhi/BcDecode.cpp)

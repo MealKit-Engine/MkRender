@@ -914,6 +914,7 @@ struct Renderer::Impl {
     void resolveSsgi();              // after the scene target is finished: sets mainChain.display
     u32 shadowCascades = 0;                    // this frame (0 = not drawn)
     Mat4 shadowViewProj[kMaxShadowCascades];
+    Frustum shadowCasters[kMaxShadowCascades]; // the light space box of each cascade, cut down to what can darken something in view (Frustum::addCasterPlanes)
     u64 shadowFrameOffsets[kMaxShadowCascades] = {}; // per cascade, frame constants with only viewProj changed
     bool shadowPending = false;                // this frame's shadow map hasn't been drawn yet
     // Shadow cache (setShadowCache): a hash of everything the shadow passes draw (casters, palettes, materials, light space matrices, wind) per atlas; the same hash as the
@@ -1411,6 +1412,7 @@ bool Renderer::init(const RendererDesc& desc) {
     deviceDesc.beforeDeviceCreate = desc.beforeDeviceCreate;
     deviceDesc.pipelineCache = desc.pipelineCache;
     if (!m->device.init(deviceDesc)) return false;
+    m->device.beginPipelines(); // about seventy: on one core they were nearly all of the start-up time
     m->cullPipeline = m->device.createComputePipeline({{g_LightCullCS, sizeof(g_LightCullCS)}}); // empty where compute is not available
 #ifndef MKRHI_BACKEND_WEBGPU // its three storage buffer slots are taken (light clusters, probe volume)
     m->autoExposureCs = m->device.createComputePipeline({{g_AutoExposureCS, sizeof(g_AutoExposureCS)}});
@@ -1687,6 +1689,7 @@ bool Renderer::init(const RendererDesc& desc) {
     m->bloomDown = m->device.createPipeline(m->bloomDownDesc);
     m->bloomUp = m->device.createPipeline(m->bloomUpDesc);
     m->uber = m->device.createPipeline(m->uberDesc);
+    m->device.endPipelines();
     m->encodeDesc = post;
     m->encodeDesc.vs = {g_DisplayVS, sizeof(g_DisplayVS)};
     m->encodeDesc.ps = {g_DisplayPS, sizeof(g_DisplayPS)};
@@ -2476,6 +2479,13 @@ void Renderer::Impl::computeCascades(const FrameParams& p, FrameConstants& fc) {
         shadowViewProj[c] = lightView * ortho;
         std::memcpy(c < 2 ? fc.shadowViewProj[c] : fc.shadowViewProjFar[c - 2], &shadowViewProj[c].m[0][0], sizeof(fc.shadowViewProj[0]));
         (c < 2 ? fc.shadowSplits[2 + c] : fc.shadowFar[c]) = texel;
+        shadowCasters[c] = Frustum::fromViewProj(shadowViewProj[c]);
+        // The mirrored view and the probe faces look outside the camera's view with this same map: they need every caster
+        if (!reflectionPending && !giOn) {
+            constexpr f32 kReadTexels = 8.0f, kSoftReadTexels = 16.0f; // const-ok: Forward.hlsl cascadeShadow: normal offset 2 + filter 3, soft filter 9.5; rounded up
+            shadowCasters[c].addCasterPlanes(Frustum::fromViewProj(p.viewProj), eye, ahead, start, splits[c + 1], toSun * -1.0f,
+                                             texel * (s.sunSoftness > 0.0f ? kSoftReadTexels : kReadTexels));
+        }
     }
     const f32 fwd[4] = {ahead.x, ahead.y, ahead.z, 0.0f};
     std::memcpy(fc.shadowForward, fwd, sizeof(fwd));
@@ -2623,6 +2633,7 @@ void Renderer::drawShadows(const DrawList& list) {
         base = hashBytes(base, &meshCount, sizeof(meshCount));
         if (drawSun) {
             u64 key = hashBytes(base, m->shadowViewProj, sizeof(Mat4) * m->shadowCascades);
+            key = hashBytes(key, m->shadowCasters, sizeof(Frustum) * m->shadowCascades);
             key = hashBytes(key, &m->shadowTargetSize, sizeof(u32)) | 1ull;
             if (key == m->sunShadowKey) drawSun = false, m->shadowFramesSkipped++;
             else m->sunShadowKey = key;
@@ -2720,7 +2731,7 @@ void Renderer::drawShadows(const DrawList& list) {
         const f32 size = static_cast<f32>(m->shadowTargetSize);
         for (u32 c = 0; c < m->shadowCascades; ++c) {
             cmd.setViewport(size * static_cast<f32>(c % 2), size * static_cast<f32>(c / 2), size, size);
-            drawCasters(Frustum::fromViewProj(m->shadowViewProj[c]), m->shadowFrameOffsets[c]);
+            drawCasters(m->shadowCasters[c], m->shadowFrameOffsets[c]);
         }
         cmd.endTarget(m->shadowTarget);
     }

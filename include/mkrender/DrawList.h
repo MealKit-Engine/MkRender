@@ -34,7 +34,7 @@ void cullInstances(const Renderer& renderer, const std::vector<std::vector<Insta
     out.inside.resize(total);
     const f32 minRatio = renderer.probeFaceRatio(); // probe faces drop what covers less than about a texel (0 = off)
     const Vec3 eye = renderer.cameraPos();
-    constexpr u32 kChunk = 512; // const-ok: instances per job (smaller isn't worth a job)
+    constexpr u32 kChunk = 2048; // const-ok: instances per job (about 20 µs; waking a worker for less costs more than it saves)
     renderer.parallelFor(static_cast<u32>(total), kChunk, [&](u32 begin, u32 end) {
         size_t mesh = static_cast<size_t>(std::upper_bound(out.first.begin(), out.first.end(), begin) - out.first.begin()) - 1;
         BoundingSphere b = boundsOf(mesh);

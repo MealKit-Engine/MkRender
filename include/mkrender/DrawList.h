@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mkrender/Occlusion.h"
 #include "mkrender/Renderer.h"
 
 #include <algorithm>
@@ -20,7 +21,7 @@ struct CullScratch {
 // then each bucket is compacted in order, so the result is the same as a serial loop.
 template <class BoundsOf>
 void cullInstances(const Renderer& renderer, const std::vector<std::vector<InstanceData>>& buckets, size_t meshCount, const Frustum& frustum,
-                   BoundsOf&& boundsOf, CullScratch& out) {
+                   BoundsOf&& boundsOf, CullScratch& out, const OcclusionBuffer* occlusion = nullptr) {
     out.visible.resize(std::max(out.visible.size(), meshCount));
     out.first.resize(meshCount + 1);
     size_t total = 0;
@@ -44,7 +45,7 @@ void cullInstances(const Renderer& renderer, const std::vector<std::vector<Insta
             const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
             const f32 radius = b.radius * scale + b.margin;
             const bool big = minRatio <= 0.0f || radius * radius > minRatio * minRatio * lengthSq(c - eye);
-            out.inside[i] = big && frustum.sphereVisible(c, radius) ? 1 : 0;
+            out.inside[i] = big && frustum.sphereVisible(c, radius) && (!occlusion || occlusion->sphereVisible(c, radius)) ? 1 : 0;
         }
     });
     for (size_t mesh = 0; mesh < meshCount; ++mesh) {
@@ -73,7 +74,12 @@ public:
         m_sprites.clear();
         m_decals.clear();
         m_distortions.clear();
+        m_occluders.clear();
     }
+
+    // Software occlusion culling (mkrender/Occlusion.h): a solid, opaque box that hides what is behind it from the camera. transform places the unit box
+    // (-0.5..0.5), like an instance of a cube mesh. Draws nothing by itself and costs nothing when there is none
+    void addOccluder(const InstanceData& transform) { m_occluders.push_back(transform); }
 
     // Particles: drawn all at once after opaque 3D
     void addParticles(const Particle* particles, size_t count) { m_particles.insert(m_particles.end(), particles, particles + count); }
@@ -149,7 +155,8 @@ public:
             renderer.endReflection();
         }
         const Frustum& frustum = renderer.frustum();
-        cullInstances(renderer, m_buckets, m_buckets.size(), frustum, [&](size_t mesh) { return renderer.meshBounds(static_cast<MeshId>(mesh)); }, m_cull);
+        const OcclusionBuffer* occlusion = buildOcclusion(renderer);
+        cullInstances(renderer, m_buckets, m_buckets.size(), frustum, [&](size_t mesh) { return renderer.meshBounds(static_cast<MeshId>(mesh)); }, m_cull, occlusion);
         // Front to back so early depth rejects hidden pixels (overdraw is the main pixel cost on integrated graphics):
         // buckets by their nearest visible instance, alpha clip buckets last (discard turns off early depth),
         // and instances inside small buckets by distance too (large ones like scatter grass stay in add order)
@@ -182,7 +189,7 @@ public:
         size_t translucent = 0; // the first translucent bucket in m_order (rank 2)
         for (; translucent < m_order.size() && m_order[translucent].rank < 2; ++translucent) drawBucket(renderer, m_order[translucent].mesh);
         if (probeFace) return; // the probe faces see the static scene: no skinned meshes, sprites, particles or screen space passes
-        submitSkinned(renderer, frustum);
+        submitSkinned(renderer, frustum, occlusion);
         renderer.drawAmbientOcclusion(); // no-op while off
         renderer.drawContactShadows();   // likewise
         renderer.drawLightShafts();      // likewise
@@ -210,7 +217,7 @@ private:
             if (!m_cull.visible[mesh].empty() && !renderer.meshBlend(static_cast<MeshId>(mesh))) drawBucket(renderer, static_cast<u32>(mesh));
         submitSkinned(renderer, frustum);
     }
-    void submitSkinned(Renderer& renderer, const Frustum& frustum) const {
+    void submitSkinned(Renderer& renderer, const Frustum& frustum, const OcclusionBuffer* occlusion = nullptr) const {
         for (const SkinnedItem& item : m_skinned) {
             const BoundingSphere b = renderer.meshBounds(item.mesh);
             const InstanceData& inst = item.instance;
@@ -218,11 +225,25 @@ private:
             const f32 scale = std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
             const Vec3 c = inst.position + rotate(inst.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z});
             const PackedOffsets* moved = offsets(item);
-            if (frustum.sphereVisible(c, (b.radius * kSkinnedBoundsScale + (moved ? moved->reach : 0.0f)) * scale + b.margin))
+            const f32 radius = (b.radius * kSkinnedBoundsScale + (moved ? moved->reach : 0.0f)) * scale + b.margin;
+            if (frustum.sphereVisible(c, radius) && (!occlusion || occlusion->sphereVisible(c, radius)))
                 renderer.drawSkinned(item.mesh, inst, bones(item), item.boneCount, item.prevFirstBone != ~0u ? m_bones.data() + item.prevFirstBone : nullptr, moved);
             else
                 renderer.addCulled(1);
         }
+    }
+    // The occluders as the current view sees them, or null (none added, or a probe face)
+    const OcclusionBuffer* buildOcclusion(const Renderer& renderer) const {
+        if (m_occluders.empty() || renderer.probeFaceRatio() > 0.0f) return nullptr;
+        m_occlusion.begin(renderer.viewProj());
+        for (const InstanceData& box : m_occluders) {
+            std::array<Vec3, 8> corners;
+            for (int i = 0; i < 8; ++i)
+                corners[static_cast<size_t>(i)] = box.position + rotate(box.rotation, Vec3{box.scale.x * (i & 1 ? 0.5f : -0.5f), box.scale.y * (i & 2 ? 0.5f : -0.5f),
+                                                                                           box.scale.z * (i & 4 ? 0.5f : -0.5f)});
+            m_occlusion.addBox(corners);
+        }
+        return m_occlusion.empty() ? nullptr : &m_occlusion;
     }
     void drawBucket(Renderer& renderer, u32 mesh) const {
         const auto& visible = m_cull.visible[mesh];
@@ -261,6 +282,8 @@ private:
     std::vector<ParticleLook> m_looks;
     std::vector<GpuParticlesDraw> m_gpuParticles;
     std::vector<u16> m_lookShaders; // empty: all built in
+    std::vector<InstanceData> m_occluders;
+    mutable OcclusionBuffer m_occlusion;
     mutable CullScratch m_cull; // submit's culling buffers (reused between frames)
     struct Order {
         u32 rank;  // 0 opaque, 1 alpha clip, 2 translucent

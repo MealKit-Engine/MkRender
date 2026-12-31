@@ -315,6 +315,11 @@ struct PointLight {
     // Soft shadow edges: the light's radius in meters (0 = the plain 4x4 filter). The penumbra widens with the distance between blocker and receiver (PCSS: blocker search, then a
     // disk filter), a cost of about 8 + 12 shadow map reads per lit pixel instead of 4
     f32 shadowSize = 0.0f;
+    // Area light: a rectangle of areaWidth x areaHeight meters centered on position, lighting the side direction points to (outerAngle stays 0). areaRight is
+    // the width's axis (made perpendicular to direction). Both sizes above 0 turn it on. range counts from the rectangle, color is as for a point light.
+    // With castShadow it casts a point light's shadows from its center
+    f32 areaWidth = 0.0f, areaHeight = 0.0f;
+    Vec3 areaRight{1, 0, 0};
 };
 inline constexpr u32 kMaxPointLights = 255;      // per frame (8-bit index, beyond this from the front)
 inline constexpr u32 kMaxForwardPlusLights = 16384; // per frame while Forward+ is on, ForwardPlusSettings::maxLights picks the real limit (the cluster lists use 32-bit indices)
@@ -656,6 +661,7 @@ public:
     Vec3 cameraForward() const; // this frame's FrameParams::cameraForward (sprite back-to-front order)
     // Frustum of this frame's viewProj (made by beginFrame). DrawList::submit filters instances with it
     const Frustum& frustum() const;
+    const Mat4& viewProj() const; // of the view being drawn (occlusion culling)
     void addCulled(u32 count); // for stats (DrawList::submit)
 
     // Uploads a sky HDRI environment to the GPU and returns an index (FrameParams::environment). Not deleted: the user (ModelCache) reuses the index for the same HDRI

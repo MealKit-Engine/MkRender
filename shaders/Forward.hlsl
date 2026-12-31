@@ -872,11 +872,86 @@ void physicalLight(float3 n, float3 v, float3 l, float3 diffuseColor, float3 f0,
 }
 #endif
 
+float3 unpackLightAxis(uint p)
+{
+    float2 e = float2((int)(p << 16) >> 16, (int)p >> 16) / 32767.0;
+    float3 v = float3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0)
+        v.xy = (1.0 - abs(v.yx)) * float2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(v);
+}
+
+// A rectangle light (PointLight::areaWidth): diffuse comes from the point of the rectangle nearest the surface, the highlight from the point the mirrored view
+// ray meets (or passes closest to), with the lobe widened and dimmed by how big the light looks from here
+float3 shadeAreaLight(FrameConstants f, ByteAddressBuffer b, uint o, float2 size, float3 worldPos, float3 n, float3 v, float3 diffuseColor, float3 f0, float roughness)
+{
+    float4 pr = loadFloat4(b, o);
+    float3 radiance = loadFloat3(b, o + 16);
+    float3 facing = loadFloat3(b, o + 32);
+    float3 right = unpackLightAxis(b.Load(o + 28));
+    float3 up = cross(facing, right);
+    float2 half = size * 0.5;
+    float3 p = worldPos - pr.xyz;
+    float front = dot(p, facing);
+    if (front <= 0.0)
+        return 0.0;
+    float3 q = pr.xyz + right * clamp(dot(p, right), -half.x, half.x) + up * clamp(dot(p, up), -half.y, half.y);
+    float3 toLight = q - worldPos;
+    float d2 = dot(toLight, toLight);
+    float range = max(pr.w - length(half), 1.0e-3);
+    float window = saturate(1.0 - (d2 * d2) / (range * range * range * range));
+    float atten = window * window / (d2 + 1.0) * saturate(front / sqrt(max(d2, 1e-8)) * 4.0); // fades toward the light's own plane
+    float3 l = toLight * rsqrt(max(d2, 1e-8));
+    uint shadowSlot = b.Load(o + 48);
+    if (shadowSlot != 0xFFFFFFFFu && atten > 0.0)
+        atten *= localShadow(f, b, shadowSlot, pr.xyz, worldPos, n, true, asfloat(b.Load(o + 52)));
+    // the middle of the rectangle too, so a surface is not lit by an edge grazing its horizon alone
+    float3 toCenter = normalize(pr.xyz - worldPos);
+    float ndl = saturate(dot(n, normalize(l + toCenter)));
+#if LIGHTING_MODEL == 1
+    float3 ramp = mkSampleLevel2D(f.style.x, g_linearClamp, float2(saturate(dot(n, l) * 0.5 + 0.5), 0.5), 0).rgb;
+    return diffuseColor * ramp * ramp * radiance * atten;
+#else
+    float3 r = reflect(-v, n);
+    float along = dot(r, facing);
+    float3 aim = along < -1.0e-4 ? worldPos + r * (-front / along) : worldPos + r * sqrt(d2);
+    float3 a0 = aim - pr.xyz;
+    float3 s = pr.xyz + right * clamp(dot(a0, right), -half.x, half.x) + up * clamp(dot(a0, up), -half.y, half.y);
+    float3 toS = s - worldPos;
+    float3 ls = toS * rsqrt(max(dot(toS, toS), 1e-8));
+    float a = max(roughness * roughness, 0.002);
+    float wide = saturate(a + sqrt(half.x * half.y) / (2.0 * max(length(toS), 1e-3)));
+    float energy = a / wide;
+    energy *= energy;
+    float wideRoughness = sqrt(wide);
+    float3 h = normalize(ls + v);
+    float ndls = saturate(dot(n, ls)), ndh = saturate(dot(n, h)), ndv = max(dot(n, v), 1e-4), vdh = saturate(dot(v, h));
+    float a2 = wide * wide;
+    float d = a2 / (3.14159265 * pow(ndh * ndh * (a2 - 1.0) + 1.0, 2.0));
+    float k = wide * 0.5;
+    float vis = 1.0 / ((ndls * (1.0 - k) + k) * (ndv * (1.0 - k) + k) * 4.0);
+    float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+#if LIGHTING_MODEL == 0
+    if (g_physical)
+    {
+        float3 diffuse, specular, unused;
+        physicalLight(n, v, normalize(l + toCenter), diffuseColor, f0, roughness, diffuse, unused);
+        physicalLight(n, v, ls, diffuseColor, f0, wideRoughness, unused, specular);
+        return (diffuse + specular * energy) * radiance * atten;
+    }
+#endif
+    return (diffuseColor * ndl + d * vis * fresnel * (ndls * energy)) * radiance * atten;
+#endif
+}
+
 // One point light's contribution: distance attenuation is inverse square times a window function (0 at range). Diffuse is Lambert, PBR also GGX specular
 float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worldPos, float3 n, float3 v, float3 diffuseColor, float3 f0, float roughness)
 {
     float3 color = 0.0;
     uint o = f.lights.x + index * 64;
+    float2 area = asfloat(b.Load2(o + 56));
+    if (area.x > 0.0)
+        return shadeAreaLight(f, b, o, area, worldPos, n, v, diffuseColor, f0, roughness);
     float4 pr = loadFloat4(b, o);
     float3 radiance = loadFloat3(b, o + 16);
     float3 toLight = pr.xyz - worldPos;

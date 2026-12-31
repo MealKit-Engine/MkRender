@@ -1,5 +1,6 @@
 // MkRender window: Hierarchy, Inspector, Composition, Environment, Stats, viewport overlay.
 #include "AppShared.h"
+#include "RenderDoc.h"
 
 #include "CollisionShape.h"
 #include "Lights.h"
@@ -863,6 +864,10 @@ void App::drawStats() {
         bool vsync = m_renderer->vsync();
         if (checkbox(tr("VSync"), &vsync)) m_renderer->setVsync(vsync);
         drawGpuGraph();
+        ImGui::BeginDisabled(!renderDocAttached());
+        if (ImGui::Button(tr("RenderDoc capture"))) renderDocCapture();
+        ImGui::EndDisabled();
+        if (!renderDocAttached()) ImGui::SetItemTooltip("%s", tr("Start MkRender from RenderDoc to capture a frame"));
         form::section(tr("Log"));
         if (ImGui::BeginChild("log", {0, 0}, ImGuiChildFlags_Borders)) {
             ImGui::PushTextWrapPos(0.0f);

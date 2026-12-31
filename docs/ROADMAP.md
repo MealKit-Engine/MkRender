@@ -30,7 +30,7 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 - [ ] **RD7. Animation view**: attach points saved with a model or clip (row first: the engine has no format for them; the window previews a model held at a joint without saving); several skins per model and more than 64 joints. Morph targets are the engine's G20.
 - [ ] **RD8. Baking**: lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
 - [ ] **RD9. Blockout** (decided): the blockout boxes exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).
-- [ ] **RD10. Large scenes and teams**: scenes made of sub-scenes, a scene diff and merge that understand objects, a problems list for the whole project.
+- [ ] **RD10. Large scenes and teams**: scenes made of sub-scenes, a view of what differs between two versions of a scene.
 - [ ] **RD11. Measuring and capture**: a shader cost view, a RenderDoc capture button, a turntable as one video file (it writes pictures now).
 - [ ] **RD12. Renderer and automation**: recovery from a lost device (the window still closes; unsaved work is kept first), texture streaming, a temporal upscaler (row first; EASU is in the engine's "Opt-in rendering features", HDR output is G21); scene edits from the command line for scripts and agents (engine ROADMAP MCP2).
 
@@ -39,12 +39,12 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 The user asked for MkRender to reach a commercial engine's level in three stages, in this order: Godot, then Unity, then Unreal. Work a stage through before starting the next. This picks the order of the lines above; lines marked "row first" still need their decision. Modeling, camera moves and animation keys stay in Blender (decided). The graphics lines are kept by the graphics work and are only listed here.
 
 ### Stage 1: Godot level
-- [ ] **Editor**: import settings (RD6); attach points saved (RD7, row first); more than 4 terrain layers (RD5); a New cutscene button and a project settings panel for the graphics settings (both needed hand-edited files when the sample level was made).
+- [ ] **Editor**: import settings (RD6); attach points saved (RD7, row first); more than 4 terrain layers (RD5).
 - [x] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling (edge and temporal, 0.43.0), probe blending (0.43.0).
 - Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.
 
 ### Stage 2: Unity level
-- [ ] **Editor**: scenes made of sub-scenes, a scene diff and merge that understand objects, a project-wide problems list (RD10); pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8, row first); shader cost view and RenderDoc button (RD11).
+- [ ] **Editor**: scenes made of sub-scenes (RD10); pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8, row first).
 - [ ] **Graphics**: area lights, global illumination, occlusion culling. In the renderer since 2026-12-31: rectangle lights, occluder boxes, probe GI that leaks less light through walls; not yet in the editor or the engine.
 - Reached when: two people's edits to one scene merge without editing the file by hand; a scene of 10,000 objects holds 60 frames a second in the view on a mid-range graphics card (measured on Windows); and the lines above are done.
 

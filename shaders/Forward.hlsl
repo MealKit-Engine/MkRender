@@ -38,7 +38,7 @@ struct Instance // 64 bytes (render::InstanceData)
     float4 rotation; // quaternion
     float3 scale;
     uint flags;      // bit0: checker pattern, bit1: selection highlight, bit2: previous transform set (velocity pass), bit8~9: LOD (editor view mode),
-                     // bit16~23: flash, bit24~31: dissolve progress (render::instanceFlash/instanceDissolve)
+                     // bit10~15: glow (render::instanceGlow), bit16~23: flash, bit24~31: dissolve progress (render::instanceFlash/instanceDissolve)
     float3 prevPosition;
     uint prevRotation; // 10:10:10 snorm xyz (render::packRotation)
 };
@@ -1797,6 +1797,12 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
 #endif
     if (mat.features & kMaterialRim) // rim: edges nearly perpendicular to the view direction
         color += mat.rimColor * (mat.rimStrength * pow(1.0 - ndv, 3.0));
+    float glow = float((input.flags >> 10) & 0x3Fu) / 63.0; // instanceGlow
+    if (glow > 0.0)
+    {
+        float3 tint = (mat.features & kMaterialRim) ? mat.rimColor : lerp(albedo, float3(1.0, 1.0, 1.0), 0.5);
+        color += emissive * (3.0 * glow) + tint * (glow * (0.2 + 1.8 * pow(1.0 - ndv, 2.5)));
+    }
     color += mat.dissolveColor * edge;
 
     if (input.flags & 2u) // editor selection highlight

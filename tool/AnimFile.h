@@ -76,5 +76,7 @@ std::string cutsceneSet(std::string_view text, std::string_view key, const std::
 std::string cutsceneAddEvent(std::string_view text, float at, const std::string& name);
 std::string cutsceneSetEvent(std::string_view text, size_t event, float at, const std::string& name);
 std::string cutsceneRemoveEvent(std::string_view text, size_t event);
+// A new cutscene file's text. file: the camera's glTF relative to assets, clip: "" for the first
+std::string cutsceneNew(const std::string& file, const std::string& clip);
 
 } // namespace mkrender::tool

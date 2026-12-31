@@ -221,6 +221,11 @@ inline bool parseVec3(const std::string& text, Vec3& v) {
 }
 
 inline constexpr u32 kSideSize = 1024; // a side view's target, pixels: the picture fills it and is stretched back to the view's shape
+// The scene tree's color tags, numbered from 1 in the .view file
+inline constexpr int kColorTags = 6;
+inline constexpr const char* kColorTagNames[kColorTags] = {"Red", "Orange", "Yellow", "Green", "Blue", "Purple"};
+inline constexpr ImU32 kColorTagColors[kColorTags] = {IM_COL32(226, 86, 86, 255),  IM_COL32(230, 145, 60, 255), IM_COL32(224, 196, 70, 255),
+                                                      IM_COL32(100, 180, 100, 255), IM_COL32(80, 150, 230, 255), IM_COL32(170, 115, 215, 255)};
 inline constexpr u32 kCameraPreviewWidth = 640, kCameraPreviewHeight = 360; // the selected camera's picture
 
 inline bool inputString(const char* label, std::string& value) {

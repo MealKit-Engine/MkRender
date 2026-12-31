@@ -28,6 +28,7 @@ SceneFilter parseSceneFilter(const std::string& typed) {
             if (prefix == "t") f.kinds.push_back(value);
             else if (word == "is:hidden") f.hidden = true;
             else if (word == "is:locked") f.locked = true;
+            else if (word == "is:favorite") f.favorite = true;
             else if (word == "has:problem") f.problem = true;
             else f.unknown = word;
         } else {
@@ -38,7 +39,7 @@ SceneFilter parseSceneFilter(const std::string& typed) {
 }
 
 bool SceneFilter::matches(const Object& o) const {
-    if (!unknown.empty() || (hidden && !o.hidden) || (locked && !o.locked) || (problem && !o.problem)) return false;
+    if (!unknown.empty() || (hidden && !o.hidden) || (locked && !o.locked) || (problem && !o.problem) || (favorite && !o.favorite)) return false;
     for (const std::string& k : kinds)
         if (!contains(o.kind, k) && !contains(o.label, k)) return false;
     return text.empty() || contains(o.name, text) || contains(o.kind, text);

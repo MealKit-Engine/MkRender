@@ -561,6 +561,10 @@ private:
     bool m_gizmoUsing = false;
     bool m_showMarkers = true;
     std::set<std::string> m_hiddenIcons; // kind names
+    // The scene tree's color tags (1..6) and favorites: this person's, in the .view file
+    std::map<u32, int> m_colorTags;
+    std::set<u32> m_favorites;
+    std::set<std::string> m_closedFolders; // "<extension> <folder>" of the asset browser
     bool m_showGrid = true;
     bool m_alwaysSnap = false;
     f32 m_gridStep = 1.0f, m_snapMove = 0.5f, m_snapRotate = 15.0f, m_snapScale = 0.1f;

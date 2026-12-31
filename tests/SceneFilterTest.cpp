@@ -31,6 +31,9 @@ void testFilter() {
     CHECK(is("is:hidden", lamp) && !is("is:hidden", spawn));
     CHECK(is("is:locked", spawn) && is("has:problem", spawn) && !is("has:problem", lamp));
     CHECK(is("big t:light is:hidden", lamp) && !is("big t:light is:locked", lamp));
+    SceneFilter::Object starred = lamp;
+    starred.favorite = true;
+    CHECK(is("is:favorite", starred) && !is("is:favorite", lamp));
     CHECK(is("t:", lamp) && parseSceneFilter("is:").empty()); // still being typed
     CHECK(!is("is:big", lamp) && parseSceneFilter("is:big").unknown == "is:big");
 }

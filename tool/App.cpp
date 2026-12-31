@@ -588,6 +588,8 @@ std::string App::viewStatePath() const {
 void App::loadViewState() {
     m_hidden.clear();
     m_locked.clear();
+    m_colorTags.clear();
+    m_favorites.clear();
     for (Bookmark& b : m_bookmarks) b = {};
     loadLayerState();
     const std::string path = viewStatePath();
@@ -603,9 +605,19 @@ void App::loadViewState() {
             m_bookmarks[slot - 1] = b;
             continue;
         }
-        std::set<u32>* set = line.rfind("hidden", 0) == 0 ? &m_hidden : line.rfind("locked", 0) == 0 ? &m_locked : nullptr;
+        std::istringstream words(line);
+        std::string key;
+        words >> key;
+        if (key == "tag") { // "tag <color> <ids>"
+            int color = 0;
+            words >> color;
+            for (u32 id; color >= 1 && color <= kColorTags && words >> id;)
+                if (id) m_colorTags[id] = color;
+            continue;
+        }
+        std::set<u32>* set = key == "hidden" ? &m_hidden : key == "locked" ? &m_locked : key == "favorite" ? &m_favorites : nullptr;
         if (!set) continue;
-        std::istringstream ids(line.substr(6));
+        std::istringstream ids(line.substr(key.size()));
         for (u32 id; ids >> id;)
             if (id) set->insert(id);
     }
@@ -619,6 +631,17 @@ void App::saveViewState() const {
         text += name;
         for (u32 id : *set) text += " " + std::to_string(id);
         text += "\n";
+    }
+    if (!m_favorites.empty()) {
+        text += "favorite";
+        for (u32 id : m_favorites) text += " " + std::to_string(id);
+        text += "\n";
+    }
+    for (int color = 1; color <= kColorTags; ++color) {
+        std::string ids;
+        for (const auto& [id, c] : m_colorTags)
+            if (c == color) ids += " " + std::to_string(id);
+        if (!ids.empty()) text += "tag " + std::to_string(color) + ids + "\n";
     }
     for (int i = 0; i < 9; ++i) {
         const Bookmark& b = m_bookmarks[i];
@@ -676,6 +699,7 @@ void App::loadPrefs() {
         else if (key == "alwaysSnap") m_alwaysSnap = value == "true";
         else if (key == "markers") m_showMarkers = value != "false";
         else if (key == "cameraPreview") m_showCameraPreview = value != "false";
+        else if (key == "closedFolder") m_closedFolders.insert(value);
         else if (key == "hiddenIcon") m_hiddenIcons.insert(value);
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
         else if (key == "gameLook") m_gameLook = value != "false";
@@ -703,6 +727,7 @@ void App::savePrefs() const {
         << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false")
         << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false")
         << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
+    for (const std::string& folder : m_closedFolders) out << "closedFolder " << folder << "\n";
     for (const std::string& kind : m_hiddenIcons) out << "hiddenIcon " << kind << "\n";
     for (const std::string& r : m_recent) out << "recent " << r << "\n";
 }

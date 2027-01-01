@@ -354,13 +354,12 @@ void statePose(const AnimFileState& s, const Skeleton& skeleton, const std::vect
     if (sum == 0.0f) restPose(skeleton, out);
     if (s.rootMotion.empty()) return;
     // The travel of the rootMotion joint is taken out, as the engine does (the game moves the character by it)
-    for (size_t j = 0; j < skeleton.joints.size() && j < out.size(); ++j) {
-        if (skeleton.joints[j].name != s.rootMotion) continue;
+    if (const i32 joint = jointNamed(skeleton, s.rootMotion, -1); joint >= 0 && static_cast<size_t>(joint) < out.size()) {
+        const size_t j = static_cast<size_t>(joint);
         const Vec3 rest = skeleton.joints[j].rest.translation;
         out[j].translation.x = rest.x;
         out[j].translation.z = rest.z;
         if (s.rootSimY) out[j].translation.y = rest.y;
-        break;
     }
 }
 

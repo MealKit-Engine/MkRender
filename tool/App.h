@@ -460,6 +460,7 @@ private:
     void drawAnimStates(const ModelEntry& model);
     void drawAnimJoints(const Entity& e, const ModelEntry& model);
     void drawAnimHold(const ModelEntry& model); // the joint and the model held there
+    void drawAnimBones(const std::string& path, const ModelEntry& model); // which joint is which human bone, here and in its animation files (Retarget.h)
     void drawAttachPoints();                    // saved with the character's model
     void addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model); // after e's pose is in m_pose
     struct AnimView {

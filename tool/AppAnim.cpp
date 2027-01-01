@@ -2,6 +2,7 @@
 // (assets/animation/<set>.anim, AnimFile.h) play along a clip.
 #include "AnimFile.h"
 #include "AppShared.h"
+#include "Retarget.h"
 
 #include <mkkit/Timeline.h>
 
@@ -150,6 +151,113 @@ void App::drawAnimHold(const ModelEntry& model) {
     form::label(tr("Rotation"));
     ImGui::DragFloat3("##holdTurn", &m_anim.holdTurn.x, 0.5f, 0.0f, 0.0f, "%.1f");
     drawAttachPoints();
+}
+
+// A table of human bones: the joint that is it in this model and the one of the animation file that moves it. Picking another writes `bone` lines
+void App::drawAnimBones(const std::string& path, const ModelEntry& model) {
+    if (!ImGui::CollapsingHeader(tr("Bones"))) return;
+    const float dpi = form::dpi();
+    ImGui::PushID("bones");
+    ImGui::BeginDisabled(m_coedit.active()); // the others don't get the file
+    static std::string picked;
+    static bool fingers = false;
+    const ModelEntry::ClipFile* file = nullptr;
+    for (const ModelEntry::ClipFile& f : model.clipFiles)
+        if (!file || f.file == picked) file = &f;
+    if (file) {
+        form::label(tr("Animation file"));
+        if (ImGui::BeginCombo("##file", file->file.c_str())) {
+            for (const ModelEntry::ClipFile& f : model.clipFiles)
+                if (ImGui::Selectable(f.file.c_str(), &f == file)) picked = f.file;
+            ImGui::EndCombo();
+        }
+        if (file->human.empty()) ImGui::TextColored(mkkit::warning(), "%s", tr("Its joints are not recognized as a human's. Pick at least the hips and another main bone."));
+        else if (!file->pairs.empty() && !file->same) ImGui::TextWrapped(tr("Another skeleton: %d bones are fitted to this one."), static_cast<int>(file->pairs.size()));
+        else if (!file->pairs.empty()) ImGui::TextWrapped("%s", tr("The same skeleton: animations play as they are."));
+    } else {
+        ImGui::TextWrapped("%s", tr("Add animation files in the Inspector to see what moves each bone."));
+    }
+    if (model.skeleton.human.empty()) ImGui::TextColored(mkkit::warning(), "%s", tr("This model's joints are not recognized as a human's. Pick at least the hips and another main bone."));
+    ImGui::Checkbox(tr("Fingers"), &fingers);
+
+    // The file calls left what this model calls right: a figure whose sides are swapped
+    bool swapped = false;
+    for (const BonePair& p : file ? file->pairs : std::vector<BonePair>{}) swapped = swapped || (humanBoneMirror(p.bone) != p.bone && file->human[p.bone] != p.from);
+    // The joint picked: -1 none, -2 nothing picked
+    const auto jointCombo = [&](const char* id, i32 current, size_t count, const auto& name) {
+        i32 chosen = -2;
+        ImGui::SetNextItemWidth(-1);
+        if (!ImGui::BeginCombo(id, current >= 0 ? name(static_cast<size_t>(current)).c_str() : tr("(none)"), ImGuiComboFlags_HeightLarge)) return chosen;
+        static char search[64];
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere(), search[0] = 0;
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##search", tr("Search"), search, sizeof(search));
+        if (ImGui::Selectable(tr("(none)"), current < 0)) chosen = -1;
+        for (size_t j = 0; j < count; ++j) {
+            if (lower(name(j)).find(lower(search)) == std::string::npos) continue;
+            ImGui::PushID(static_cast<int>(j));
+            if (ImGui::Selectable(name(j).c_str(), static_cast<i32>(j) == current)) chosen = static_cast<i32>(j);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+        return chosen;
+    };
+    const auto choose = [&](const std::string& asset, u32 bone, const std::string& joint) {
+        auto& bones = importOf(asset).settings.bones;
+        std::erase_if(bones, [&](const auto& b) { return b.first == humanBoneName(bone) || (b.second == joint && joint != "none"); });
+        bones.emplace_back(humanBoneName(bone), joint);
+        saveImport(asset);
+        m_reimport.erase(asset);
+        m_reimportAll = true; // the file may be another model's too
+    };
+    if (ImGui::BeginTable("##bones", file ? 3 : 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV, ImVec2(0, 220.0f * dpi))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn(tr("Bone"));
+        ImGui::TableSetupColumn(tr("This model"));
+        if (file) ImGui::TableSetupColumn(tr("Animation file"));
+        ImGui::TableHeadersRow();
+        for (u32 b = 0; b < kHumanBones; ++b) {
+            if (!fingers && humanBoneParent(b) >= 0 && b > static_cast<u32>(humanBoneNamed("rightHand"))) continue;
+            i32 from = -1;
+            bool moved = false;
+            const u32 theirs = swapped ? humanBoneMirror(b) : b;
+            if (file && !file->human.empty()) from = file->human[theirs];
+            for (const BonePair& p : file ? file->pairs : std::vector<BonePair>{})
+                if (p.bone == b) from = p.from, moved = true;
+            ImGui::PushID(static_cast<int>(b));
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            if (moved) ImGui::TextUnformatted(humanBoneName(b));
+            else ImGui::TextDisabled("%s", humanBoneName(b));
+            ImGui::TableNextColumn();
+            const auto ours = [&](size_t j) -> const std::string& { return model.skeleton.joints[j].name; };
+            if (const i32 j = jointCombo("##ours", model.skeleton.human.empty() ? -1 : model.skeleton.human[b], model.skeleton.joints.size(), ours); j > -2)
+                choose(path, b, j < 0 ? "none" : ours(static_cast<size_t>(j)));
+            if (file) {
+                ImGui::TableNextColumn();
+                const auto their = [&](size_t j) -> const std::string& { return file->joints[j]; };
+                if (const i32 j = jointCombo("##theirs", from, file->joints.size(), their); j > -2) choose(file->file, theirs, j < 0 ? "none" : their(static_cast<size_t>(j)));
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    std::vector<std::string> named; // files with lines of their own
+    if (!importOf(path).settings.bones.empty()) named.push_back(path);
+    if (file && !importOf(file->file).settings.bones.empty()) named.push_back(file->file);
+    ImGui::BeginDisabled(named.empty());
+    if (ImGui::Button(tr("Recognize again")))
+        for (const std::string& asset : named) {
+            importOf(asset).settings.bones.clear();
+            saveImport(asset);
+            m_reimport.erase(asset);
+            m_reimportAll = true;
+        }
+    ImGui::SetItemTooltip("%s", tr("Forgets the bones picked by hand"));
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::PopID();
 }
 
 // The named places saved with the character's model (<model>.import): pick one to see it, or save the joint, offset and rotation above as one
@@ -468,6 +576,7 @@ void App::drawAnimation() {
     if (!model || !model->ok || !model->skinned() || model->clips.empty()) {
         m_anim.entity = 0;
         ImGui::TextDisabled("%s", tr("Select an object whose model has animations"));
+        if (model && model->ok && model->skinned()) drawAnimBones(e->model, *model); // why its files give it none
         ImGui::End();
         return;
     }
@@ -485,6 +594,7 @@ void App::drawAnimation() {
     if (ImGui::RadioButton(tr("State preview"), m_anim.states)) m_anim.states = m_anim.playing = true;
     ImGui::SameLine();
     ImGui::Checkbox(tr("Joints"), &m_anim.joints);
+    drawAnimBones(e->model, *model);
     drawAnimHold(*model);
     if (m_anim.states) {
         drawAnimStates(*model);

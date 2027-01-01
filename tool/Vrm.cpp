@@ -1,4 +1,4 @@
-// Keep the same as the engine's module-asset src/mealkit/asset/VrmImport.cpp, without what only a running game uses (bones, eyes, rules between expressions).
+// Keep the same as the engine's module-asset src/mealkit/asset/VrmImport.cpp, without what only a running game uses (eyes, rules between expressions).
 // After the specification (https://github.com/vrm-c/vrm-specification); VRM 0.x values go to what 1.0 means by them as in UniVRM's own migration
 #include "Vrm.h"
 
@@ -242,6 +242,30 @@ void readMaterial0(const Json& j, cgltf_material& gltf, VrmSource::Material& out
     unused(out, picture, {{"_ReceiveShadowTexture", "shadow receiving"}, {"_ShadingGradeTexture", "shading grade"}, {"_UvAnimMaskTexture", "uv animation mask"}});
 }
 
+void addBone(VrmSource& out, const cgltf_data& data, std::string name, i32 node) {
+    if (node < 0 || static_cast<cgltf_size>(node) >= data.nodes_count) return;
+    for (const auto& [bone, at] : out.bones)
+        if (bone == name) return;
+    out.bones.emplace_back(std::move(name), static_cast<u32>(node));
+}
+
+// The human bones of a file's VRM part. 1.0 counts the thumb from the wrist: those of 0.x are renamed
+void readBones0(const Json& vrm, const cgltf_data& data, VrmSource& out) {
+    for (const Json& b : vrm["humanoid"]["humanBones"].items) {
+        std::string name = b["bone"].text; // 1.0 counts the thumb from the wrist
+        for (const char* side : {"left", "right"}) {
+            if (name == std::string(side) + "ThumbProximal") name = std::string(side) + "ThumbMetacarpal";
+            else if (name == std::string(side) + "ThumbIntermediate") name = std::string(side) + "ThumbProximal";
+        }
+        if (!name.empty()) addBone(out, data, name, b["node"].index());
+    }
+}
+
+void readBones1(const Json& vrm, const cgltf_data& data, VrmSource& out) {
+    const Json& bones = vrm["humanoid"]["humanBones"];
+    for (size_t i = 0; i < bones.keys.size(); ++i) addBone(out, data, bones.keys[i], bones.items[i]["node"].index());
+}
+
 void readVrm0(const Json& vrm, cgltf_data& data, VrmSource& out) {
     out.version = 1;
     static constexpr const char* kPresets[][2] = {
@@ -300,6 +324,19 @@ void readConstraint(const Json& j, u32 node, VrmSource& out) {
 
 } // namespace
 
+std::vector<std::pair<std::string, u32>> humanBones(const cgltf_data& data) {
+    VrmSource out;
+    for (const char* key : {"VRMC_vrm", "VRMC_vrm_animation", "VRM"}) {
+        const char* text = extension(data.data_extensions, data.data_extensions_count, key);
+        if (Json vrm; text && parse(text, vrm)) {
+            if (std::string_view(key) == "VRM") readBones0(vrm, data, out);
+            else readBones1(vrm, data, out);
+            break;
+        }
+    }
+    return std::move(out.bones);
+}
+
 void readVrm(cgltf_data& data, VrmSource& out) {
     out = {};
     out.materials.resize(data.materials_count);
@@ -312,8 +349,8 @@ void readVrm(cgltf_data& data, VrmSource& out) {
     const char* zero = extension(data.data_extensions, data.data_extensions_count, "VRM");
     if (!one && !zero) {} // MToon in a plain model
     else if (!parse(one ? one : zero, vrm)) out.problems.push_back("its VRM part is damaged (read as a plain model)");
-    else if (one) readVrm1(vrm, out);
-    else readVrm0(vrm, data, out);
+    else if (one) readBones1(vrm, data, out), readVrm1(vrm, out);
+    else readBones0(vrm, data, out), readVrm0(vrm, data, out);
     for (cgltf_size i = 0; i < data.nodes_count; ++i)
         if (const char* text = extension(data.nodes[i].extensions, data.nodes[i].extensions_count, "VRMC_node_constraint")) {
             if (Json j; parse(text, j)) readConstraint(j, static_cast<u32>(i), out);

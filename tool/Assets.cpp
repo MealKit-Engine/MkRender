@@ -293,7 +293,13 @@ const ModelEntry& Assets::model(const std::string& path) {
         std::string error;
         std::vector<std::string> problems;
         if (!entry.skinned()) problems.push_back("for models with a skeleton (ignored)");
-        else if (loadAnimations(resolve(file), clips, error)) shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems, data.turned);
+        else if (loadAnimations(resolve(file), clips, error)) {
+            ModelEntry::ClipFile from{file, {}, clips.skeleton.human, pairBones(clips.skeleton, entry.skeleton)};
+            for (const Skeleton::Joint& j : clips.skeleton.joints) from.joints.push_back(j.name);
+            from.same = from.pairs.empty() || sameRig(clips.skeleton, entry.skeleton, from.pairs, settings.scale / clips.scale);
+            from.clips = shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems, data.turned);
+            entry.clipFiles.push_back(std::move(from));
+        }
         else problems.push_back(error);
         for (const std::string& p : problems) entry.warnings.push_back(file + ": " + p);
     }

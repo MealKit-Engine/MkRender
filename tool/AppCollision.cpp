@@ -21,7 +21,8 @@ App::ImportView& App::importOf(const std::string& model) {
     view.settings = parseImport(view.text);
     view.read = true;
     // Changed since it was last looked at: the loaded model is of the old settings
-    if (!first && (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations))
+    if (!first && (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations ||
+        before.bones != view.settings.bones))
         m_reimport.insert(model);
     return view;
 }
@@ -37,7 +38,8 @@ void App::saveImport(const std::string& model) {
     }
     m_importUndo.emplace_back(model, view.text);
     const ImportSettings before = parseImport(view.text);
-    if (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations)
+    if (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations ||
+        before.bones != view.settings.bones)
         m_reimport.insert(model);
     view.text = text;
     std::error_code ec;
@@ -112,7 +114,7 @@ void App::drawModelImport(const std::string& model, const ModelEntry& entry) {
                 if (file != model && lower(file).find(lower(search)) != std::string::npos && ImGui::Selectable(file.c_str())) add = file;
             ImGui::EndCombo();
         }
-        ImGui::SetItemTooltip("%s", tr("The model also plays the animations of these files. Their skeleton has the same joint names"));
+        ImGui::SetItemTooltip("%s", tr("The model also plays the animations of these files. They are fitted to its skeleton when it is another human's (see Bones in the Animation window)"));
         dropAsset(add, {".glb", ".gltf", ".vrm"});
         if (!add.empty() && add != model && std::find(s.animations.begin(), s.animations.end(), add) == s.animations.end()) s.animations.push_back(add), save = true;
         for (size_t i = 0; i < s.animations.size(); ++i) {

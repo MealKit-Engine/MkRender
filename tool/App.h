@@ -479,6 +479,13 @@ private:
         AnimPreview preview;
         std::map<std::string, float> params; // the blend parameters' sliders
         std::vector<AnimFileState> shown;    // the previewed file's states
+        std::vector<AnimFileLayer> shownLayers;
+        struct Layer {
+            AnimPreview preview;
+            std::string stateName;
+            float weight = 1.0f; // where its parameter's slider stands, or the file's number
+        };
+        std::vector<Layer> layers; // one per layer of the file
     } m_anim;
     struct AnimFile {
         std::string path, text;

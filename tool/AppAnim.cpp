@@ -69,6 +69,8 @@ bool App::animShownPose(const Entity& e, const ModelEntry& model, std::vector<Jo
     if (m_anim.states) {
         if (m_anim.shown.empty()) return false;
         m_anim.preview.pose(m_anim.shown, model.skeleton, model.clips, out);
+        for (size_t l = 0; l < m_anim.shownLayers.size() && l < m_anim.layers.size(); ++l)
+            m_anim.layers[l].preview.poseLayer(m_anim.shown, m_anim.shownLayers[l], m_anim.layers[l].weight, model.skeleton, model.clips, out);
         return true;
     }
     const AnimationClip* clip = findClip(model.clips, m_anim.clip);
@@ -241,6 +243,7 @@ void App::drawAnimStates(const ModelEntry& model) {
     loadAnimFiles();
     if (m_animFiles.empty()) {
         m_anim.shown.clear();
+        m_anim.layers.clear();
         ImGui::TextWrapped("%s", tr("This project has no animation states. They are written in assets/animation/<set>.anim."));
         return;
     }
@@ -259,20 +262,25 @@ void App::drawAnimStates(const ModelEntry& model) {
         }
         m_anim.set = setOf(*file);
         m_anim.stateName.clear();
+        m_anim.layers.clear();
     }
     form::label(tr("State file"));
     if (ImGui::BeginCombo("##set", m_anim.set.c_str())) {
         for (const AnimFile& f : m_animFiles)
-            if (ImGui::Selectable(setOf(f).c_str(), &f == file)) file = &f, m_anim.set = setOf(f), m_anim.stateName.clear();
+            if (ImGui::Selectable(setOf(f).c_str(), &f == file)) file = &f, m_anim.set = setOf(f), m_anim.stateName.clear(), m_anim.layers.clear();
         ImGui::EndCombo();
     }
-    m_anim.shown = animStates(file->text);
+    m_anim.shown = animStates(file->text, &m_anim.shownLayers);
     const std::vector<AnimFileState>& states = m_anim.shown;
-    if (states.empty()) return;
+    if (states.empty() || states.front().layer >= 0) { // layers alone: the engine plays nothing
+        m_anim.shown.clear();
+        m_anim.layers.clear();
+        return;
+    }
     AnimPreview& preview = m_anim.preview;
-    const auto indexOf = [&](const std::string& name) {
+    const auto indexOf = [&](const std::string& name, int layer = -1) {
         for (size_t s = 0; s < states.size(); ++s)
-            if (states[s].name == name) return s;
+            if (states[s].layer == layer && states[s].name == name) return s;
         return states.size();
     };
     const size_t found = indexOf(m_anim.stateName);
@@ -285,7 +293,7 @@ void App::drawAnimStates(const ModelEntry& model) {
     };
     form::label(tr("State"));
     if (ImGui::BeginCombo("##preview", m_anim.stateName.c_str())) {
-        for (size_t s = 0; s < states.size(); ++s)
+        for (size_t s = 0; s < states.size() && states[s].layer < 0; ++s)
             if (ImGui::Selectable(states[s].name.c_str(), s == preview.state)) go(s);
         ImGui::EndCombo();
     }
@@ -375,6 +383,70 @@ void App::drawAnimStates(const ModelEntry& model) {
         ImGui::PopID();
         ImGui::SameLine();
         ImGui::TextDisabled("%s", transition.when.c_str());
+    }
+
+    // The layers on top, each with its state, weight and blend parameters
+    m_anim.layers.resize(m_anim.shownLayers.size());
+    for (size_t l = 0; l < m_anim.layers.size(); ++l) {
+        const AnimFileLayer& layer = m_anim.shownLayers[l];
+        AnimView::Layer& play = m_anim.layers[l];
+        const int index = static_cast<int>(l);
+        size_t at = indexOf(play.stateName, index);
+        if (at == states.size()) { // its entry state
+            play.preview = {};
+            for (at = 0; at < states.size() && states[at].layer != index;) ++at;
+            if (at == states.size()) { // none
+                play.preview.state = at;
+                continue;
+            }
+            play.preview.state = play.preview.from = at;
+            play.stateName = states[at].name;
+        } else if (at != play.preview.state) {
+            play.preview.state = play.preview.from = at;
+            play.preview.fade = 1.0f; // the file changed
+        }
+        ImGui::PushID(1000 + index);
+        ImGui::SeparatorText(trf("Layer %s", layer.name.c_str()).c_str());
+        form::label(tr("State"));
+        if (ImGui::BeginCombo("##preview", play.stateName.c_str())) {
+            for (size_t s = 0; s < states.size(); ++s)
+                if (states[s].layer == index && ImGui::Selectable(states[s].name.c_str(), s == play.preview.state)) {
+                    if (s == play.preview.state) play.preview.phase = 0.0f; // once more from its start
+                    play.preview.go(states, s);
+                    play.stateName = states[s].name;
+                    m_anim.playing = true;
+                }
+            ImGui::EndCombo();
+        }
+        const AnimFileState& now = states[play.preview.state];
+        play.weight = layer.weight;
+        if (!layer.weightParam.empty()) {
+            float& value = m_anim.params.try_emplace(layer.weightParam, 1.0f).first->second;
+            form::label(layer.weightParam.c_str());
+            ImGui::SliderFloat("##weight", &value, 0.0f, 1.0f, "%.2f");
+            ImGui::SetItemTooltip("%s", tr("The layer's weight"));
+            play.weight = std::clamp(value, 0.0f, 1.0f);
+        }
+        for (int axis = 0; axis < 2; ++axis) {
+            const std::string& name = axis ? now.blendParam2 : now.blendParam;
+            if (name.empty() || now.points.empty()) continue;
+            float lo = 1e30f, hi = -1e30f;
+            for (const AnimFilePoint& p : now.points) lo = std::min(lo, axis ? p.at2 : p.at), hi = std::max(hi, axis ? p.at2 : p.at);
+            if (hi - lo < 1e-6f) lo -= 1.0f, hi += 1.0f;
+            form::label(name.c_str());
+            ImGui::PushID(axis);
+            ImGui::SliderFloat("##param", &m_anim.params[name], lo, hi, "%.2f");
+            ImGui::PopID();
+        }
+        play.preview.advance(states, model.clips, m_anim.params, m_anim.playing ? ImGui::GetIO().DeltaTime * m_anim.speed : 0.0f);
+        const auto missingClip = [&](const std::string& clip) {
+            if (!clip.empty() && !findClip(model.clips, clip)) ImGui::TextColored(mkkit::warning(), "%s: %s", clip.c_str(), tr("This model has no such clip"));
+        };
+        for (const AnimFilePoint& p : now.points) missingClip(p.clip);
+        missingClip(layer.additiveFrom);
+        for (const auto& [joint, value] : layer.mask)
+            if (jointNamed(model.skeleton, joint, -1) < 0) ImGui::TextColored(mkkit::warning(), "%s: %s", joint.c_str(), tr("This model has no such joint"));
+        ImGui::PopID();
     }
 }
 
@@ -475,10 +547,11 @@ void App::drawAnimation() {
     std::vector<Use> uses;
     std::vector<std::vector<AnimFileState>> parsed;
     for (size_t f = 0; f < m_animFiles.size(); ++f) {
-        parsed.push_back(animStates(m_animFiles[f].text));
+        std::vector<AnimFileLayer> layers;
+        parsed.push_back(animStates(m_animFiles[f].text, &layers));
         const std::string set = utf8Of(pathOf(m_animFiles[f].path).stem());
         for (size_t s = 0; s < parsed[f].size(); ++s)
-            if (parsed[f][s].uses(m_anim.clip)) uses.push_back({f, s, set + ": " + parsed[f][s].name});
+            if (parsed[f][s].uses(m_anim.clip)) uses.push_back({f, s, set + ": " + (parsed[f][s].layer < 0 ? "" : layers[static_cast<size_t>(parsed[f][s].layer)].name + " / ") + parsed[f][s].name});
     }
     const Use* use = nullptr;
     for (const Use& u : uses)

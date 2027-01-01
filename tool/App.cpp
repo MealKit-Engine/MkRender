@@ -183,7 +183,9 @@ bool App::openFile(const std::string& path) {
         e.model = m_assets.relative(utf8Of(std::filesystem::absolute(pathOf(path), ec)));
         e.color = 0xFFFFFFFF;
         e.position = {};
+        const std::string model = e.model;
         addEntity(std::move(e));
+        lookForToon({model});
         m_edit.reset(); // the model is the scene as opened: nothing to undo
         frameSelected();
         return true;

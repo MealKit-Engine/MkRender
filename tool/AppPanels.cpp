@@ -771,6 +771,8 @@ void App::drawEnvironment() {
     if (ImGui::Begin(panelTitle(kIconBrightness, "Environment").c_str(), open)) {
         Environment env = m_scene.environment; // the widgets edit this copy; update() turns what changed into edit ops
         const Environment base = env;
+        if (actionButton(kIconBrightness, tr("Anime look"))) setAnimeLook(env);
+        ImGui::SetItemTooltip("%s", tr("For toon and VRM models: turns tone mapping off and sets a sun and sky that show a texture's own colors. Only this scene changes"));
         drawTimeOfDay(env);
         form::section(tr("Sun"));
         const Vec3 d = normalize(env.sunDirection);
@@ -845,6 +847,15 @@ void App::drawEnvironment() {
             if (form::slider((std::string("##") + key).c_str(), &v, lo, hi, "%.3f")) env.setPost(key, floatText(v));
         };
         boolRow("toneMapping", tr("Tone mapping"));
+        const bool tone = env.postValue("toneMapping") != "false"; // the post pass leaves out the rest without it
+        if (!tone) {
+            ImGui::TextWrapped("%s", tr("Colors stay as painted. Exposure, bloom, vignette, grain, the LUT and FXAA need tone mapping."));
+            if (!m_project.empty() && !m_look.taa && !m_coedit.joined()) {
+                if (ImGui::Button(tr("Smooth edges"))) setProjectSetting("taa", "true");
+                ImGui::SetItemTooltip("%s", tr("Turns on temporal anti-aliasing in Project Settings, for every scene of the project"));
+            }
+        }
+        ImGui::BeginDisabled(!tone);
         boolRow("punchy", tr("Punchy look"));
         floatRow("exposure", tr("Exposure"), -4.0f, 4.0f);
         floatRow("bloomIntensity", tr("Bloom"), 0.0f, 1.0f);
@@ -857,14 +868,17 @@ void App::drawEnvironment() {
         floatRow("vignetteSmoothness", tr("Vignette start"), 0.0f, 1.0f);
         floatRow("grain", tr("Film grain"), 0.0f, 1.0f);
         floatRow("chromaticAberration", tr("Chromatic aberr."), 0.0f, 0.03f);
+        ImGui::EndDisabled();
         form::section(tr("Height fog"));
         floatRow("heightFogDensity", tr("Density"), 0.0f, 0.5f);
         floatRow("heightFogBase", tr("Base height (m)"), -20.0f, 20.0f);
         floatRow("heightFogFalloff", tr("Falloff (per m)"), 0.01f, 3.0f);
         floatRow("heightFogMaxOpacity", tr("Max opacity"), 0.0f, 1.0f);
+        ImGui::BeginDisabled(!tone);
         std::string lut = env.postValue("lut");
         row(tr("Color LUT"));
         if (filePicker("##lut", lut, ".cube", "lut/")) env.setPost("lut", lut);
+        ImGui::EndDisabled();
         ImGui::BeginDisabled(m_project.empty());
         if (iconButton(kIconCamera, tr("Grading capture"),
                        // One literal: the translation table and its test match whole strings
@@ -885,6 +899,11 @@ void App::drawEnvironment() {
 }
 
 void App::environmentMenuItems() {
+    if (menuItem(kIconBrightness, tr("Anime look"))) {
+        Environment env = m_scene.environment;
+        setAnimeLook(env);
+        m_edit.update(m_scene.environment, env);
+    }
     u32 probes = 0;
     for (const Entity& e : m_scene.entities) probes += e.is(kKindProbe) ? 1u : 0u;
     if (menuItem(kIconRefresh, tr("Bake probes"), nullptr, false, probes > 0 && !bakingProbes() && !m_project.empty())) bakeProbes();

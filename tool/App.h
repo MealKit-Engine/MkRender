@@ -675,6 +675,9 @@ private:
     void drawEmptyView(); // the viewport's empty state: no objects in the scene (first screen: no scene file either)
     void drawViewportMenu(); // right-click menu of the view (a right click without dragging)
     void environmentMenuItems();
+    bool toonModel(const std::string& path);               // one of its materials has toon shading, as a VRM's MToon has
+    void lookForToon(const std::vector<std::string>& models); // placed just now: a new scene takes the anime look, a saved one is told about it
+    void setProjectSetting(const std::string& key, const std::string& value); // in mealkit.project, with a step in Project Settings' undo
 
     // View
     Vec3 cameraForward() const;
@@ -1052,6 +1055,7 @@ private:
     f32 m_fps = 0.0f;
     bool m_layoutDone = false;
     bool m_dirtyNow = false; // dirty() of this frame: it writes the whole scene, so the title and the status bar share it
+    std::string m_animeTold; // the scene file the notice about the anime look was shown for
     bool m_blankScene = false; // "New scene" without a project: past the start screen
     mkcontract::ProjectInfo m_info; // of m_project
     mkkit::ProjectPicker m_picker;

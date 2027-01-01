@@ -21,6 +21,21 @@ bool numbers(const std::string& text, f32* out, int count) {
     return *p == 0;
 }
 
+// The lines with one value of each type
+template <class T> struct Line {
+    const char* key;
+    std::optional<T> MaterialInstance::*value;
+};
+using M = MaterialInstance;
+constexpr Line<f32> kNumbers[] = {{"metallic", &M::metallic}, {"roughness", &M::roughness}, {"shadingShift", &M::shadingShift}, {"shadingToony", &M::shadingToony},
+                                  {"shadingShiftTextureScale", &M::shadingShiftTextureScale}, {"giEqualization", &M::giEqualization}, {"receiveShadow", &M::receiveShadow},
+                                  {"outlineWidth", &M::outlineWidth}, {"outlineLightingMix", &M::outlineLightingMix}};
+constexpr Line<std::array<f32, 3>> kColors[] = {{"emissive", &M::emissive}, {"shadeColor", &M::shadeColor}, {"outlineColor", &M::outlineColor}};
+constexpr Line<bool> kSwitches[] = {{"toon", &M::toon}, {"outlineSmoothNormals", &M::outlineSmoothNormals}};
+constexpr Line<std::string> kPictures[] = {{"shadeMultiplyTexture", &M::shadeMultiplyTexture}, {"shadingShiftTexture", &M::shadingShiftTexture},
+                                           {"shadingRampTexture", &M::shadingRampTexture}, {"outlineWidthMultiplyTexture", &M::outlineWidthMultiplyTexture}};
+constexpr const char* kOutlineModes[] = {"none", "worldCoordinates", "screenCoordinates"}; // MaterialInstance::Outline
+
 } // namespace
 
 bool parseMaterialInstance(std::string_view text, MaterialInstance& out, std::string& error) {
@@ -56,12 +71,18 @@ bool parseMaterialInstance(std::string_view text, MaterialInstance& out, std::st
         } else if (key == "baseColor") {
             std::array<f32, 4> c{};
             if ((ok = numbers(value, c.data(), 4))) out.baseColor = c;
-        } else if (key == "emissive") {
-            std::array<f32, 3> c{};
-            if ((ok = numbers(value, c.data(), 3))) out.emissive = c;
-        } else if (key == "metallic" || key == "roughness") {
-            f32 v = 0.0f;
-            if ((ok = numbers(value, &v, 1))) (key == "metallic" ? out.metallic : out.roughness) = v;
+        } else if (key == "outlineWidthMode") {
+            for (int i = 0; i < 3; ++i)
+                if (value == kOutlineModes[i]) out.outlineWidthMode = static_cast<M::Outline>(i), ok = true;
+        } else {
+            for (const auto& line : kColors)
+                if (std::array<f32, 3> c{}; key == line.key && (ok = numbers(value, c.data(), 3))) out.*line.value = c;
+            for (const auto& line : kNumbers)
+                if (f32 v = 0.0f; key == line.key && (ok = numbers(value, &v, 1))) out.*line.value = v;
+            for (const auto& line : kSwitches)
+                if (key == line.key && (ok = value == "0" || value == "1")) out.*line.value = value == "1";
+            for (const auto& line : kPictures)
+                if (key == line.key && (ok = !value.empty())) out.*line.value = value == "none" ? std::string() : value;
         }
         if (!ok) return error = "line " + std::to_string(line) + " is not understood: " + std::string(row), false;
     }
@@ -85,6 +106,16 @@ std::string writeMaterialInstance(const MaterialInstance& m) {
     if (m.metallic) line("metallic", &*m.metallic, 1);
     if (m.roughness) line("roughness", &*m.roughness, 1);
     if (m.emissive) line("emissive", m.emissive->data(), 3);
+    const auto text = [&](const char* key, const std::string& value) { out += std::string(key) + " " + value + "\n"; };
+    for (const auto& l : kSwitches)
+        if (m.*l.value) text(l.key, *(m.*l.value) ? "1" : "0");
+    if (m.outlineWidthMode) text("outlineWidthMode", kOutlineModes[static_cast<int>(*m.outlineWidthMode)]);
+    for (const auto& l : kColors)
+        if (l.value != &M::emissive && m.*l.value) line(l.key, (m.*l.value)->data(), 3);
+    for (const auto& l : kNumbers)
+        if (l.value != &M::metallic && l.value != &M::roughness && m.*l.value) line(l.key, &*(m.*l.value), 1);
+    for (const auto& l : kPictures)
+        if (m.*l.value) text(l.key, (m.*l.value)->empty() ? "none" : *(m.*l.value));
     return out;
 }
 
@@ -93,6 +124,23 @@ void applyMaterialInstance(const MaterialInstance& instance, MaterialData& mater
     if (instance.emissive) std::copy(instance.emissive->begin(), instance.emissive->end(), material.emissive);
     if (instance.metallic) material.metallic = *instance.metallic;
     if (instance.roughness) material.roughness = *instance.roughness;
+    const auto number = [](const std::optional<f32>& own, f32& value) { value = own.value_or(value); };
+    const auto feature = [&](bool on, u32 bit) { material.features = on ? material.features | bit : material.features & ~bit; };
+    if (instance.toon) feature(*instance.toon, kMaterialToon);
+    if (instance.shadeColor) std::copy(instance.shadeColor->begin(), instance.shadeColor->end(), material.shadeColor);
+    number(instance.shadingShift, material.shadingShift);
+    number(instance.shadingToony, material.shadingToony);
+    number(instance.shadingShiftTextureScale, material.shadingShiftTextureScale);
+    number(instance.giEqualization, material.giEqualization);
+    number(instance.receiveShadow, material.receiveShadow);
+    if (instance.outlineWidthMode) {
+        feature(*instance.outlineWidthMode != M::Outline::None, kMaterialOutline);
+        material.outlineWidthMode = *instance.outlineWidthMode == M::Outline::Screen ? kOutlineScreen : kOutlineWorld;
+    }
+    number(instance.outlineWidth, material.outlineWidth);
+    if (instance.outlineColor) std::copy(instance.outlineColor->begin(), instance.outlineColor->end(), material.outlineColor);
+    number(instance.outlineLightingMix, material.outlineLightingMix);
+    if (instance.outlineSmoothNormals) material.outlineSmoothNormals = *instance.outlineSmoothNormals ? 1u : 0u;
 }
 
 } // namespace mkrender::tool

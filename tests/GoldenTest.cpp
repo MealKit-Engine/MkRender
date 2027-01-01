@@ -196,6 +196,8 @@ struct SceneIds {
     MeshId water = kNoMesh; // a 64 x 64 grid sheet with kMaterialWater (the waves need vertices)
     MeshId skinBall = kNoMesh, skinSssBall = kNoMesh, skinUnlitBall = kNoMesh; // the same skin colored ball: plain, kMaterialSubsurface, kMaterialUnlit
     MeshId head = kNoMesh, glass = kNoMesh, maskQuad = kNoMesh, portal = kNoMesh, magicBox = kNoMesh; // see_through shots (makeSeeThrough)
+    std::vector<MeshId> toonBalls; // toon_materials (makeToon)
+    MeshId outlineWorld = kNoMesh, outlineSmooth = kNoMesh, outlineScreen = kNoMesh, outlineSkinned = kNoMesh, outlineMasked = kNoMesh, outlineLit = kNoMesh; // toon_outlines
     u32 spriteTexture = 0, smallTexture = 0;
     u16 roughMaterial = 0; // the surface shot gives it the test surface shader
 };
@@ -322,6 +324,65 @@ void makeSeeThrough(Renderer& r, SceneIds& ids) {
     ids.portal = r.createMesh(portal);
 }
 
+// Toon materials (kMaterialToon) and outlines for fillToon
+void makeToon(Renderer& r, SceneIds& ids) {
+    const auto texture = [&](u32 w, u32 h, mkrhi::Format format, auto&& colorAt) {
+        std::vector<u8> px;
+        for (u32 y = 0; y < h; ++y)
+            for (u32 x = 0; x < w; ++x) {
+                const Vec3 c = colorAt(x, y);
+                for (f32 v : {c.x, c.y, c.z, 1.0f}) px.push_back(static_cast<u8>(v * 255.0f + 0.5f));
+            }
+        mkrhi::TextureInit init;
+        init.width = w, init.height = h;
+        init.format = format;
+        init.data = px.data();
+        return r.createTexture(init);
+    };
+    const u32 stripes = texture(32, 8, mkrhi::Format::Rgba8Srgb, [](u32 x, u32) { return x % 2 ? Vec3{1, 1, 1} : Vec3{0.5f, 0.5f, 1.0f}; });
+    const u32 halves = texture(8, 8, mkrhi::Format::Rgba8Unorm, [](u32, u32 y) { return y < 4 ? Vec3{1, 0, 0} : Vec3{0, 1, 0}; }); // the top: R, no G
+    const u32 ramp = texture(4, 1, mkrhi::Format::Rgba8Srgb, [](u32 x, u32) { return x == 0 ? Vec3{0, 0, 0} : x == 1 ? Vec3{0.8f, 0.2f, 0.2f} : x == 2 ? Vec3{0.9f, 0.8f, 0.5f} : Vec3{1, 1, 1}; });
+    MaterialData skin;
+    skin.baseColor[0] = 0.95f, skin.baseColor[1] = 0.7f, skin.baseColor[2] = 0.6f;
+    skin.roughness = 0.2f; // no highlight or reflection comes of it
+    skin.metallic = 1.0f;
+    skin.features = kMaterialToon;
+    skin.shadeColor[0] = 0.6f, skin.shadeColor[1] = 0.25f, skin.shadeColor[2] = 0.4f;
+    const auto ball = [&](auto&& change) {
+        MaterialData m = skin;
+        change(m);
+        ids.toonBalls.push_back(r.createMesh(sphereMesh(static_cast<u16>(r.createMaterial(m)))));
+    };
+    ball([](MaterialData&) {});
+    ball([](MaterialData& m) { m.shadingToony = 0.2f, m.shadingShift = -0.3f; });
+    ball([](MaterialData& m) { m.shadingToony = 1.0f, m.shadingShift = 0.3f, m.giEqualization = 0.0f; });
+    ball([&](MaterialData& m) { m.shadingToony = 0.4f, m.shadingRampTexture = ramp; });
+    ball([&](MaterialData& m) { m.shadeMultiplyTexture = stripes, m.shadingShiftTexture = halves, m.shadingShiftTextureScale = -0.6f; });
+    ball([](MaterialData& m) { m.receiveShadow = 0.0f; });
+
+    MaterialData line = skin;
+    line.features |= kMaterialOutline;
+    line.outlineColor[0] = 0.1f, line.outlineColor[1] = 0.02f, line.outlineColor[2] = 0.3f;
+    line.outlineWidth = 0.04f;
+    const auto add = [&](const MaterialData& m) { return static_cast<u16>(r.createMaterial(m)); };
+    ids.outlineWorld = r.createMesh(boxMesh(add(line)));
+    line.outlineSmoothNormals = 1;
+    ids.outlineSmooth = r.createMesh(boxMesh(add(line)));
+    line.outlineWidthMode = kOutlineScreen;
+    line.outlineWidth = 0.01f; // 3.6 pixels
+    ids.outlineScreen = r.createMesh(boxMesh(add(line)));
+    MeshData skinned = boxMesh(add(line));
+    skinned.skin.assign(skinned.vertices.size(), SkinWeights{});
+    ids.outlineSkinned = r.createMesh(skinned);
+    line.outlineWidthMultiplyTexture = halves;
+    ids.outlineMasked = r.createMesh(sphereMesh(add(line)));
+    line.outlineWidthMultiplyTexture = kNoTexture;
+    line.outlineWidth = 0.02f;
+    line.outlineColor[0] = line.outlineColor[1] = line.outlineColor[2] = 0.7f;
+    line.outlineLightingMix = 1.0f;
+    ids.outlineLit = r.createMesh(sphereMesh(add(line)));
+}
+
 SceneIds makeScene(Renderer& r) {
     SceneIds ids;
     ids.renderer = &r;
@@ -434,6 +495,7 @@ SceneIds makeScene(Renderer& r) {
         if (size == 8) gCookieTexture = ids.spriteTexture;
     }
     makeSeeThrough(r, ids);
+    makeToon(r, ids);
     return ids;
 }
 
@@ -784,11 +846,17 @@ struct Shot {
     bool area = false;             // 3D: two rectangle lights instead of the two point lights, one casting shadows
     bool vsm = false;             // 3D: Renderer::setVirtualShadows: lit_pbr with sharper sun shadows from cached pages
     u32 seeThrough = 0;           // 3D: fillSeeThrough, 1 = all of it, 2 = the same with a water sheet, 3 = only the magic look
+    u32 toon = 0;                 // 3D: fillToon, 1 = shading, 2 = outlines
     u32 ssgi = 0;                 // 3D: a white floor, box and ball in a red and green corner (fillCorner), 2 = with Renderer::setScreenSpaceGi(true)
 };
 constexpr Shot ssgiShot(const char* name, u32 ssgi) {
     Shot s{name, LightingModel::Pbr, false};
     s.ssgi = ssgi;
+    return s;
+}
+constexpr Shot toonShot(const char* name, LightingModel lighting, u32 toon) {
+    Shot s{name, lighting, false};
+    s.toon = toon;
     return s;
 }
 constexpr Shot seeThroughShot(const char* name, LightingModel lighting, u32 seeThrough) {
@@ -818,6 +886,9 @@ constexpr Shot kShots[] = {
     seeThroughShot("see_through_water", LightingModel::Pbr, 2),
     seeThroughEffectsShot(),
     seeThroughShot("magic", LightingModel::Pbr, 3),
+    toonShot("toon_materials", LightingModel::Pbr, 1),
+    toonShot("toon_materials_toon", LightingModel::Toon, 1), // the same picture but for the floor and the caster
+    toonShot("toon_outlines", LightingModel::Pbr, 2),
     {"surface", LightingModel::Pbr, false}, // lit_pbr with a project surface shader on the rough material (tests/surfaces)
     {"surface_vertex", LightingModel::Pbr, false}, // a surface shader with surfOffset: moved meshes and their shadows
     {"sprites", LightingModel::Unlit, true},
@@ -1105,8 +1176,32 @@ void fillSeeThrough(DrawList& list, const SceneIds& ids, u32 kind) {
     if (kind == 2) list.add(ids.water, {{0.0f, 0.6f, 0.0f}, white, {}, {12.0f, 1.0f, 12.0f}});
 }
 
+void fillToon(DrawList& list, const SceneIds& ids, u32 kind) {
+    const u32 white = rgba(255, 255, 255);
+    list.add(ids.box, {{0, -0.25f, 0}, rgba(200, 200, 205), {}, {12, 0.5f, 12}, kInstanceChecker});
+    const Vec3 right = normalize(cross({0, 1, 0}, Vec3{-3.8f, 0.0f, 5.2f})), away = normalize(Vec3{-3.8f, 0.0f, 5.2f}); // across and into the picture
+    const auto at = [&](f32 x, f32 y, f32 z) { return right * x + away * z + Vec3{0.0f, y, 0.0f}; };
+    const Quat turn = axisAngle({0, 1, 0}, 0.15f);
+    if (kind == 1) { // two rows; the last of each stands in the shadow of a slab: one takes it, one doesn't
+        for (size_t i = 0; i < ids.toonBalls.size(); ++i)
+            list.add(ids.toonBalls[i], {at(-2.6f + 1.6f * static_cast<f32>(i % 3), 0.7f, i < 3 ? 1.9f : -0.9f), white, {}, {1.4f, 1.4f, 1.4f}});
+        list.add(ids.toonBalls[0], {at(2.2f, 0.7f, 1.9f), white, {}, {1.4f, 1.4f, 1.4f}});
+        list.add(ids.toonBalls[5], {at(2.2f, 0.7f, -0.9f), rgba(190, 220, 255), {}, {1.4f, 1.4f, 1.4f}}); // tinted by the instance
+        list.add(ids.box, {at(2.2f, 2.4f, 0.6f), rgba(200, 200, 205), turn, {1.8f, 0.1f, 4.2f}});
+        return;
+    }
+    list.add(ids.outlineWorld, {at(-2.3f, 0.5f, -0.9f), white, turn, {0.8f, 0.8f, 0.8f}}); // its corners come apart
+    list.add(ids.outlineSmooth, {at(-1.0f, 0.5f, -0.9f), white, turn, {0.8f, 0.8f, 0.8f}});
+    list.add(ids.outlineMasked, {at(0.3f, 0.5f, -0.9f), white, {}, {0.9f, 0.9f, 0.9f}}); // no line around the top half
+    list.add(ids.outlineLit, {at(1.6f, 0.7f, -0.9f), white, {}, {0.9f, 0.9f, 0.9f}});
+    for (int i = 0; i < 4; ++i) list.add(ids.outlineSmooth, {at(-2.6f - 0.6f * static_cast<f32>(i), 0.5f, 1.0f + 3.0f * static_cast<f32>(i)), white, turn, {0.9f, 0.9f, 0.9f}}); // thinner farther away
+    for (int i = 0; i < 4; ++i) list.add(ids.outlineScreen, {at(0.0f + 1.0f * static_cast<f32>(i), 0.5f, 1.0f + 3.0f * static_cast<f32>(i)), white, turn, {0.9f, 0.9f, 0.9f}}); // as wide at every distance
+    list.addSkinned(ids.outlineSkinned, {at(2.6f, 0.45f, 0.4f), white, turn, {0.9f, 0.6f, 0.9f}}, nullptr, 0);
+}
+
 void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1) {
-    if (shot.seeThrough) fillSeeThrough(list, ids, shot.seeThrough);
+    if (shot.toon) fillToon(list, ids, shot.toon);
+    else if (shot.seeThrough) fillSeeThrough(list, ids, shot.seeThrough);
     else if (shot.ssgi) fillCorner(list, ids);
     else if (shot.doubleSided) fillDoubleSided(list, ids);
     else if (shot.spread) fillSpriteSpread(list, ids);
@@ -1347,12 +1442,12 @@ int checkGpuCulling(NativeWindow& window, const RendererDesc& desc) {
     std::vector<PointLight> lights;
     // Thousands of instances reaching far outside the view, in buckets larger than a block of the pass and larger than the sorted ones
     const auto grid = [&ids](DrawList& l) {
-        const MeshId meshes[] = {ids.box, ids.ball, ids.toonBox, ids.quadTwo, ids.metalBall};
+        const MeshId meshes[] = {ids.box, ids.ball, ids.toonBox, ids.quadTwo, ids.metalBall, ids.outlineScreen, ids.outlineLit};
         for (int z = 0; z < 40; ++z)
             for (int x = 0; x < 40; ++x) {
                 const int k = z * 40 + x;
                 const f32 size = 0.3f + 0.05f * static_cast<f32>(k % 7);
-                l.add(meshes[(k * 7 + k / 40) % 5], {{static_cast<f32>(x - 20) * 1.1f, 0.3f + 0.1f * static_cast<f32>(k % 4), static_cast<f32>(z - 20) * 1.1f},
+                l.add(meshes[(k * 5 + k / 40) % 7], {{static_cast<f32>(x - 20) * 1.1f, 0.3f + 0.1f * static_cast<f32>(k % 4), static_cast<f32>(z - 20) * 1.1f},
                                                     rgba(90 + k % 160, 220 - k % 130, 120 + k % 90), axisAngle({0, 1, 0}, 0.1f * static_cast<f32>(k)),
                                                     {size, size * (1.0f + 0.3f * static_cast<f32>(k % 3)), size}});
             }

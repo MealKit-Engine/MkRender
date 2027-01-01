@@ -38,7 +38,7 @@ struct ModelData {
     std::vector<std::string> materialNames;
     std::vector<std::string> gltfNames;   // the same as the file has them ("" without one): what the `material` field names, as in the engine
     bool turned = false;                  // a VRM 1.0: turned to look the way models do here. Its animation files were not
-    std::vector<Mtoon> mtoon;             // per material: a VRM's toon values, not drawn yet
+    std::vector<Mtoon> mtoon;             // per material: a VRM's toon values. What is drawn of them is in materials
     std::vector<TextureImage> images;
     Vec3 boundsMin, boundsMax;
     std::vector<std::string> warnings;    // ignored glTF features, unreadable images

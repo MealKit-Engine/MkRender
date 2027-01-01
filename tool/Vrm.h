@@ -10,8 +10,8 @@ struct cgltf_data;
 // The VRM part of an avatar file (.vrm = .glb with more in it): what the view needs of it
 namespace mkrender::tool {
 
-// The values of an MToon material, as VRMC_materials_mtoon 1.0 means them (0.x ones are converted). Colors are linear. Kept for what draws them:
-// the engine has the same in asset::MtoonData
+// The values of an MToon material, as VRMC_materials_mtoon 1.0 means them (0.x ones are converted). Colors are linear. applyMtoon takes
+// what is drawn from them; the engine has the same in asset::MtoonData
 struct Mtoon {
     enum class Outline : u32 { None, World, Screen }; // outlineWidth: meters, or a part of the screen's height
     u32 used = 0; // 1: the material is MToon
@@ -42,8 +42,9 @@ struct VrmSource {
         std::vector<Bind> binds;
     };
     struct Material {
-        Mtoon mtoon;    // shadeTexture is not loaded yet: see shade
-        i32 shade = -1; // glTF texture
+        Mtoon mtoon; // shadeTexture is not loaded yet: see shade
+        i32 shade = -1, shift = -1, outlineWidth = -1; // glTF textures
+        f32 shiftScale = 1.0f;
         std::vector<std::string> ignored;
     };
     u32 version = 0; // 0: no VRM, 1: 0.x, 2: 1.0 (it looks the other way)
@@ -55,5 +56,7 @@ struct VrmSource {
 // Also puts into the glTF materials what 0.x keeps in its own list only: unlit shaders, the place of the textures. What MToon and unlit materials
 // don't have is taken out of theirs (metallic and such)
 void readVrm(cgltf_data& data, VrmSource& out);
+// The values MkRender draws MToon with: kMaterialToon and the outline. Rim light, matcap and moving textures are not among them. Pictures are the caller's
+void applyMtoon(const Mtoon& m, MaterialData& out);
 
 } // namespace mkrender::tool

@@ -236,7 +236,7 @@ if(MKRENDER_BUILD_TESTS)
     add_test(NAME mkrender_model_test COMMAND mkrender_model_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # The Material Library's list and search (tests/MaterialLibraryTest.cpp)
-    add_executable(mkrender_materiallibrary_test ../tests/MaterialLibraryTest.cpp MaterialLibrary.cpp Model.cpp Vrm.cpp Anim.cpp ImportSettings.cpp)
+    add_executable(mkrender_materiallibrary_test ../tests/MaterialLibraryTest.cpp MaterialLibrary.cpp MaterialFile.cpp Model.cpp Vrm.cpp Anim.cpp ImportSettings.cpp)
     target_include_directories(mkrender_materiallibrary_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_include_directories(mkrender_materiallibrary_test SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cgltf ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/stb)
     target_link_libraries(mkrender_materiallibrary_test PRIVATE mkrender mkcontract)

@@ -6,6 +6,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // What a model collides with in the game, kept next to it in "<model file>.import" (the engine's asset/CollisionImport.h reads it):
@@ -21,7 +22,9 @@
 //   texturesize <pixels>            textures at most this wide and high
 //   attach <name> <x y z> <rotation x y z> <joint>   a named place on a joint where something is held (meters and degrees in the joint's frame;
 //                                                    the joint's name is the rest of the line)
-//   animations <file>               a glTF file (path under assets, the rest of the line) whose clips this model plays too: same joint names
+//   animations <file>               a glTF file (path under assets, the rest of the line) whose clips this model plays too, fitted when
+//                                   the skeletons differ
+//   bone <human bone> <joint>       which joint (the rest of the line, or none) is hips, leftUpperArm ... where the names don't say it (Retarget.h)
 // A picture a glTF refers to can have its own "<picture>.import" with a texturesize line.
 // Lines this doesn't know are kept. No window, no GPU.
 namespace mkrender::tool {
@@ -54,6 +57,7 @@ struct ImportSettings {
     u32 textureSize = 0;              // 0: as in the file
     std::vector<ImportAttach> attach;
     std::vector<std::string> animations; // paths under assets
+    std::vector<std::pair<std::string, std::string>> bones; // human bone, joint ("none": no joint)
     std::vector<std::string> others;  // comments and lines of other settings, written back as they are
 };
 

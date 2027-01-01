@@ -39,8 +39,10 @@ struct Skeleton {
         i32 parent = -1;     // index within joints (parents come first), -1 = root
         JointPose rest;      // rest pose (joints without animation use this)
         Mat4 inverseBind;    // glTF inverse bind matrix (converted to the row vector convention)
+        Vec3 tip;            // where what it moves lies, in its own frame: a limb without a next joint points there. 0: moves nothing
     };
     std::vector<Joint> joints;
+    std::vector<i16> human; // per bone of Retarget.h its joint, -1: none. Empty: not a human
     Mat4 root = Mat4::identity(); // node transform above the root joint (glTF space, row vectors)
     std::vector<JointConstraint> constraints; // in the order they are applied (linkConstraints)
     bool valid() const { return !joints.empty(); }
@@ -80,11 +82,12 @@ struct JointPlace {
     Quat rotation;
 };
 JointPlace jointPlace(const Mat4& jointWorld, Vec3 objectPosition, Quat objectRotation, Vec3 objectScale);
-// The joint of that name: `hint` when it has it (names can repeat), else the first; -1 if none
+// The joint of that name: `hint` when it has it (names can repeat), else the first, else the same human bone under another skeleton's name (the engine's
+// findJoint); -1 if none
 i32 jointNamed(const Skeleton& skeleton, const std::string& name, i32 hint);
 
 Mat4 composeTrs(const JointPose& pose); // row vector convention (v * M = scale → rotate → translate)
-// Clips of an animation file for a model whose joints have the same names (the engine's asset/Animation.h; here the poses are copied)
+// Clips of an animation file for a model with the same skeleton or another human one (the engine's asset/Animation.h; here the poses are copied)
 struct AnimationFile {
     Skeleton skeleton;
     std::vector<AnimationClip> clips;

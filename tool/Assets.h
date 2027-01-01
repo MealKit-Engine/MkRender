@@ -3,6 +3,7 @@
 #include "Anim.h"
 #include "MaterialFile.h"
 #include "Model.h"
+#include "Retarget.h"
 #include "ModelLod.h"
 #include "PaintedFiles.h"
 #include "PickMesh.h"
@@ -37,6 +38,15 @@ struct ModelEntry {
     u32 textureSize = 0, bones = 0; // longest texture side (pixels) and joints (shown in the asset list)
     Skeleton skeleton; // skinned model: drawn with a pose of one of its clips
     std::vector<AnimationClip> clips;
+    struct ClipFile { // one of its animation files (shown in the Animation window)
+        std::string file;
+        std::vector<std::string> joints; // names
+        std::vector<i16> human;          // Skeleton::human
+        std::vector<BonePair> pairs;     // which of its joints moves which here; empty: joints go by name
+        u32 clips = 0;                   // taken
+        bool same = false;               // the same skeleton: clips as they are
+    };
+    std::vector<ClipFile> clipFiles;
     std::vector<ShapeKey> shapeKeys;
     MeshId movable = kNoMesh; // drawn with vertex offsets: mesh, or for a model without a skeleton a copy that takes them (only with shape keys)
     u32 movedVertices = 0;    // the first ones, as far as a shape key reaches

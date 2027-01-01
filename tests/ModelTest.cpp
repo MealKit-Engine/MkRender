@@ -3,11 +3,14 @@
 #include "AssetImport.h"
 #include "ImportSettings.h"
 #include "Model.h"
+#include "Retarget.h"
 
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
+#include <tuple>
 
 using namespace mkrender;
 using namespace mkrender::tool;
@@ -216,6 +219,41 @@ int main() {
     CHECK(loadGltf(chain(folder, "long.gltf", 300, 0.0f, true), m, error) && m.skeleton.joints.empty() && m.warnings.size() == 1);
     const std::string settings = "@format import 1\nscale 2\nanimations models/moves of all.glb\nanimations b.glb\n";
     CHECK(parseImport(settings).animations.size() == 2 && parseImport(settings).animations[0] == "models/moves of all.glb" && importText(parseImport(settings)) == settings);
+    const std::string bones = "@format import 1\nbone hips my  hip\nbone head none\n";
+    CHECK(parseImport(bones).bones.size() == 2 && parseImport(bones).bones[0].second == "my  hip" && importText(parseImport(bones)) == bones);
+
+    // A clip of a figure with hanging arms on one in a T pose with other names, twice as large (the engine's asset tests have the rest)
+    {
+        const auto figure = [](std::initializer_list<std::tuple<const char*, i32, Vec3>> joints) {
+            Skeleton s;
+            for (const auto& [name, parent, at] : joints) {
+                Skeleton::Joint j;
+                j.name = name, j.parent = parent, j.rest.translation = at;
+                s.joints.push_back(j);
+            }
+            std::vector<std::string> none;
+            mapHumanBones(s, {}, {}, none);
+            return s;
+        };
+        AnimationFile moves;
+        moves.skeleton = figure({{"hips", -1, {0, 1, 0}}, {"head", 0, {0, 0.6f, 0}}, {"upper_arm.R", 0, {0.2f, 0.5f, 0}}, {"forearm.R", 2, {0, -0.3f, 0}}, {"thigh.L", 0, {-0.1f, 0, 0}}, {"thigh.R", 0, {0.1f, 0, 0}}});
+        const Skeleton posed = figure({{"J_Bip_C_Hips", -1, {0, 2, 0}}, {"J_Bip_C_Head", 0, {0, 1.2f, 0}}, {"J_Bip_R_UpperArm", 0, {0.4f, 1, 0}}, {"J_Bip_R_LowerArm", 2, {0.6f, 0, 0}}, {"J_Bip_L_UpperLeg", 0, {-0.2f, 0, 0}}, {"J_Bip_R_UpperLeg", 0, {0.2f, 0, 0}}});
+        AnimationClip clip;
+        clip.name = "raise", clip.frames = 1, clip.keyed = {1, 0, 1, 0, 0, 0};
+        for (const Skeleton::Joint& j : moves.skeleton.joints) clip.poses.push_back(j.rest);
+        clip.poses[0].translation = {0, 0.9f, -0.5f};
+        clip.poses[2].rotation = {0, 0, 0.70710678f, 0.70710678f}; // from hanging to straight out
+        moves.clips.push_back(clip);
+        std::vector<AnimationClip> clips;
+        std::vector<std::string> problems;
+        CHECK(shareClips(moves, posed, 1.0f, clips, problems) == 1 && problems.empty());
+        if (clips.size() == 1) {
+            std::vector<Mat4> world;
+            jointMatrices(posed, clips[0].poses, world);
+            CHECK(isNear({world[3].m[3][0], world[3].m[3][1], world[3].m[3][2]}, {1.0f, 2.8f, -1.0f})); // in the T pose again, moved twice as far
+        }
+        CHECK(jointNamed(posed, "forearm.R", -1) == 3 && jointNamed(posed, "tail", -1) == -1);
+    }
 
     // A picture inside the .gltf as a data URI is read, with a warning (the game does not read it)
     const std::string dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";

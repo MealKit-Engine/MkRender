@@ -882,8 +882,16 @@ void App::drawStats() {
         if (ImGui::Button(tr("RenderDoc capture"))) renderDocCapture();
         ImGui::EndDisabled();
         if (!renderDocAttached()) ImGui::SetItemTooltip("%s", tr("Start MkRender from RenderDoc to capture a frame"));
-        form::section(tr("Log"));
-        if (ImGui::BeginChild("log", {0, 0}, ImGuiChildFlags_Borders)) {
+    }
+    ImGui::End();
+}
+
+void App::drawLog() {
+    m_shell.dock.firstBeside("Stats"); // in layouts saved before it was a panel of its own
+    bool* open = m_shell.dock.panel("Log");
+    if (!open) return;
+    if (ImGui::Begin(panelTitle(kIconInfo, "Log").c_str(), open, ImGuiWindowFlags_NoFocusOnAppearing)) {
+        if (ImGui::BeginChild("log")) {
             ImGui::PushTextWrapPos(0.0f);
             for (const std::string& w : m_warnings) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
             for (const std::string& line : m_log) ImGui::TextUnformatted(line.c_str());

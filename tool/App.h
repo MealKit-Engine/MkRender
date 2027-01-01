@@ -395,6 +395,8 @@ private:
 
     // Screen
     void layoutDocks(unsigned dockspace);
+    void pickFrontTabs(); // of a new layout, once its windows are there
+    int m_frontTabs = 0;
     void drawMenu();
 public:
     // Commands: menus, shortcuts, palette and the shortcuts window (engine docs/TOOL_DESIGN.md section 4 "Commands")
@@ -527,6 +529,7 @@ private:
     std::vector<SystemInfo> m_systems;
     std::string m_composeProject, m_composeEdit, m_composeEditId; // the project they are of; text being typed and its widget
     void drawStats();
+    void drawLog();
     // Shader Costs (AppShaderCost.cpp): what each surface shader of the project adds, against the project's budgets
     void drawShaderCosts();
     void checkShaderCosts(); // reads the shaders again

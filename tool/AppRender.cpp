@@ -824,6 +824,8 @@ void App::frame(f64 dt) {
     drawMaterialLibrary();
     drawMaterialInstance();
     drawStats();
+    drawLog();
+    pickFrontTabs();
     drawShaderCosts();
     if (!viewCovered) {
         drawOverlay();

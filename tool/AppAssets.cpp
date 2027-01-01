@@ -57,7 +57,7 @@ void App::drawLookDev() {
     if (!ImGui::FindWindowSettingsByID(ImHashStr("###Look Dev")))
         if (ImGuiWindow* inspector = ImGui::FindWindowByID(ImHashStr("###Inspector")); inspector && inspector->DockId)
             ImGui::SetNextWindowDockID(inspector->DockId, ImGuiCond_FirstUseEver);
-    if (ImGui::Begin(panelTitle(kIconLookDev, "Look Dev").c_str(), open)) {
+    if (ImGui::Begin(panelTitle(kIconLookDev, "Look Dev").c_str(), open, ImGuiWindowFlags_NoFocusOnAppearing)) {
         m_lookVisible = true;
         drawLookControls(m_lookB);
         row(tr("Turn"));

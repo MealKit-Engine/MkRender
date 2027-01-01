@@ -9,25 +9,36 @@ void App::layoutDocks(unsigned dockspace) {
     m_shell.dock.reset(); // a maximized panel goes back into the new layout
     m_shell.dock.openAll();
     m_shell.dock.close("Side Views"); // draws the scene again: only for who asks for it (View > Panels)
+    m_shell.dock.close("Stats");      // numbers for tuning, not for building a level
+    m_frontTabs = 3;
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_DockSpace) | ImGuiDockNodeFlags_PassthruCentralNode);
     ImGui::DockBuilderSetNodeSize(dockspace, vp->WorkSize);
     ImGuiID rest = dockspace;
-    ImGuiID left = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Left, 0.2f, nullptr, &rest);
+    const ImGuiID left = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Left, 0.2f, nullptr, &rest);
     const ImGuiID right = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.27f, nullptr, &rest);
-    const ImGuiID leftBottom = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.3f, nullptr, &left);
+    // Assets and the log in a wide strip under the view
+    const ImGuiID bottom = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Down, 0.28f, nullptr, &rest);
     ImGui::DockBuilderDockWindow("###Hierarchy", left);
     ImGui::DockBuilderDockWindow("###Layers", left);
     ImGui::DockBuilderDockWindow("###History", left);
-    ImGui::DockBuilderDockWindow("###Stats", leftBottom);
-    ImGui::DockBuilderDockWindow("###Assets", leftBottom);
-    ImGui::DockBuilderDockWindow("###Side Views", leftBottom);
+    ImGui::DockBuilderDockWindow("###Side Views", left);
+    ImGui::DockBuilderDockWindow("###Assets", bottom);
+    ImGui::DockBuilderDockWindow("###Log", bottom);
+    ImGui::DockBuilderDockWindow("###Stats", bottom);
     ImGui::DockBuilderDockWindow("###Inspector", right);
     ImGui::DockBuilderDockWindow("###Environment", right);
     ImGui::DockBuilderDockWindow("###Lights", right);
     ImGui::DockBuilderDockWindow("###Composition", right);
     ImGui::DockBuilderDockWindow("###Look Dev", right);
     ImGui::DockBuilderFinish(dockspace);
+}
+
+void App::pickFrontTabs() {
+    if (m_frontTabs == 0 || --m_frontTabs != 0) return;
+    for (const char* name : {"###Hierarchy", "###Assets"})
+        if (const ImGuiWindow* w = ImGui::FindWindowByName(name); w && w->DockNode && w->DockNode->TabBar) w->DockNode->TabBar->NextSelectedTabId = w->TabId;
+    ImGui::SetWindowFocus("###Inspector"); // the focused window's tab is the selected one
 }
 
 // ---------------------------------------------------------------- Menu and dialogs
@@ -214,6 +225,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Lights")),
         window(trn("Assets")),
         window(trn("Stats")),
+        window(trn("Log")),
         window(trn("Look Dev")),
         window(trn("Layers")),
         window(trn("Side Views")),
@@ -341,7 +353,7 @@ void App::drawStatusBar() {
     const Entity* e = m_selection.size() <= 1 ? m_scene.find(m_selected) : nullptr;
     const std::string selected = m_selection.size() > 1 ? trf("%d selected", static_cast<int>(m_selection.size())) : e ? e->name : std::string();
     const int problems = static_cast<int>(m_warnings.size() + m_modelProblems.size());
-    mkkit::StatusItem bad = mkkit::problemsStatus(problems, [this] { m_shell.dock.show("Stats"); });
+    mkkit::StatusItem bad = mkkit::problemsStatus(problems, [this] { m_shell.dock.show("Log"); });
     bad.tooltip = tr("Scene lines and models that can't be read. Click for the log.");
     std::string scene = m_path.empty() ? std::string(tr("The new scene")) : m_assets.assetsDir().empty() ? m_path : "assets/" + m_assets.relative(m_path);
     mkkit::StatusItem baking;
@@ -543,7 +555,7 @@ void App::drawMenu() {
             c.menuItem("Play animations", m_playAnims);
             ImGui::SetItemTooltip(tr("Skinned models loop the clip of their anim field (off: the clip's first frame plus its offset)"));
             if (ImGui::BeginMenu(c.label("Panels"))) {
-                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Lights", "Composition", "Assets", "Stats", "Look Dev", "Layers", "Side Views", "History"});
+                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Lights", "Composition", "Assets", "Log", "Stats", "Look Dev", "Layers", "Side Views", "History"});
                 ImGui::EndMenu();
             }
             c.menuItem("Maximize Panel", m_shell.dock.maximized());

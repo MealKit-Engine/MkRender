@@ -10,6 +10,9 @@ void App::layoutDocks(unsigned dockspace) {
     m_shell.dock.openAll();
     m_shell.dock.close("Side Views"); // draws the scene again: only for who asks for it (View > Panels)
     m_shell.dock.close("Stats");      // numbers for tuning, not for building a level
+    // View > Panels too: with five tabs the right side's names are cut off
+    m_shell.dock.close("Composition");
+    m_shell.dock.close("Look Dev");
     m_frontTabs = 3;
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_DockSpace) | ImGuiDockNodeFlags_PassthruCentralNode);

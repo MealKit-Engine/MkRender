@@ -51,6 +51,50 @@ template <class Own> void App::drawToonValues(MaterialInstance& v, const Materia
         ImGui::SetItemTooltip("%s", tr("0: no shadows of other objects or its own hair fall on it"));
         own("gi", tr("Even ambient light"), v.giEqualization, base.giEqualization, slider(0.0f, 1.0f));
         ImGui::SetItemTooltip("%s", tr("1: the ambient light is the same from every side, so it shapes nothing"));
+        picture("faceShadow", tr("Face shadow picture"), v.faceShadowTexture, base.faceShadowTexture);
+        ImGui::SetItemTooltip("%s", tr("Shapes the shade of a face by hand. Gray says how far the sun may turn from the front before a spot goes dark: black is always dark, white always lit. Paint it for a sun on the right of the picture; for the left it is mirrored"));
+        const auto has = [](const std::optional<std::string>& own, u32 baseTexture) { return own ? !own->empty() : baseTexture != kNoTexture; };
+        if (has(v.faceShadowTexture, base.faceShadowTexture)) {
+            own("faceCenter", tr("Middle of the face"), v.faceShadowCenter, base.faceShadowCenter, slider(0.0f, 1.0f));
+            ImGui::SetItemTooltip("%s", tr("Where the middle of the face is across the picture (0 left, 1 right): it is mirrored around that"));
+        }
+        const auto lit = [](const std::array<f32, 3>& c) { return c[0] != 0.0f || c[1] != 0.0f || c[2] != 0.0f; };
+
+        form::section(tr("Matcap and rim light"));
+        picture("matcap", tr("Matcap picture"), v.matcapTexture, base.matcapTexture);
+        ImGui::SetItemTooltip("%s", tr("A picture of a shiny ball whose light is added, as seen from the camera: for hair, metal and eyes"));
+        const bool matcap = has(v.matcapTexture, base.matcapTexture);
+        if (matcap) own("matcapColor", tr("Matcap color"), v.matcapColor, array(base.matcapColor), color);
+        own("rimColor", tr("Rim light color"), v.parametricRimColor, array(base.parametricRimColor), color);
+        ImGui::SetItemTooltip("%s", tr("Light on the edges of the shape. Black: none"));
+        const bool rim = lit(v.parametricRimColor.value_or(array(base.parametricRimColor)));
+        if (rim) {
+            own("rimPower", tr("Rim narrowness"), v.parametricRimFresnelPower, base.parametricRimFresnelPower, slider(0.1f, 20.0f));
+            own("rimLift", tr("Rim reach"), v.parametricRimLift, base.parametricRimLift, slider(-1.0f, 1.0f));
+            ImGui::SetItemTooltip("%s", tr("Above 0 the rim light reaches further into the middle"));
+        }
+        if (matcap || rim) {
+            picture("rimTexture", tr("Rim mask picture"), v.rimMultiplyTexture, base.rimMultiplyTexture);
+            ImGui::SetItemTooltip("%s", tr("Multiplied with matcap and rim light: black for none there"));
+            own("rimLight", tr("Rim takes the light"), v.rimLightingMix, base.rimLightingMix, slider(0.0f, 1.0f));
+            ImGui::SetItemTooltip("%s", tr("0: matcap and rim shine in the dark too. 1: they are as bright as the light that falls there"));
+        }
+
+        form::section(tr("Hair highlight"));
+        own("hairColor", tr("Highlight color"), v.hairHighlightColor, array(base.hairHighlightColor), color);
+        ImGui::SetItemTooltip("%s", tr("A ring of light around the head that turns with it. Black: none"));
+        if (lit(v.hairHighlightColor.value_or(array(base.hairHighlightColor)))) {
+            own("hairPosition", tr("Height"), v.hairHighlightPosition, base.hairHighlightPosition, slider(-1.0f, 1.0f));
+            ImGui::SetItemTooltip("%s", tr("1: at the top of the head, 0: where the hair hangs straight. It moves a little with the camera"));
+            own("hairWidth", tr("Width"), v.hairHighlightWidth, base.hairHighlightWidth, slider(0.0f, 0.5f));
+            own("hairSoft", tr("Soft edge"), v.hairHighlightSoftness, base.hairHighlightSoftness, slider(0.0f, 1.0f));
+            picture("hairTexture", tr("Highlight picture"), v.hairHighlightTexture, base.hairHighlightTexture);
+            ImGui::SetItemTooltip("%s", tr("Multiplied with the highlight color: black for none there"));
+            picture("hairShift", tr("Strand picture"), v.hairHighlightShiftTexture, base.hairHighlightShiftTexture);
+            ImGui::SetItemTooltip("%s", tr("Its red channel moves the ring up, for a jagged line from strand to strand"));
+            if (has(v.hairHighlightShiftTexture, base.hairHighlightShiftTexture))
+                own("hairShiftScale", tr("Strand picture strength"), v.hairHighlightShiftTextureScale, base.hairHighlightShiftTextureScale, slider(-1.0f, 1.0f));
+        }
     }
 
     form::section(tr("Outline"));

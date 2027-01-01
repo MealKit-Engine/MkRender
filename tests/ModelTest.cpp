@@ -139,7 +139,8 @@ int main() {
     const auto avatar = [&](const std::string& vrm) {
         std::string text = face;
         text.insert(text.rfind('}'), R"(,"materials":[{"name":"a","extensions":{"KHR_materials_unlit":{}}},{"name":"b","pbrMetallicRoughness":{"metallicFactor":1},"extensions":{"KHR_materials_unlit":{},
-"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125],"shadingToonyFactor":0.5,"outlineWidthMode":"screenCoordinates","outlineWidthFactor":0.003,"outlineColorFactor":[0.25,0,0],"outlineLightingMixFactor":0.5}}}],"extensions":{)" + vrm + "}");
+"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125],"shadingToonyFactor":0.5,"outlineWidthMode":"screenCoordinates","outlineWidthFactor":0.003,"outlineColorFactor":[0.25,0,0],"outlineLightingMixFactor":0.5,
+"matcapFactor":[1,0.5,1],"parametricRimColorFactor":[0,0,0.25],"parametricRimFresnelPowerFactor":2,"parametricRimLiftFactor":0.125,"rimLightingMixFactor":0.75}}}],"extensions":{)" + vrm + "}");
         for (const char* m : {"0", "1"}) text.replace(text.find(R"("indices":1,"targets")"), 11, std::string(R"("indices": 1,"material":)") + m);
         return text;
     };
@@ -153,11 +154,14 @@ int main() {
         CHECK(!(m.materials[0].features & (kMaterialToon | kMaterialOutline)) && (toon.features & kMaterialToon) && (toon.features & kMaterialOutline));
         CHECK(toon.shadeColor[1] == 0.25f && toon.shadingToony == 0.5f && toon.outlineWidthMode == kOutlineScreen && toon.outlineWidth == 0.003f && toon.outlineColor[0] == 0.25f &&
               toon.outlineLightingMix == 0.5f && toon.outlineSmoothNormals == 1);
+        CHECK(toon.matcapColor[1] == 0.5f && toon.parametricRimColor[2] == 0.25f && toon.parametricRimFresnelPower == 2.0f && toon.parametricRimLift == 0.125f && toon.rimLightingMix == 0.75f &&
+              toon.matcapTexture == kNoTexture && toon.faceShadowTexture == kNoTexture);
     }
     CHECK(loadGltf(write("zero.vrm", avatar(R"("VRM":{"blendShapeMaster":{"blendShapeGroups":[{"name":"Joy","presetName":"joy","binds":[{"mesh":0,"index":0,"weight":100}]}]},
-"materialProperties":[{"shader":"VRM_USE_GLTFSHADER"},{"shader":"VRM/MToon","vectorProperties":{"_ShadeColor":[1,1,1,1]}}]})")), m, error));
+"materialProperties":[{"shader":"VRM_USE_GLTFSHADER"},{"shader":"VRM/MToon","floatProperties":{"_RimFresnelPower":3,"_RimLift":0.5},"vectorProperties":{"_ShadeColor":[1,1,1,1],"_RimColor":[0,1,0,1]}}]})")), m, error));
     CHECK(!m.turned && m.shapeKeys.size() == 3 && m.shapeKeys[0].name == "happy" && m.shapeKeys[0].moves.size() == 1 && isNear(m.boundsMax, {1, 1, 0}) && m.mtoon[1].shadeColor[0] == 1.0f);
-    CHECK(m.materials.size() == 2 && (m.materials[1].features & kMaterialToon) && !(m.materials[1].features & kMaterialOutline)); // no _OutlineWidthMode: no line
+    CHECK(m.materials.size() == 2 && (m.materials[1].features & kMaterialToon) && !(m.materials[1].features & kMaterialOutline) && m.materials[1].parametricRimColor[1] == 1.0f &&
+          m.materials[1].parametricRimFresnelPower == 3.0f && m.materials[1].parametricRimLift == 0.5f && m.materials[1].rimLightingMix == 0.0f); // no _OutlineWidthMode: no line
 
     const std::string pieces = R"({"mesh":1,"extras":{"mealkit_piece":1}},{"translation":[3,0,0],"extras":{"a":"b","mealkit_piece": true},"children":[2]},{"mesh":1})";
     CHECK(loadGltf(write("alone.gltf", gltf("[" + pieces + "]", "[0,1]")), m, error));
@@ -166,6 +170,26 @@ int main() {
     CHECK(loadGltf(write("whole.gltf", gltf("[" + pieces + R"(,{"mesh":0,"extras":{"mealkit_piece":0}}])", "[0,1,3]")), m, error));
     CHECK(m.pieceCount == 2 && m.pieces.vertices.size() == 8 && m.mesh.vertices.size() == 4 && m.shapeKeys.size() == 2);
     CHECK(isNear(m.boundsMax, {1, 1, 0}));
+
+    // A joint that turns with another one (VRMC_node_constraint; the engine's asset tests have the other kinds)
+    {
+        const std::string file = chain(folder, "follow.gltf", 20, 0.0f, true);
+        std::ifstream in(file, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        const size_t at = text.find(R"("name":"j5")");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) text.insert(at, R"("extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"rotation":{"source":2}}}},)");
+        std::ofstream(file, std::ios::binary) << text;
+        CHECK(loadGltf(file, m, error) && m.warnings.empty() && m.skeleton.constraints.size() == 1);
+        std::vector<JointPose> pose;
+        std::vector<Mat4> world;
+        restPose(m.skeleton, pose);
+        pose[2].rotation = {0, 0, 0.70710678f, 0.70710678f}; // a quarter turn: up becomes left, and with the second one down
+        jointMatrices(m.skeleton, pose, world);
+        CHECK(std::fabs(world[5].m[3][0] + 0.03f) < 1e-5f && std::fabs(world[6].m[3][1] - world[5].m[3][1] + 0.01f) < 1e-5f);
+        CHECK(pose[5].rotation.w == 1.0f); // the pose itself stays
+    }
 
     // Two skins as one skeleton, more than 64 joints, and the clip of a file without a mesh
     for (const f32 apart : {0.0f, 2.0f}) {

@@ -23,6 +23,23 @@
 //   outlineWidthMultiplyTexture textures/face_outline.png
 //   outlineLightingMix 0
 //   outlineSmoothNormals 1          0 or 1
+// Toon look: added light (off while the color is black or there is no picture) and the face shadow map
+//   matcapTexture textures/hair_matcap.png
+//   matcapColor 1 1 1               (linear)
+//   parametricRimColor 0.3 0.3 0.4  (linear)
+//   parametricRimFresnelPower 5
+//   parametricRimLift 0
+//   rimMultiplyTexture textures/rim_mask.png
+//   rimLightingMix 1
+//   hairHighlightColor 0.5 0.5 0.6  (linear)
+//   hairHighlightPosition 0.35
+//   hairHighlightWidth 0.1
+//   hairHighlightSoftness 0.3
+//   hairHighlightTexture textures/hair_ring.png
+//   hairHighlightShiftTexture textures/hair_strands.png
+//   hairHighlightShiftTextureScale 0.2
+//   faceShadowTexture textures/face_shadow.png
+//   faceShadowCenter 0.5            where the middle of the face is across that picture
 // A line that is left out keeps the base material's value
 #pragma once
 
@@ -50,6 +67,9 @@ struct MaterialInstance {
     std::optional<std::array<f32, 3>> outlineColor;
     std::optional<std::string> outlineWidthMultiplyTexture;
     std::optional<bool> outlineSmoothNormals;
+    std::optional<std::array<f32, 3>> matcapColor, parametricRimColor, hairHighlightColor;
+    std::optional<f32> parametricRimFresnelPower, parametricRimLift, rimLightingMix, hairHighlightPosition, hairHighlightWidth, hairHighlightSoftness, hairHighlightShiftTextureScale, faceShadowCenter;
+    std::optional<std::string> matcapTexture, rimMultiplyTexture, hairHighlightTexture, hairHighlightShiftTexture, faceShadowTexture;
     std::string comments; // '#' lines, written back under the first line
     bool operator==(const MaterialInstance&) const = default;
 };
@@ -59,5 +79,24 @@ bool parseMaterialInstance(std::string_view text, MaterialInstance& out, std::st
 std::string writeMaterialInstance(const MaterialInstance& instance);
 // The base material's values with the instance's own over them. Pictures are the caller's (Assets::instance)
 void applyMaterialInstance(const MaterialInstance& instance, MaterialData& material);
+
+// The picture lines: each one's value, its field of MaterialData and whether it holds colors (sRGB)
+struct MaterialPicture {
+    const char* key;
+    std::optional<std::string> MaterialInstance::*path;
+    u32 MaterialData::*texture;
+    bool color;
+};
+inline constexpr MaterialPicture kMaterialPictures[] = {
+    {"shadeMultiplyTexture", &MaterialInstance::shadeMultiplyTexture, &MaterialData::shadeMultiplyTexture, true},
+    {"shadingShiftTexture", &MaterialInstance::shadingShiftTexture, &MaterialData::shadingShiftTexture, false},
+    {"shadingRampTexture", &MaterialInstance::shadingRampTexture, &MaterialData::shadingRampTexture, true},
+    {"outlineWidthMultiplyTexture", &MaterialInstance::outlineWidthMultiplyTexture, &MaterialData::outlineWidthMultiplyTexture, false},
+    {"matcapTexture", &MaterialInstance::matcapTexture, &MaterialData::matcapTexture, true},
+    {"rimMultiplyTexture", &MaterialInstance::rimMultiplyTexture, &MaterialData::rimMultiplyTexture, true},
+    {"hairHighlightTexture", &MaterialInstance::hairHighlightTexture, &MaterialData::hairHighlightTexture, true},
+    {"hairHighlightShiftTexture", &MaterialInstance::hairHighlightShiftTexture, &MaterialData::hairHighlightShiftTexture, false},
+    {"faceShadowTexture", &MaterialInstance::faceShadowTexture, &MaterialData::faceShadowTexture, false},
+};
 
 } // namespace mkrender::tool

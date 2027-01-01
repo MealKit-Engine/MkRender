@@ -2,7 +2,7 @@
 
 // Vulkan backend internals (only rhi/vulkan/ files include this). Vulkan 1.1 + descriptor indexing + demote to helper (core or extensions),
 // render passes and Vulkan 1.0 barriers (no dynamic rendering or synchronization2, so 1.1 phones run it too).
-// Built without the SDK: headers in third_party/vulkan-headers, the loader (vulkan-1.dll, libvulkan.so.1, libvulkan.dylib/MoltenVK on macOS) loaded at runtime by volk, memory via VMA.
+// Built without the SDK: headers in third_party/vulkan-headers, the loader (vulkan-1.dll, libvulkan.so.1, libvulkan.dylib/MoltenVK on macOS, MoltenVK.framework inside the app on iOS) loaded at runtime by volk, memory via VMA.
 #include "../PipelineBatch.h"
 #include "../PipelineCopy.h"
 #include "../WaitTimer.h"
@@ -10,10 +10,16 @@
 
 #include <volk.h>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #if defined(_WIN32)
 #define MKRHI_VULKAN_LOADER "vulkan-1.dll"
 #elif defined(__ANDROID__)
 #define MKRHI_VULKAN_LOADER "libvulkan.so"
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+#define MKRHI_VULKAN_LOADER "Frameworks/MoltenVK.framework"
 #elif defined(__APPLE__)
 #define MKRHI_VULKAN_LOADER "libvulkan.dylib or libMoltenVK.dylib"
 #else
@@ -24,6 +30,8 @@
 #include <memory>
 
 namespace mkrhi {
+
+VkResult loadVulkan(); // volkInitialize, or MoltenVK inside the app on iOS
 
 constexpr u32 kMaxBuffers = 256;   // g_buffers[] (binding 0; slot 0 is the upload ring)
 constexpr u32 kMaxStorageBuffers = 256; // g_rwBuffers[] (binding 5)

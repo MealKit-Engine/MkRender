@@ -704,7 +704,7 @@ bool Device::init(const DeviceDesc& desc) {
         return false;
     };
 
-    if (volkInitialize() != VK_SUCCESS) return fail("Vulkan is not available (" MKRHI_VULKAN_LOADER " not found). Update the GPU driver.");
+    if (loadVulkan() != VK_SUCCESS) return fail("Vulkan is not available (" MKRHI_VULKAN_LOADER " not found). Update the GPU driver.");
     if (volkGetInstanceVersion() < VK_API_VERSION_1_1)
         return fail("Vulkan 1.1 is required, but the Vulkan loader is " + versionText(volkGetInstanceVersion()) +
                     ". Update the GPU driver.");
@@ -2298,7 +2298,7 @@ void CommandList::copyToTexture(Texture texture, u32 x, u32 y, u32 width, u32 he
 std::string gpuMinimumError(const GpuInfo& info) { return info.unsupported; }
 
 bool queryGpu(GpuInfo& out, std::string* error) {
-    if (volkInitialize() != VK_SUCCESS) {
+    if (loadVulkan() != VK_SUCCESS) {
         if (error) *error = "Vulkan is not available (" MKRHI_VULKAN_LOADER " not found)";
         return false;
     }

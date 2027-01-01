@@ -1,0 +1,59 @@
+#pragma once
+
+#include "mkrender/Mesh.h"
+
+#include <string>
+#include <vector>
+
+struct cgltf_data;
+
+// The VRM part of an avatar file (.vrm = .glb with more in it): what the view needs of it
+namespace mkrender::tool {
+
+// The values of an MToon material, as VRMC_materials_mtoon 1.0 means them (0.x ones are converted). Colors are linear. Kept for what draws them:
+// the engine has the same in asset::MtoonData
+struct Mtoon {
+    enum class Outline : u32 { None, World, Screen }; // outlineWidth: meters, or a part of the screen's height
+    u32 used = 0; // 1: the material is MToon
+    f32 shadeColor[3] = {0, 0, 0};
+    u32 shadeTexture = kNoTexture; // multiplies shadeColor: index into ModelData::images
+    f32 shadingShift = 0.0f, shadingToony = 0.9f, giEqualization = 0.9f;
+    f32 receiveShadow = 1.0f; // 0.x only
+    f32 rimColor[3] = {0, 0, 0};
+    f32 rimPower = 5.0f, rimLift = 0.0f, rimLightingMix = 1.0f;
+    f32 matcapColor[3] = {1, 1, 1};
+    Outline outline = Outline::None;
+    f32 outlineWidth = 0.0f;
+    f32 outlineColor[3] = {0, 0, 0};
+    f32 outlineLightingMix = 1.0f;
+    u32 transparentWithZWrite = 0;
+    i32 renderQueueOffset = 0;
+    f32 uvScroll[2] = {0, 0}, uvRotation = 0.0f; // per second: texture sizes, radians
+};
+
+struct VrmSource {
+    struct Bind { // a shape key an expression moves, by its mesh (0.x) or node (1.0)
+        i32 mesh = -1, node = -1;
+        u32 target = 0;
+        f32 weight = 1.0f;
+    };
+    struct Expression {
+        std::string name; // a preset of 1.0 ("happy", "aa") or the file's own
+        std::vector<Bind> binds;
+    };
+    struct Material {
+        Mtoon mtoon;    // shadeTexture is not loaded yet: see shade
+        i32 shade = -1; // glTF texture
+        std::vector<std::string> ignored;
+    };
+    u32 version = 0; // 0: no VRM, 1: 0.x, 2: 1.0 (it looks the other way)
+    std::vector<Expression> expressions;
+    std::vector<Material> materials; // per glTF material
+    std::vector<std::string> problems;
+};
+
+// Also puts into the glTF materials what 0.x keeps in its own list only: unlit shaders, the place of the textures. What MToon and unlit materials
+// don't have is taken out of theirs (metallic and such)
+void readVrm(cgltf_data& data, VrmSource& out);
+
+} // namespace mkrender::tool

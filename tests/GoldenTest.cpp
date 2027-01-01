@@ -194,7 +194,7 @@ struct SceneIds {
     MeshId glowPulseBox = kNoMesh; // kMaterialGlow: pulse depth 1, one pulse per second
     Renderer* renderer = nullptr;
     MeshId water = kNoMesh; // a 64 x 64 grid sheet with kMaterialWater (the waves need vertices)
-    MeshId skinBall = kNoMesh, skinSssBall = kNoMesh; // the same skin colored ball without and with kMaterialSubsurface
+    MeshId skinBall = kNoMesh, skinSssBall = kNoMesh, skinUnlitBall = kNoMesh; // the same skin colored ball: plain, kMaterialSubsurface, kMaterialUnlit
     MeshId head = kNoMesh, glass = kNoMesh, maskQuad = kNoMesh, portal = kNoMesh, magicBox = kNoMesh; // see_through shots (makeSeeThrough)
     u32 spriteTexture = 0, smallTexture = 0;
     u16 roughMaterial = 0; // the surface shot gives it the test surface shader
@@ -357,6 +357,8 @@ SceneIds makeScene(Renderer& r) {
     skin.features = kMaterialSubsurface;
     skin.subsurfaceWrap = 0.8f;
     const u16 skinSssId = static_cast<u16>(r.createMaterial(skin));
+    skin.features = kMaterialUnlit;
+    const u16 skinUnlitId = static_cast<u16>(r.createMaterial(skin));
     MaterialData twoSided = rough;
     twoSided.baseColor[0] = 0.9f, twoSided.baseColor[1] = 0.3f, twoSided.baseColor[2] = 0.3f;
     twoSided.features = kMaterialDoubleSided;
@@ -421,6 +423,7 @@ SceneIds makeScene(Renderer& r) {
     }
     ids.skinBall = r.createMesh(sphereMesh(skinId));
     ids.skinSssBall = r.createMesh(sphereMesh(skinSssId));
+    ids.skinUnlitBall = r.createMesh(sphereMesh(skinUnlitId));
     for (u32 size : {8u, 4u}) {
         const std::vector<u8> px = spritePixels(size);
         mkrhi::TextureInit init;
@@ -751,7 +754,7 @@ struct Shot {
     u32 spot = 0;                 // 3D: 1 = a spot light (cone) over the scene instead of the two point lights, 2 = the same with a cookie picture
     bool outline = false;         // 3D: Renderer::setEdgeOutline(true)
     bool contact = false;         // 3D: Renderer::setContactShadows(true)
-    u32 sss = 0;                  // 3D: a skin colored ball where the glow box goes, 1 = plain, 2 = with kMaterialSubsurface
+    u32 sss = 0;                  // 3D: a skin colored ball where the glow box goes, 1 = plain, 2 = with kMaterialSubsurface, 3 = with kMaterialUnlit
     bool hatch = false;           // 3D: Renderer::setHatching(true) (with Toon lighting)
     bool sunSoft = false;         // 3D: ShadowSettings::sunSoftness 1.5 (soft sun shadow edges)
     bool taa = false;             // 3D: Renderer::setTaa(true)
@@ -882,6 +885,7 @@ constexpr Shot kShots[] = {
     {"subsurface_off", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 1},
     {"toon_hatch", LightingModel::Toon, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, true},
     {"subsurface", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 2},
+    {.name = "unlit_material", .lighting = LightingModel::Pbr, .sprites = false, .sss = 3},
     {"ssao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, true},      // the default scene with occlusion
     {"ssao_gtao", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, 2},      // the same with ground truth AO
     {.name = "virtual_shadows", .lighting = LightingModel::Pbr, .sprites = false, .vsm = true},
@@ -1144,7 +1148,7 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1)
         list.add(ids.ball, {{3.6f, 0.9f, -1.6f}, rgba(80, 160, 255), {}, {0.5f, 0.5f, 0.5f}, instanceEmissive(0, 1.0f)});
     }
     if (shot.water && shot.waterCase != 5) list.add(ids.water, {{0.0f, 0.6f, 0.0f}, rgba(255, 255, 255), {}, {12.0f, 1.0f, 12.0f}}); // the floor is the bed, the boxes and balls pierce the surface
-    if (shot.sss) list.add(shot.sss == 2 ? ids.skinSssBall : ids.skinBall, {{1.9f, 0.5f, -0.2f}, rgba(255, 255, 255), {}, {1.0f, 1.0f, 1.0f}});
+    if (shot.sss) list.add(shot.sss == 3 ? ids.skinUnlitBall : shot.sss == 2 ? ids.skinSssBall : ids.skinBall, {{1.9f, 0.5f, -0.2f}, rgba(255, 255, 255), {}, {1.0f, 1.0f, 1.0f}});
     if (shot.glowTime >= 0.0f) list.add(ids.glowPulseBox, {{1.9f, 0.4f, -0.2f}, rgba(255, 255, 255), {}, {0.6f, 0.6f, 0.6f}});
     if (shot.distortion) {
         Distortion ring;

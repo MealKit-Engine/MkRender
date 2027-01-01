@@ -718,7 +718,7 @@ const KindInfo* findKind(const std::string& name) {
 }
 
 std::string materialFile(const std::string& material, std::string* name) {
-    for (const std::string mark : {".glb#", ".gltf#"}) {
+    for (const std::string mark : {".glb#", ".gltf#", ".vrm#"}) {
         const size_t at = material.find(mark);
         if (at == std::string::npos) continue;
         const size_t hash = at + mark.size() - 1;

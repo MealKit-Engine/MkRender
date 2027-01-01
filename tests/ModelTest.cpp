@@ -134,6 +134,24 @@ int main() {
         CHECK(smile.moves.size() == 4 && isNear(smile.moves[3].position, {0, 0, -1}));
     }
 
+    // A VRM 1.0: an expression of two shape keys comes first and the avatar is turned to look the way models do here. One material is unlit, the other MToon
+    const std::string face = gltf(R"([{"mesh":0},{"mesh":1}])", "[0,1]");
+    const auto avatar = [&](const std::string& vrm) {
+        std::string text = face;
+        text.insert(text.rfind('}'), R"(,"materials":[{"name":"a","extensions":{"KHR_materials_unlit":{}}},{"name":"b","pbrMetallicRoughness":{"metallicFactor":1},"extensions":{"KHR_materials_unlit":{},
+"VRMC_materials_mtoon":{"specVersion":"1.0","shadeColorFactor":[0.5,0.25,0.125]}}}],"extensions":{)" + vrm + "}");
+        for (const char* m : {"0", "1"}) text.replace(text.find(R"("indices":1,"targets")"), 11, std::string(R"("indices": 1,"material":)") + m);
+        return text;
+    };
+    CHECK(loadGltf(write("one.vrm", avatar(R"("VRMC_vrm":{"specVersion":"1.0","expressions":{"preset":{"happy":{"morphTargetBinds":[{"node":0,"index":0,"weight":0.5},{"node":0,"index":1,"weight":1}]},
+"sad":{"morphTargetBinds":[{"node":9,"index":0,"weight":1}]}}}})")), m, error));
+    CHECK(m.turned && m.shapeKeys.size() == 3 && m.shapeKeys[0].name == "happy" && m.shapeKeys[0].moves.size() == 4 && m.shapeKeys[1].name == "open" && isNear(m.boundsMin, {-1, 0, 0}));
+    if (m.shapeKeys.size() == 3 && m.shapeKeys[0].moves.size() == 4) CHECK(isNear(m.shapeKeys[0].moves[2].position, {0, 0.5f, 0.5f})); // z flipped, then turned
+    CHECK(m.materials.size() == 2 && (m.materials[0].features & kMaterialUnlit) && !(m.materials[1].features & kMaterialUnlit) && m.materials[1].metallic == 0.0f && m.mtoon[1].used && m.mtoon[1].shadeColor[1] == 0.25f);
+    CHECK(loadGltf(write("zero.vrm", avatar(R"("VRM":{"blendShapeMaster":{"blendShapeGroups":[{"name":"Joy","presetName":"joy","binds":[{"mesh":0,"index":0,"weight":100}]}]},
+"materialProperties":[{"shader":"VRM_USE_GLTFSHADER"},{"shader":"VRM/MToon","vectorProperties":{"_ShadeColor":[1,1,1,1]}}]})")), m, error));
+    CHECK(!m.turned && m.shapeKeys.size() == 3 && m.shapeKeys[0].name == "happy" && m.shapeKeys[0].moves.size() == 1 && isNear(m.boundsMax, {1, 1, 0}) && m.mtoon[1].shadeColor[0] == 1.0f);
+
     const std::string pieces = R"({"mesh":1,"extras":{"mealkit_piece":1}},{"translation":[3,0,0],"extras":{"a":"b","mealkit_piece": true},"children":[2]},{"mesh":1})";
     CHECK(loadGltf(write("alone.gltf", gltf("[" + pieces + "]", "[0,1]")), m, error));
     CHECK(m.pieceCount == 2 && m.pieces.vertices.size() == 8 && m.mesh.vertices.size() == 8 && m.shapeKeys.empty());

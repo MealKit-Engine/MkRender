@@ -21,7 +21,7 @@ struct Plan {
     std::string error;                // nothing can be imported
 };
 
-// .glb .gltf .png .hdr .cube .prefab
+// .glb .gltf .vrm .png .hdr .cube .prefab
 bool importable(const std::string& file);
 // Where that kind of file goes when no folder was chosen: models, textures, sky, lut, prefabs
 std::string homeFolder(const std::string& file);

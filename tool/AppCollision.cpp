@@ -113,7 +113,7 @@ void App::drawModelImport(const std::string& model, const ModelEntry& entry) {
             ImGui::EndCombo();
         }
         ImGui::SetItemTooltip("%s", tr("The model also plays the animations of these files. Their skeleton has the same joint names"));
-        dropAsset(add, {".glb", ".gltf"});
+        dropAsset(add, {".glb", ".gltf", ".vrm"});
         if (!add.empty() && add != model && std::find(s.animations.begin(), s.animations.end(), add) == s.animations.end()) s.animations.push_back(add), save = true;
         for (size_t i = 0; i < s.animations.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));

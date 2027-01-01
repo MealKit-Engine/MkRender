@@ -71,6 +71,8 @@ inline constexpr u32 kMaterialSubsurface = 512u;
 // shoreline foam. Implies kMaterialBlend (drawn with the translucent meshes, no shadow). Depth color and foam read the scene depth, so a scene with a water material keeps its
 // depth (no depth read on WebGPU: the color stays at a fixed mid depth and there is no foam). The style slots carry the water fields (Renderer.cpp toGpu)
 inline constexpr u32 kMaterialWater = 1024u;
+// Unlit by itself (glTF KHR_materials_unlit): base color and emissive as they are under every lighting model. Not on terrain
+inline constexpr u32 kMaterialUnlit = 4096u;
 
 // glTF PBR metallic-roughness range plus the style features. Colors are linear (shaders/Forward.hlsl Material, 64 bytes on the GPU)
 struct MaterialData {

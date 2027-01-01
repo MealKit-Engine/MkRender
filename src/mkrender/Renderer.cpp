@@ -262,7 +262,7 @@ struct MaterialGpu {
 };
 static_assert(sizeof(MaterialGpu) == 224);
 constexpr f32 kSolidAlpha = 0.98f, kBlendShadowAlpha = 0.5f; // Forward.hlsl
-constexpr u32 kTerrainLayers8 = 4096u; // Forward.hlsl: set by toGpu only, never by a host
+constexpr u32 kTerrainLayers8 = kMaterialUnlit; // Forward.hlsl: the bit means this on terrain, set by toGpu only
 
 // Pixel shader variants (LightingModel order, mkrender_shader LIGHTING_MODEL=n in CMakeLists.txt)
 const mkrhi::ShaderCode kLightingPS[kLightingModelCount] = {
@@ -1851,7 +1851,7 @@ MaterialGpu toGpu(const MaterialData& d) {
     g.normalScale = d.normalScale;
     const u32 textures[4] = {d.baseColorTexture, d.normalTexture, d.metallicRoughnessTexture, d.emissiveTexture};
     std::memcpy(g.textures, textures, sizeof(textures));
-    g.features = d.features & ~(kMaterialSurfaceVertex | kTerrainLayers8); // a host may use the first bit for its own flags (MealKit: noCollide)
+    g.features = d.features & ~(kMaterialSurfaceVertex | (d.features & kMaterialTerrain ? kTerrainLayers8 : 0u)); // a host may use the first bit for its own flags (MealKit: noCollide)
     // Without a glow there is nothing magic about it: glass, a veil. With one it stays the magic look, unless the host says otherwise
     if ((d.features & kMaterialBlend) && d.emissive[0] <= 0.0f && d.emissive[1] <= 0.0f && d.emissive[2] <= 0.0f) g.features |= kMaterialLitBlend;
     std::memcpy(g.outlineColor, d.outlineColor, sizeof(g.outlineColor));

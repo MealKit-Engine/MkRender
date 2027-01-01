@@ -53,7 +53,7 @@ std::vector<std::string> namedFiles(const std::string& bytes) {
 
 bool importable(const std::string& file) {
     const std::string e = extensionOf(file);
-    return e == ".glb" || e == ".gltf" || e == ".png" || e == ".hdr" || e == ".cube" || e == ".prefab";
+    return e == ".glb" || e == ".gltf" || e == ".vrm" || e == ".png" || e == ".hdr" || e == ".cube" || e == ".prefab";
 }
 
 std::string homeFolder(const std::string& file) {
@@ -70,7 +70,7 @@ Plan plan(const std::string& file, const std::string& assetsDir, const std::stri
     }
     const fs::path source = pathOf(file), assets = pathOf(assetsDir);
     const std::string extension = extensionOf(file);
-    const bool model = extension == ".gltf" || extension == ".glb";
+    const bool model = extension == ".gltf" || extension == ".glb" || extension == ".vrm";
     const std::vector<std::string> named = model ? namedFiles(bytes) : std::vector<std::string>{};
 
     std::string stem = utf8Of(source.stem()), into = folder;

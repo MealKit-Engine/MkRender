@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Anim.h"
+#include "Vrm.h"
 
 #include "mkrender/Mesh.h"
 
@@ -36,12 +37,14 @@ struct ModelData {
     std::vector<MaterialData> materials;  // texture fields = index into images until upload
     std::vector<std::string> materialNames;
     std::vector<std::string> gltfNames;   // the same as the file has them ("" without one): what the `material` field names, as in the engine
+    bool turned = false;                  // a VRM 1.0: turned to look the way models do here. Its animation files were not
+    std::vector<Mtoon> mtoon;             // per material: a VRM's toon values, not drawn yet
     std::vector<TextureImage> images;
     Vec3 boundsMin, boundsMax;
     std::vector<std::string> warnings;    // ignored glTF features, unreadable images
     Skeleton skeleton;                    // all its skins as one (empty: static model); mesh.skin has one entry per vertex then
     std::vector<AnimationClip> clips;     // its animations baked at 30 Hz
-    std::vector<ShapeKey> shapeKeys;
+    std::vector<ShapeKey> shapeKeys;      // a VRM's expressions first, each what its shape keys do together
     MeshData pieces;                      // what it breaks into (nodes with the extra mealkit_piece, like the engine): no part of mesh, unless it has nothing else
     std::vector<Vec3> pieceCenters;       // per vertex of pieces: the middle of its piece
     u32 pieceCount = 0;
@@ -49,6 +52,7 @@ struct ModelData {
 };
 
 // Static meshes of the default scene (or first) of a .gltf/.glb, flattened with node transforms, z flipped to left-handed.
+// A .vrm is a .glb: it loads the same.
 // Skins and animations are read like the engine's asset/ModelImport.cpp
 bool loadGltf(const std::string& path, ModelData& out, std::string& error);
 // The clips of a file for other models with its skeleton (ImportSettings::animations): mostly one without meshes, whose loadGltf fails

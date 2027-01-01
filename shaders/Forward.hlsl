@@ -36,6 +36,7 @@ static const uint kMaterialWater = 1024u;
 static const uint kMaterialWaterSheet = 8192u; // with kMaterialWater: WaterSurface.h's sheet, warped so its vertices are dense near the camera
 static const uint kMaterialLitBlend = 16384u; // kMaterialBlend shaded like the solid materials, not magic (Renderer.cpp toGpu sets it)
 static const uint kTerrainLayers8 = 4096u; // terrain with eight layers (Renderer.cpp toGpu)
+static const uint kMaterialUnlit = 4096u;  // the same bit on everything else
 
 struct Instance // 64 bytes (render::InstanceData)
 {
@@ -2040,6 +2041,8 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
 #endif
 
 #if LIGHTING_MODEL != 2
+    if (!terrain && (mat.features & kMaterialUnlit))
+        color = albedo + emissive;
     if (mat.features & kMaterialSubsurface)
         color += subsurfaceLight(mat, diffuse, frame.sunColor.rgb, n, l, shadow);
 #endif
@@ -2440,6 +2443,8 @@ float4 PSNormal(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         float3 albedo = input.albedo * mat.baseColor.rgb;
         if (mat.features & kMaterialTerrain)
             albedo *= terrainSurface(frame, mat, input).albedo;
+        else if (mat.features & kMaterialUnlit) // no light changes it
+            return float4(0.0, 0.0, 0.0, 1.0);
         else
             albedo *= sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1)).rgb;
         return float4(sqrt(saturate(albedo * (1.0 - metallic))), 1.0);

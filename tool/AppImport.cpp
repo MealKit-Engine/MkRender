@@ -7,7 +7,7 @@ namespace mkrender::tool {
 
 void App::openImportDialog() {
     if (m_assets.assetsDir().empty() || coeditBlocks("Importing assets")) return;
-    m_importDialog.openFiles(m_window, {{tr("Assets"), "glb;gltf;png;hdr;cube;prefab"}}, true);
+    m_importDialog.openFiles(m_window, {{tr("Assets"), "glb;gltf;vrm;png;hdr;cube;prefab"}}, true);
 }
 
 void App::queueImport(const std::string& file, const std::string& folder, const Vec3* place) {
@@ -36,9 +36,9 @@ void App::finishImport(bool keepBoth) {
     say(trn("Imported %s"), plan.main.c_str());
     for (const std::string& missing : plan.missing) say(trn("%s names a file that is not there: %s"), plan.main.c_str(), missing.c_str());
     const std::string ext = lower(utf8Of(pathOf(plan.main).extension()));
-    if (ext == ".glb" || ext == ".gltf") m_lookModel = plan.main;
+    if (ext == ".glb" || ext == ".gltf" || ext == ".vrm") m_lookModel = plan.main;
     m_shell.dock.show("Assets");
-    if (next.place && (ext == ".glb" || ext == ".gltf" || ext == ".png" || ext == ".prefab")) placeAsset(plan.main, next.at);
+    if (next.place && (ext == ".glb" || ext == ".gltf" || ext == ".vrm" || ext == ".png" || ext == ".prefab")) placeAsset(plan.main, next.at);
 }
 
 // Every frame: the dialog's answer, then one file at a time; a name that is taken is asked about

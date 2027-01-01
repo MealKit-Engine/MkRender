@@ -292,7 +292,7 @@ const ModelEntry& Assets::model(const std::string& path) {
         std::string error;
         std::vector<std::string> problems;
         if (!entry.skinned()) problems.push_back("for models with a skeleton (ignored)");
-        else if (loadAnimations(resolve(file), clips, error)) shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems);
+        else if (loadAnimations(resolve(file), clips, error)) shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems, data.turned);
         else problems.push_back(error);
         for (const std::string& p : problems) entry.warnings.push_back(file + ": " + p);
     }
@@ -1017,7 +1017,8 @@ const std::vector<std::string>& Assets::modelFiles() {
     if (!m_scanned) {
         m_scanned = true;
         m_modelFiles = files(".glb");
-        for (const std::string& f : files(".gltf")) m_modelFiles.push_back(f);
+        for (const char* more : {".gltf", ".vrm"})
+            for (const std::string& f : files(more)) m_modelFiles.push_back(f);
         std::sort(m_modelFiles.begin(), m_modelFiles.end());
     }
     return m_modelFiles;

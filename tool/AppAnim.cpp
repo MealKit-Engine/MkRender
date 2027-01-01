@@ -138,7 +138,7 @@ void App::drawAnimHold(const ModelEntry& model) {
             if (lower(file).find(lower(search)) != std::string::npos && ImGui::Selectable(file.c_str(), file == m_anim.holdModel)) m_anim.holdModel = file;
         ImGui::EndCombo();
     }
-    dropAsset(m_anim.holdModel, {".glb", ".gltf"});
+    dropAsset(m_anim.holdModel, {".glb", ".gltf", ".vrm"});
     if (!m_anim.holdModel.empty()) {
         const ModelEntry& held = m_assets.model(m_anim.holdModel);
         if (!held.ok) ImGui::TextColored(mkkit::danger(), "%s", held.error.c_str());
@@ -590,7 +590,7 @@ void App::drawNewCutscene() {
         std::error_code ec;
         for (std::filesystem::recursive_directory_iterator it(assets, ec), end; !ec && it != end; it.increment(ec)) {
             const std::filesystem::path extension = it->path().extension();
-            if (extension != ".glb" && extension != ".gltf") continue;
+            if (extension != ".glb" && extension != ".gltf" && extension != ".vrm") continue;
             const std::string file = utf8Of(it->path().lexically_relative(assets).generic_u8string());
             if (file.find(' ') == std::string::npos) m_newCut.files.push_back(file); // a cutscene file's values have no spaces
         }

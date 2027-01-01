@@ -4,7 +4,7 @@ name MkRender
 exe MkRender
 version @MKRENDER_VERSION@
 protocol 1
-opens .scene .gltf .glb
+opens .scene .gltf .glb .vrm
 writes .scene .prefab
 checks 1
 references 1

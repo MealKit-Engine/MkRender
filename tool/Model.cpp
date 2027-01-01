@@ -579,6 +579,36 @@ void applyMaterialExtras(const char* json, MaterialData& material, std::vector<s
     }
 }
 
+// Where a texture reads the vertices' coordinates: which set, and its place on them (KHR_texture_transform: scaled, turned, moved)
+struct TexturePlace {
+    cgltf_int set = 0;
+    f32 x[3] = {1, 0, 0}, y[3] = {0, 1, 0};
+    explicit TexturePlace(const cgltf_texture_view* view) {
+        if (!view) return;
+        set = view->texcoord;
+        if (!view->has_transform) return;
+        const cgltf_texture_transform& t = view->transform;
+        if (t.has_texcoord) set = t.texcoord;
+        const f32 c = std::cos(t.rotation), s = std::sin(t.rotation);
+        x[0] = c * t.scale[0], x[1] = -s * t.scale[1], x[2] = t.offset[0];
+        y[0] = s * t.scale[0], y[1] = c * t.scale[1], y[2] = t.offset[1];
+    }
+    bool same(const TexturePlace& o) const {
+        for (int i = 0; i < 3; ++i)
+            if (std::fabs(x[i] - o.x[i]) > 1e-5f || std::fabs(y[i] - o.y[i]) > 1e-5f) return false;
+        return set == o.set;
+    }
+};
+
+// A vertex has one pair of texture coordinates: those of the base color, or of the first texture there is without one
+const cgltf_texture_view* leadingTexture(const cgltf_material* m) {
+    if (!m) return nullptr;
+    for (const cgltf_texture_view* v : {&m->pbr_metallic_roughness.base_color_texture, &m->normal_texture, &m->emissive_texture,
+                                        &m->pbr_metallic_roughness.metallic_roughness_texture, &m->occlusion_texture})
+        if (v->texture) return v;
+    return nullptr;
+}
+
 struct Loader {
     ModelData& out;
     std::string path;
@@ -589,6 +619,8 @@ struct Loader {
     i32 rigidJoint = 0;              // joint of the node being read (primitives without joints follow it)
     MeshData* target = nullptr;      // out.mesh, or out.pieces while a piece is read
     u32 textureSize = 0;             // the model's import setting
+    const cgltf_data* data = nullptr;
+    VrmSource vrm;
 
     u16 material(const cgltf_material* m) {
         for (size_t i = 0; i < materials.size(); ++i)
@@ -597,7 +629,8 @@ struct Loader {
         return static_cast<u16>(materials.size() - 1);
     }
 
-    void primitive(const cgltf_primitive& prim, const cgltf_mesh& owner, const f32 m[16]) {
+    void primitive(const cgltf_primitive& prim, const cgltf_node& from, const f32 m[16]) {
+        const TexturePlace place(leadingTexture(prim.material));
         if (prim.type != cgltf_primitive_type_triangles) return;
         const cgltf_accessor *positions = nullptr, *normals = nullptr, *colors = nullptr, *texcoords = nullptr;
         const cgltf_accessor *jointsAttr = nullptr, *weightsAttr = nullptr;
@@ -606,12 +639,13 @@ struct Loader {
             if (a.type == cgltf_attribute_type_position) positions = a.data;
             else if (a.type == cgltf_attribute_type_normal) normals = a.data;
             else if (a.type == cgltf_attribute_type_color && a.index == 0) colors = a.data;
-            else if (a.type == cgltf_attribute_type_texcoord && a.index == 0) texcoords = a.data;
+            else if (a.type == cgltf_attribute_type_texcoord && a.index == place.set) texcoords = a.data;
             else if (a.type == cgltf_attribute_type_joints && a.index == 0) jointsAttr = a.data;
             else if (a.type == cgltf_attribute_type_weights && a.index == 0) weightsAttr = a.data;
         }
         if (!positions) return;
         const u16 mat = material(prim.material);
+        if (prim.material && vrm.materials[static_cast<size_t>(prim.material - data->materials)].mtoon.used) colors = nullptr; // MToon doesn't read them
         // Column-major matrix; a negative determinant mirrors, so the winding flips once more
         const f32 det = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]);
         MeshData& mesh = *target;
@@ -632,7 +666,7 @@ struct Loader {
             v.position = {wp.x, wp.y, -wp.z};
             v.normal = {wn.x, wn.y, -wn.z};
             v.color = encodeColor(c);
-            v.uv = packHalf2(t[0], t[1]);
+            v.uv = packHalf2(place.x[0] * t[0] + place.x[1] * t[1] + place.x[2], place.y[0] * t[0] + place.y[1] * t[1] + place.y[2]);
             v.material = mat;
             mesh.vertices.push_back(v);
             if (skin && target == &out.mesh) {
@@ -673,8 +707,37 @@ struct Loader {
             }
             for (size_t v = base; v < mesh.vertices.size(); ++v) mesh.vertices[v].normal = normalize(mesh.vertices[v].normal);
         }
-        if (target == &out.mesh)
-            for (cgltf_size t = 0; t < prim.targets_count; ++t) shapeKey(prim.targets[t], owner, t, m, base, positions->count);
+        if (target != &out.mesh) return;
+        for (size_t e = 0; e < vrm.expressions.size(); ++e) { // the first shape keys: all that one moves, added up
+            std::vector<ShapeKey::Move> sum(positions->count);
+            bool any = false;
+            for (const VrmSource::Bind& b : vrm.expressions[e].binds) {
+                const bool here = b.node >= 0 ? static_cast<cgltf_size>(b.node) < data->nodes_count && &data->nodes[b.node] == &from
+                                              : static_cast<cgltf_size>(b.mesh) < data->meshes_count && &data->meshes[b.mesh] == from.mesh;
+                if (here && b.target < prim.targets_count && b.weight > 0.0f) addMoves(prim.targets[b.target], m, b.weight, sum), any = true;
+            }
+            if (any) keepMoves(sum, base, out.shapeKeys[e]);
+        }
+        for (cgltf_size t = 0; t < prim.targets_count; ++t) shapeKey(prim.targets[t], *from.mesh, t, m, base, positions->count);
+    }
+
+    // How far a morph target moves each vertex: the node's matrix without its place, z flipped like the vertices
+    static void addMoves(const cgltf_morph_target& from, const f32 m[16], f32 weight, std::vector<ShapeKey::Move>& sum) {
+        for (cgltf_size a = 0; a < from.attributes_count; ++a) {
+            const cgltf_attribute& attribute = from.attributes[a];
+            if ((attribute.type != cgltf_attribute_type_position && attribute.type != cgltf_attribute_type_normal) || attribute.data->count != sum.size()) continue;
+            std::vector<f32> v(sum.size() * 3);
+            if (cgltf_accessor_unpack_floats(attribute.data, v.data(), v.size()) != v.size()) continue;
+            for (size_t i = 0; i < sum.size(); ++i) {
+                const f32* p = &v[i * 3];
+                (attribute.type == cgltf_attribute_type_position ? sum[i].position : sum[i].normal) +=
+                    Vec3{m[0] * p[0] + m[4] * p[1] + m[8] * p[2], m[1] * p[0] + m[5] * p[1] + m[9] * p[2], -(m[2] * p[0] + m[6] * p[1] + m[10] * p[2])} * weight;
+            }
+        }
+    }
+    static void keepMoves(const std::vector<ShapeKey::Move>& sum, u32 base, ShapeKey& key) {
+        for (size_t i = 0; i < sum.size(); ++i)
+            if (dot(sum[i].position, sum[i].position) > 1e-12f) key.moves.push_back({base + static_cast<u32>(i), sum[i].position, sum[i].normal});
     }
 
     void shapeKey(const cgltf_morph_target& from, const cgltf_mesh& owner, cgltf_size index, const f32 m[16], u32 base, cgltf_size count) {
@@ -685,21 +748,10 @@ struct Loader {
             key->name = name;
             if (index < owner.weights_count) key->rest = owner.weights[index];
         }
-        std::vector<f32> position, normal;
-        for (cgltf_size a = 0; a < from.attributes_count; ++a) {
-            const cgltf_attribute& attribute = from.attributes[a];
-            std::vector<f32>* into = attribute.type == cgltf_attribute_type_position ? &position : attribute.type == cgltf_attribute_type_normal ? &normal : nullptr;
-            if (!into || attribute.data->count != count) continue;
-            into->resize(count * 3);
-            if (cgltf_accessor_unpack_floats(attribute.data, into->data(), into->size()) != into->size()) into->clear();
-        }
-        const auto turned = [&](const std::vector<f32>& v, cgltf_size i) { // the node's matrix without its place, z flipped like the vertices
-            if (v.empty()) return Vec3{};
-            const f32 *p = &v[i * 3];
-            return Vec3{m[0] * p[0] + m[4] * p[1] + m[8] * p[2], m[1] * p[0] + m[5] * p[1] + m[9] * p[2], -(m[2] * p[0] + m[6] * p[1] + m[10] * p[2])};
-        };
-        for (cgltf_size i = 0; i < count; ++i)
-            if (const Vec3 move = turned(position, i); dot(move, move) > 1e-12f) key->moves.push_back({base + static_cast<u32>(i), move, turned(normal, i)});
+        if (static_cast<size_t>(key - out.shapeKeys.begin()) < vrm.expressions.size()) return; // the expression of that name has it
+        std::vector<ShapeKey::Move> sum(count);
+        addMoves(from, m, 1.0f, sum);
+        keepMoves(sum, base, *key);
     }
 
     // Blender's object property mealkit_piece, any number but 0 (engine asset/ModelImport.cpp isPiece)
@@ -742,7 +794,7 @@ struct Loader {
                 world[0] = world[5] = world[10] = world[15] = 1.0f;
             }
             rigidJoint = skin ? skin->jointOf(n) : 0;
-            for (cgltf_size i = 0; i < n->mesh->primitives_count; ++i) primitive(n->mesh->primitives[i], *n->mesh, world);
+            for (cgltf_size i = 0; i < n->mesh->primitives_count; ++i) primitive(n->mesh->primitives[i], *n, world);
         }
         for (cgltf_size i = 0; i < n->children_count; ++i) node(n->children[i]);
     }
@@ -821,6 +873,15 @@ struct Loader {
         if (m.has_pbr_specular_glossiness) warn("specular-glossiness");
         if (m.has_transmission || m.has_diffuse_transmission || m.has_volume) warn("transmission");
         if (m.has_sheen) warn("sheen");
+        for (const std::string& what : vrm.materials[static_cast<size_t>(&m - data->materials)].ignored) out.warnings.push_back("material " + name + ": " + what);
+    }
+
+    // Like texture(), but a vertex has one place on its pictures: the base color's
+    u32 placed(const cgltf_material& m, const cgltf_texture_view& view, u8 usage, const char* what) {
+        if (!view.texture || TexturePlace(&view).same(TexturePlace(leadingTexture(&m)))) return texture(view, usage);
+        out.warnings.push_back(std::string("material ") + (m.name ? m.name : "?") + ": the " + what +
+                               " texture has a place or texture coordinates of its own, other than the material's first one (left out)");
+        return kNoTexture;
     }
 };
 
@@ -849,6 +910,29 @@ void scaleLengths(ModelData& model, f32 s) {
     for (int i = 0; i < 3; ++i) model.skeleton.root.m[3][i] *= s;
     for (AnimationClip& c : model.clips)
         for (JointPose& pose : c.poses) pose.translation = pose.translation * s;
+}
+
+// Half a turn about y for a VRM 1.0, which looks the other way than every model here (the engine's ModelImport.cpp turnAround)
+void turnAround(ModelData& model) {
+    const auto turn = [](Vec3& v) { v = {-v.x, v.y, -v.z}; };
+    const auto turnMatrix = [](Mat4& m) {
+        for (int i = 0; i < 4; ++i)
+            for (int k = 0; k < 4; ++k)
+                if ((i + k) % 2) m.m[i][k] = -m.m[i][k];
+    };
+    const auto turnPose = [&](JointPose& p) {
+        turn(p.translation);
+        p.rotation = {-p.rotation.x, p.rotation.y, -p.rotation.z, p.rotation.w};
+    };
+    for (MeshData* mesh : {&model.mesh, &model.pieces})
+        for (Vertex& v : mesh->vertices) turn(v.position), turn(v.normal);
+    for (Vec3& c : model.pieceCenters) turn(c);
+    for (ShapeKey& k : model.shapeKeys)
+        for (ShapeKey::Move& move : k.moves) turn(move.position), turn(move.normal);
+    for (Skeleton::Joint& j : model.skeleton.joints) turnPose(j.rest), turnMatrix(j.inverseBind);
+    turnMatrix(model.skeleton.root);
+    for (AnimationClip& c : model.clips)
+        for (JointPose& pose : c.poses) turnPose(pose);
 }
 
 } // namespace
@@ -904,7 +988,10 @@ bool loadAnimations(const std::string& path, AnimationFile& out, std::string& er
         if (data) cgltf_free(data);
         return false;
     }
+    VrmSource vrm;
+    readVrm(*data, vrm);
     const bool found = importClips(*data, out); // as written, so a scale of the file's own (a character) has nothing to undo
+    out.turned = vrm.version == 2;
     cgltf_free(data);
     if (!found) error = "no animations";
     return found;
@@ -929,6 +1016,10 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
     Loader loader{out, path, {}, {}};
     loader.textureSize = settings.textureSize;
     loader.target = &out.mesh;
+    loader.data = data;
+    readVrm(*data, loader.vrm);
+    out.warnings.insert(out.warnings.end(), loader.vrm.problems.begin(), loader.vrm.problems.end());
+    for (const VrmSource::Expression& e : loader.vrm.expressions) out.shapeKeys.push_back({e.name, 0.0f, {}});
     SkinState skinState;
     if (data->skins_count) {
         std::string why;
@@ -954,6 +1045,7 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
     for (const cgltf_material* m : loader.materials) {
         out.gltfNames.push_back(m && m->name ? m->name : "");
         MaterialData md;
+        Mtoon toon;
         std::string name = "(default)";
         if (m) {
             loader.warnUnsupported(*m);
@@ -963,16 +1055,16 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
                 std::memcpy(md.baseColor, pbr.base_color_factor, sizeof(md.baseColor));
                 md.metallic = pbr.metallic_factor;
                 md.roughness = pbr.roughness_factor;
-                md.baseColorTexture = loader.texture(pbr.base_color_texture, 0);
-                md.metallicRoughnessTexture = loader.texture(pbr.metallic_roughness_texture, 1);
+                md.baseColorTexture = loader.placed(*m, pbr.base_color_texture, 0, "base color");
+                md.metallicRoughnessTexture = loader.placed(*m, pbr.metallic_roughness_texture, 1, "metallic-roughness");
             }
             std::memcpy(md.emissive, m->emissive_factor, sizeof(md.emissive));
             if (m->has_emissive_strength)
                 for (f32& e : md.emissive) e *= m->emissive_strength.emissive_strength;
-            md.emissiveTexture = loader.texture(m->emissive_texture, 0);
-            md.normalTexture = loader.texture(m->normal_texture, 2);
+            md.emissiveTexture = loader.placed(*m, m->emissive_texture, 0, "emissive");
+            md.normalTexture = loader.placed(*m, m->normal_texture, 2, "normal");
             md.normalScale = m->normal_texture.scale;
-            md.occlusionTexture = loader.texture(m->occlusion_texture, 1); // linear data, like metallicRoughness
+            md.occlusionTexture = loader.placed(*m, m->occlusion_texture, 1, "occlusion"); // linear data, like metallicRoughness
             if (m->occlusion_texture.texture) md.occlusionStrength = m->occlusion_texture.scale;
             if (m->has_clearcoat) {
                 md.clearcoat = m->clearcoat.clearcoat_factor;
@@ -981,11 +1073,19 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
             if (m->alpha_mode == cgltf_alpha_mode_mask) md.alphaCutoff = std::max(m->alpha_cutoff, 1e-3f);
             if (m->alpha_mode == cgltf_alpha_mode_blend) md.features |= kMaterialBlend;
             if (m->double_sided) md.features |= kMaterialDoubleSided;
+            if (m->unlit) md.features |= kMaterialUnlit;
+            if (const VrmSource::Material& v = loader.vrm.materials[static_cast<size_t>(m - data->materials)]; v.mtoon.used) {
+                toon = v.mtoon;
+                cgltf_texture_view shade{};
+                if (v.shade >= 0) shade.texture = &data->textures[v.shade];
+                toon.shadeTexture = loader.texture(shade, 0);
+            }
             std::vector<std::string> problems;
             applyMaterialExtras(m->extras.data, md, problems);
             for (const std::string& p : problems) out.warnings.push_back("material " + name + ": " + p);
         }
         out.materials.push_back(md);
+        out.mtoon.push_back(toon);
         out.materialNames.push_back(name);
     }
     cgltf_free(data);
@@ -994,6 +1094,10 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
         error = loadAnimations(path, clips, error) ? "only animations, no mesh: add it to a model under Animation files in the Inspector" : "no triangle meshes";
         return false;
     }
+    for (size_t e = loader.vrm.expressions.size(); e-- > 0;)
+        if (out.shapeKeys[e].moves.empty()) out.shapeKeys.erase(out.shapeKeys.begin() + static_cast<std::ptrdiff_t>(e));
+    out.turned = loader.vrm.version == 2;
+    if (out.turned) turnAround(out);
     if (settings.scale != 1.0f) scaleLengths(out, settings.scale);
     computeBounds(out);
     return true;

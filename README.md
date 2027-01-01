@@ -164,7 +164,7 @@ Rendering parts like the engine: the sky HDRI (baked once into the project's `bu
 Without a project it starts on the suite's recent projects and [Open folder...]. The project menu at the right of the menu bar switches projects (an unsaved scene is asked about first) and opens this one in the editor or another tool. The status bar at the bottom shows unsaved work, unreadable scene lines and models, the scene, the selection, and the graphics backend.
 
 ```
-MkRender [--project <folder>] [--file <.scene|.gltf|.glb>] [--select <id>] [--lighting pbr|toon|unlit]
+MkRender [--project <folder>] [--file <.scene|.gltf|.glb|.vrm>] [--select <id>] [--lighting pbr|toon|unlit]
          [--debug-layer] [--frames N --capture out.png [--click x,y] [--press key]] [--bake-probes] [--grading-capture] [--editor-play] [--window <name>] [--version]
          [--coedit-host <port> | --coedit-lan <port> | --coedit-join <host:port> [--coedit-token <text>]]   # co-edit session, below
          (test and screen-check options: --view-mode, --pixel, --window-rect x,y,w,h, --no-present, --script <file>, --check-edits)
@@ -187,7 +187,7 @@ Playing goes through the project's running MkEditor (MealKit-Contract "Scene ser
 
 **Co-edit**: two or more MkRender windows can edit one scene at the same time (`tool/CoeditLink.*`, `tool/CoeditApp.cpp`; the ops, ordering server and wire format are MealKit-Contract "Co-edit ops" and "Co-edit session"). One window hosts (`--coedit-host <port>`, this computer only; `--coedit-lan <port>` for other computers, with a room token) and the others join (`--coedit-join <host:port> [--coedit-token <text>]`), or use the dialog in the window. Windows must be the same MkRender version with the same object kinds. A joiner whose connection breaks keeps editing and reconnects. One that joins late gets the painted heightmaps, splat maps and scatter layers as they are now, however long the session has been going. After 5 wrong room tokens a computer has to wait a minute. `mkcoedit_server` (MealKit-Contract) hosts without a window and saves the scene, the painted files and the tables. The end-to-end scripts are `tests/coedit_e2e*.py`; `--script <file>` drives a window for them.
 
-A `.gltf`/`.glb` opens in a new unsaved scene as one decoration. The build writes `mealkit-tool.txt` next to the exe (`opens .scene .gltf .glb`), so MkEditor lists MkRender in its [Tools] menu when that folder is in `%LOCALAPPDATA%\MealKit\tools\render\` or given with `--tool-path`; the editor starts tools with `--project <folder> --file <file>`.
+A `.gltf`/`.glb`/`.vrm` opens in a new unsaved scene as one decoration. The build writes `mealkit-tool.txt` next to the exe (`opens .scene .gltf .glb .vrm`), so MkEditor lists MkRender in its [Tools] menu when that folder is in `%LOCALAPPDATA%\MealKit\tools\render\` or given with `--tool-path`; the editor starts tools with `--project <folder> --file <file>`.
 
 ## Building
 

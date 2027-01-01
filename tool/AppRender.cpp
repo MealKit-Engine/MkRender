@@ -713,6 +713,7 @@ void App::addScene(DrawList& list) {
                 inst.scale = w.scale;
                 list.addSkinned(m.mesh, inst, palette.data(), static_cast<u32>(palette.size()));
                 addHeldModel(list, e, m); // m_pose is what was just drawn
+                addHeldLines(list, e, m);
                 addAttachedTrails(list, e, m);
                 continue;
             }
@@ -770,6 +771,9 @@ void App::frame(f64 dt) {
         const bool assetsDocked = assets && assets->DockId != 0; // layouts saved before the Assets window existed
         if (!ImGui::DockBuilderGetNode(dockspace) || !ImGui::FindWindowSettingsByID(ImHashStr("###Hierarchy")) || !assetsDocked)
             layoutDocks(dockspace);
+        // Saved by a run that only showed the start screen: no tab was ever picked, and the last to appear would be in front
+        else if (const ImGuiWindowSettings* inspector = ImGui::FindWindowSettingsByID(ImHashStr("###Inspector")); inspector && inspector->DockId)
+            if (const ImGuiDockNode* node = ImGui::DockBuilderGetNode(inspector->DockId); node && !node->SelectedTabId) m_frontTabs = 3;
     }
     coeditFrame();
     drawMenu();

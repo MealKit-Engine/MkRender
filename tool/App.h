@@ -472,7 +472,11 @@ private:
     void holdMoved(bool done);                  // the offset or rotation was changed: the saved point shown there follows, and its file when done
     void addWeaponTrail(const std::string& model); // points at the base and the tip of the held model, and a trail between them
     void addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model); // after e's pose is in m_pose
-    // Effects and weapon trails at attach points (AppEffects.cpp)
+    void holdInGame(const std::string& model);  // what is held now as a `hold` line of the model, at its attach point (made when there is none)
+    void addModelAt(DrawList& list, const ModelEntry& model, const Transform& at, Vec3 scale); // in its rest pose
+    // Effects, weapon trails and held models at attach points (AppEffects.cpp)
+    void addHeldLines(DrawList& list, const Entity& e, const ModelEntry& model); // the saved `hold` lines; after e's pose is in m_pose
+    bool drawAttachedLines(ImportSettings& settings, bool held);                // the list of held models, or of the others; true: changed
     void drawAnimEffects(const std::string& model);                                   // the list, saved with the model
     void drawEffectMarks(const Entity& e, const ModelEntry& model);                   // where particle effects play now
     void addAttachedTrails(DrawList& list, const Entity& e, const ModelEntry& model); // of the Animation window's moment
@@ -490,7 +494,7 @@ private:
         char name[64] = "";      // of the picked or the next event
         std::vector<AnimFileEvent> clipEvents; // of the window's state, while it shows a clip
         bool states = false, joints = false; // the state preview instead of a clip; joints drawn on the posed character
-        std::string holdJoint, holdModel; // the preview of a model held at a joint; the model held is never saved
+        std::string holdJoint, holdModel; // the preview of a model held at a joint (holdInGame saves it)
         Vec3 holdOffset, holdTurn;        // from the joint: meters and degrees
         char attachName[48] = "";         // the attach point being edited
         i32 holdIndex = -1;               // of holdJoint, for joints of the same name

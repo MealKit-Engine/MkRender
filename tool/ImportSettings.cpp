@@ -74,7 +74,7 @@ std::string colorText(u32 c) {
 // As the engine reads it (asset/CollisionImport.cpp); a line it would refuse is kept as written
 bool readEffect(const std::vector<std::string>& w, ImportEffect& out) {
     const bool trail = w[0] == "trail";
-    if (!trail && w[0] != "effect") return false;
+    if (!trail && w[0] != "effect" && w[0] != "hold") return false;
     if (w.size() < (trail ? 5u : 3u)) return false;
     size_t at = 3;
     if (trail) {
@@ -83,7 +83,7 @@ bool readEffect(const std::vector<std::string>& w, ImportEffect& out) {
         out.colorEnd = out.color & 0x00FFFFFFu;
         at = w.size() > 5 && color(w[5], out.colorEnd) ? 6 : 5;
     } else {
-        out.effect = w[1], out.point = w[2];
+        (w[0] == "hold" ? out.model : out.effect) = w[1], out.point = w[2];
     }
     for (; at < w.size(); ++at) {
         if (w[at] == "stay") out.stay = true;
@@ -211,7 +211,7 @@ std::string importText(const ImportSettings& s) {
             if (e.add) body += " add";
             if (!e.picture.empty() && e.picture.find(' ') == std::string::npos) body += " picture " + e.picture;
         } else {
-            body += "effect " + e.effect + " " + e.point;
+            body += (e.model.empty() ? "effect " + e.effect : "hold " + e.model) + " " + e.point;
         }
         if (!e.on.empty()) body += " on " + e.on;
         if (!e.on.empty() && !e.off.empty()) body += " off " + e.off;

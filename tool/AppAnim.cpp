@@ -596,8 +596,10 @@ void App::drawAnimation() {
     ImGui::Checkbox(tr("Joints"), &m_anim.joints);
     drawAnimBones(e->model, *model);
     drawAnimHold(*model);
+    drawAnimEffects(e->model);
     if (m_anim.states) {
         drawAnimStates(*model);
+        drawEffectMarks(*e, *model);
         if (m_anim.joints || !m_anim.holdJoint.empty()) drawAnimJoints(*e, *model);
         ImGui::End();
         return;
@@ -669,6 +671,7 @@ void App::drawAnimation() {
     if (!use && !uses.empty()) use = &uses.front(), m_anim.state = use->label, m_anim.event = -1;
 
     const ImVec2 row(left, top + ruler);
+    m_anim.clipEvents = use ? parsed[use->file][use->state].events : std::vector<AnimFileEvent>{};
     const bool editable = use && !m_coedit.joined();
     std::string changed; // the file's new text, written after the track is drawn
     if (use) {
@@ -729,6 +732,7 @@ void App::drawAnimation() {
             if (writeAnimFile(before.path, changed)) m_animUndo.push_back(before);
         }
     }
+    drawEffectMarks(*e, *model);
     if (m_anim.joints || !m_anim.holdJoint.empty()) drawAnimJoints(*e, *model);
     ImGui::End();
 }

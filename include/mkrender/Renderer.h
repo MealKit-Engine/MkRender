@@ -160,6 +160,7 @@ inline constexpr u32 kLookMultiply = 2u; // darkens what is behind by its color 
 inline constexpr u32 kLookLit = 4u;      // lit by the sun (with its shadow), the sky and the point lights
 inline constexpr u32 kLookSegment = 8u;  // a piece of a ribbon: soft across only, and its ends turn with the path so that pieces meet
 inline constexpr u32 kLookFlat = 16u;    // a square lying across `axis` (0: up, flat on the ground), turned by `rotation` in that plane
+inline constexpr u32 kLookSheet = 32u;   // with kLookSegment: a piece of a sheet that lies in the world (a weapon trail, Trail.h): rotation and frameMix are packDirection of its edges
 inline constexpr u32 kMaxParticleLooksPerFrame = 32768; // beyond this, from the front (upload ring 3 MB)
 
 // GPU particles: one emitter whose particles live in a buffer of the graphics card and are moved there (shaders/GpuParticles.hlsl), for counts the CPU

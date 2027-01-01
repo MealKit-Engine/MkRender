@@ -422,6 +422,35 @@ void AnimPreview::go(const std::vector<AnimFileState>& states, size_t to) {
     fade = fadeSeconds > 0.0f ? reached : 1.0f;
 }
 
+bool AnimPreview::rewind(const std::vector<AnimFileState>& states, const std::vector<AnimationClip>& clips, float seconds) {
+    if (state >= states.size()) return false;
+    fade = 1.0f;
+    AnimFileState open = states[state]; // its phase as it is, not wrapped or held
+    open.loop = false;
+    phase = advanced(open, clips, x, y, phase, -seconds);
+    if (phase >= 0.0f) return true;
+    if (!states[state].loop) return false;
+    phase -= std::floor(phase);
+    return true;
+}
+
+bool animEventOn(const std::vector<AnimEventsAt>& states, std::string_view on, std::string_view off) {
+    if (on.empty()) return true;
+    const auto last = [](const AnimEventsAt& s, std::string_view name) { // in cycles, -2: never
+        float found = -2.0f;
+        for (const AnimFileEvent& e : *s.events) {
+            if (e.name != name) continue;
+            if (e.at <= s.phase && (s.loop || e.at > 0.0f)) found = std::max(found, e.at);
+            else if (s.loop) found = std::max(found, e.at - 1.0f);
+        }
+        return found;
+    };
+    return std::any_of(states.begin(), states.end(), [&](const AnimEventsAt& s) {
+        const float began = s.events ? last(s, on) : -2.0f;
+        return began > -2.0f && (off.empty() || last(s, off) < began);
+    });
+}
+
 void AnimPreview::advance(const std::vector<AnimFileState>& states, const std::vector<AnimationClip>& clips, const std::map<std::string, float>& params,
                           float dt) {
     if (state >= states.size()) return;

@@ -34,6 +34,7 @@ static const uint kLookMultiply = 2u;
 static const uint kLookLit = 4u;
 static const uint kLookSegment = 8u; // part of a ribbon or a beam
 static const uint kLookFlat = 16u;   // a square across the axis
+static const uint kLookSheet = 32u;  // a segment whose packed directions are its two edges: it lies in the world instead of facing the camera
 
 // pc (Forward.hlsl): instanceOffset = the Look array, paletteOffset = first look of the draw, lightOffset = the point lights' light per look (12
 // bytes, for lit ones; ~0 = none), debugView = scene depth (g_textures index, 0 = not readable this draw), highlight = 1: the overdraw view
@@ -111,6 +112,8 @@ LookVSOutput lookVertex(Look p, uint vertexId, float3 light)
         right = cross(along, normalize(f.cameraPos.xyz - end));
         float len = length(right);
         right = len > 1e-6 ? right / len : float3(1, 0, 0);
+        if (p.flags & kLookSheet)
+            right = along;
         world = end + right * (c.x * 0.5 * (c.y < 0.0 ? p.size : p.sizeEnd));
         up = normalize(up + 1e-9);
     }

@@ -2647,6 +2647,93 @@ int main(int argc, char** argv) {
         }
         writePng(outDir / "hdr_codes.png", codes), writePng(outDir / "hdr_sdr.png", sdr);
     }
+    if (only.empty() || std::find(only.begin(), only.end(), "neutral") != only.end()) {
+        // The neutral curve, without reference images: against the same picture with tone mapping off
+        Shot toon{.name = "neutral", .lighting = LightingModel::Toon, .sprites = false};
+        const CaptureFn keep = [](const Image& image, void* user) { *static_cast<Image*>(user) = image; };
+        renderer.setLightingModel(LightingModel::Toon);
+        PostOptions quiet;
+        quiet.antiAliasing = false;
+        auto draw = [&](bool tone, f32 bloom, const PostOptions& options, bool codes = false) {
+            Image picture;
+            renderer.setPostOptions(options);
+            for (int frame = 0; frame < kFrames; ++frame) {
+                pumpMessages(window);
+                list.clear();
+                fill(list, ids, toon);
+                if (frame == kFrames - 1) codes ? renderer.requestDisplayCapture(keep, &picture) : renderer.requestCapture(keep, &picture);
+                FrameParams f = frameFor(toon, lights);
+                f.post.toneMapping = tone;
+                f.post.neutral = true; // means nothing without tone mapping
+                f.post.bloomIntensity = bloom;
+                f.post.bloomThreshold = 1.5f;
+                if (!renderer.beginFrame(f)) continue;
+                list.submit(renderer);
+                renderer.beginOverlay();
+                renderer.endFrame();
+            }
+            renderer.waitIdle();
+            picture.rgba.resize(static_cast<size_t>(kWidth) * kHeight * 4);
+            return picture;
+        };
+        auto check = [&](bool ok, const char* what, f64 got) {
+            std::printf("%s neutral: %s (%.2f)\n", ok ? "OK  " : "FAIL", what, got);
+            failures += ok ? 0 : 1;
+        };
+        auto brightest = [](const Image& image, size_t i) { return std::max({image.rgba[i], image.rgba[i + 1], image.rgba[i + 2]}); };
+        // The largest difference where `off` is under white, and how many pixels are over it
+        auto apart = [&](const Image& off, const Image& other, size_t& over) {
+            int worst = 0;
+            over = 0;
+            for (size_t i = 0; i < off.rgba.size(); i += 4) {
+                if (brightest(off, i) == 255) {
+                    ++over;
+                    continue;
+                }
+                for (size_t c = 0; c < 3; ++c) worst = std::max(worst, std::abs(static_cast<int>(off.rgba[i + c]) - static_cast<int>(other.rgba[i + c])));
+            }
+            return worst;
+        };
+        size_t over = 0;
+        const Image off = draw(false, 0.25f, quiet), neutral = draw(true, 0.0f, quiet);
+        check(apart(off, neutral, over) <= 1, "up to white the colors are those without tone mapping, levels apart", apart(off, neutral, over));
+        check(over >= 100 && over < off.rgba.size() / 8, "pixels over white", static_cast<f64>(over));
+        PostOptions options = quiet;
+        options.antiAliasing = true;
+        const size_t smoothed = differing(neutral, draw(true, 0.0f, options));
+        check(smoothed >= 50 && smoothed < off.rgba.size() / 16, "FXAA touches edges only, pixels", static_cast<f64>(smoothed));
+        options = quiet;
+        options.brightness = 0.5f;
+        const Image dark = draw(true, 0.0f, options);
+        size_t brighter = 0, darker = 0;
+        for (size_t i = 0; i < dark.rgba.size(); i += 4) brighter += brightest(dark, i) > brightest(neutral, i), darker += brightest(dark, i) < brightest(neutral, i);
+        check(brighter == 0 && darker > off.rgba.size() / 8, "half the brightness darkens, pixels", static_cast<f64>(darker));
+        options = quiet;
+        options.colorBlind = ColorBlindMode::Deuteranopia;
+        check(differing(neutral, draw(true, 0.0f, options)) > 1000, "the color blindness filter works, pixels", static_cast<f64>(differing(neutral, draw(true, 0.0f, options))));
+        check(differing(neutral, draw(true, 1.0f, quiet)) > 100, "bloom works, pixels", static_cast<f64>(differing(neutral, draw(true, 1.0f, quiet))));
+        if (hdrOutput) {
+            auto pq = [](f64 nits) {
+                const f64 y = std::pow(nits / 10000.0, 0.1593017578125);
+                return 255.0 * std::pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), 78.84375);
+            };
+            HdrOutput hdr;
+            hdr.on = hdr.simulate = true;
+            hdr.paperWhite = 200.0f, hdr.peak = 1000.0f;
+            renderer.setHdrOutput(hdr);
+            const Image codes = draw(true, 0.0f, quiet, true);
+            renderer.setHdrOutput({});
+            int under = 0, top = 0;
+            for (size_t i = 0; i < codes.rgba.size(); i += 4) {
+                int& most = brightest(off, i) == 255 ? top : under;
+                most = std::max<int>(most, brightest(codes, i));
+            }
+            check(under <= static_cast<int>(pq(200.0)) + 1, "HDR: what is under white stays under paper white, brightest code", under);
+            check(top > static_cast<int>(pq(200.0)) + 2 && top <= static_cast<int>(pq(1000.0)) + 1, "HDR: light over white goes above it, brightest code", top);
+        }
+        renderer.setPostOptions({});
+        writePng(outDir / "neutral.png", neutral), writePng(outDir / "neutral_off.png", off);
+    }
     if ((only.empty() || std::find(only.begin(), only.end(), "exposure") != only.end()) && renderer.autoExposureSupported()) {
         // Automatic exposure, without reference images: what it does to the picture's mean level
         Shot plain{.name = "exposure", .lighting = LightingModel::Pbr, .sprites = false};

@@ -1,6 +1,6 @@
 // Post-processing (docs/DECISIONS.md 2026-10-27 "Post-processing"): the scene is drawn to an HDR target (R11G11B10F, linear),
 // only bloom uses a half-res dual filter chain (PSBloomDown halves each step → PSBloomUp comes back with additive blend), and everything else is one uber pass (PSUber)
-// writing sRGB values to the back buffer (or Ldr target): FXAA → chromatic aberration → exposure + bloom → AgX tone mapping → color grading LUT → vignette → grain.
+// writing sRGB values to the back buffer (or Ldr target): FXAA → chromatic aberration → exposure + bloom → AgX tone mapping (or the neutral curve) → color grading LUT → vignette → grain.
 // Integrated graphics are bandwidth-bound, so effects don't bounce between targets. One fullscreen triangle (no vertex buffer).
 //
 // Read coordinates: the scene is in the HDR target at viewport (editor scene view) pixels × dynamic resolution scale (sceneSize.zw maps output pixels to that uv). Shaders read via SV_Position (target pixels),
@@ -40,6 +40,7 @@ static const uint kPostSharpen = 8u;   // drawn at reduced dynamic resolution: c
 static const uint kPostPunchy = 16u;   // AgX "Punchy" look (the base look is flat and pale)
 static const uint kPostAutoExposure = 32u; // the exposure scale is also multiplied by what AutoExposure.hlsl wrote
 static const uint kPostEdgeUpscale = 64u;  // reduced picture stretched along its edges (Upscaler::Edge)
+static const uint kPostNeutral = 128u;     // with kPostToneMap: colors up to 1 stay as they are instead of AgX
 static const uint kNoTex = 0xFFFFFFFFu;
 
 PostConstants loadPost()
@@ -163,6 +164,15 @@ float3 agxEotf(float3 c) // AgX display value → linear Rec.709 (undoes the out
                                      -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
     c = mul(c, outset);
     return pow(max(c, 0.0), 2.2);
+}
+
+// Neutral: a color whose brightest channel is at most 1 passes through untouched. Brighter ones keep their hue (all channels scaled down together)
+// and go slowly to white. excess: how many times over white the color was, at least 1
+float3 neutralCurve(float3 c, out float excess)
+{
+    c = max(c, 0.0);
+    excess = max(1.0, max(c.r, max(c.g, c.b)));
+    return lerp((1.0).xxx, c / excess, 1.0 / (1.0 + 0.15 * (excess - 1.0)));
 }
 
 float3 toSrgb(float3 linearColor)
@@ -340,6 +350,15 @@ float3 expandHighlights(float3 srgb, float headroom)
     return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055);
 }
 
+// The same for the neutral curve, where white is an ordinary color of the picture: only what was over white goes above paper white, by as much as it was
+// over it, leveling off toward the peak
+float3 expandNeutral(float3 srgb, float excess, float headroom)
+{
+    float3 c = select(srgb <= 0.04045, srgb / 12.92, pow((srgb + 0.055) / 1.055, 2.4));
+    c *= 1.0 + (headroom - 1.0) * (1.0 - exp((1.0 - excess) / (headroom - 1.0)));
+    return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055);
+}
+
 float4 PSUber(PostVSOut input) : SV_Target
 {
     PostConstants post = loadPost();
@@ -364,9 +383,15 @@ float4 PSUber(PostVSOut input) : SV_Target
         color += mkSampleLevel2D(post.textures.x, g_linearClamp, uv, 0).rgb * post.bloom.rgb * post.exposure.y;
     color *= post.exposure.x * autoExposureScale(post);
 
-    float3 mapped = agx(color);
-    if (flags & kPostPunchy) mapped = agxPunchy(mapped);
-    float3 display = toSrgb(agxEotf(mapped)); // 0..1 sRGB values (same space as LUTs and external grading tools)
+    float3 display; // 0..1 sRGB values (same space as LUTs and external grading tools)
+    float excess = 1.0;
+    if (flags & kPostNeutral) {
+        display = toSrgb(neutralCurve(color, excess));
+    } else {
+        float3 mapped = agx(color);
+        if (flags & kPostPunchy) mapped = agxPunchy(mapped);
+        display = toSrgb(agxEotf(mapped));
+    }
     if (post.textures.y != kNoTex) display = applyLut(post.textures.y, display); // project LUT + color blindness correction (one combined by the CPU)
     if (post.exposure.z > 0.0) { // vignette: darken region edges (softness = start radius)
         float r = length(centered * float2(regionSize.x / max(regionSize.y, 1e-6), 1.0)) * 1.41421356;
@@ -374,7 +399,10 @@ float4 PSUber(PostVSOut input) : SV_Target
     }
     float noise = hash12(input.position.xy + post.effects.z * 61.0) - 0.5;
     if (post.effects.x > 0.0) display += noise * post.effects.x * (1.0 - display) * 0.5; // grain: more visible in dark areas
-    if (post.display.x > 1.0) return float4(expandHighlights(saturate(display), post.display.x), 1.0); // Display.hlsl dithers for the display's bits
+    if (post.display.x > 1.0) { // Display.hlsl dithers for the display's bits
+        display = saturate(display);
+        return float4((flags & kPostNeutral) ? expandNeutral(display, excess, post.display.x) : expandHighlights(display, post.display.x), 1.0);
+    }
     if (flags & kPostDither) display += noise / 255.0;
     return float4(saturate(display), 1.0);
 }

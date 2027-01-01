@@ -45,7 +45,7 @@ bool validKindName(const char* text) {
 
 // PostFields in declaration order with their default text (modules/scene Scene.h)
 const TextFields& postDefaults() {
-    static const TextFields d = {{"toneMapping", "true"}, {"punchy", "true"},      {"exposure", "0"},   {"lut", ""},
+    static const TextFields d = {{"toneMapping", "true"}, {"neutral", "false"}, {"punchy", "true"},      {"exposure", "0"},   {"lut", ""},
                                  {"bloomIntensity", "0.25"}, {"bloomThreshold", "1"}, {"bloomTint", "1 1 1"},
                                  {"vignette", "0"},      {"vignetteSmoothness", "0.5"}, {"grain", "0"}, {"chromaticAberration", "0"},
                                  {"heightFogDensity", "0"}, {"heightFogBase", "0"}, {"heightFogFalloff", "0.5"}, {"heightFogMaxOpacity", "0.92"}};

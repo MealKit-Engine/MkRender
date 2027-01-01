@@ -32,8 +32,9 @@ bool decalOf(const Scene& scene, const Entity& e, Vec3 eye, Decal& out, int& ord
 // The values are ordinary scene lines: nothing else is stored, and a game that wants a moving sun changes them itself.
 // colors false: only the direction. Fog density, sky picture and post values stay
 void setTimeOfDay(Environment& env, f32 hour, f32 latitude, f32 north, bool colors);
-// The light and colors anime-style (toon) models are painted for: no tone mapping, and a sun and sky that add up to about 1, so a lit surface
-// shows its texture's own color. The sun's direction, fog, sky picture and the other post values stay
+// The light and colors anime-style (toon) models are painted for: the neutral curve instead of tone mapping, and a sun and sky that add up to
+// about 1, so a lit surface shows its texture's own color; bloom only from light over white. The sun's direction, fog, sky picture and the other
+// post values stay
 void setAnimeLook(Environment& env);
 Vec3 sunAt(f32 hour, f32 latitude, f32 north); // towards the sun, below the horizon at night
 

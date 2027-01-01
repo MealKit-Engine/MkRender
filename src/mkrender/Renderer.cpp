@@ -650,7 +650,7 @@ u16 toHalf(f32 v) { // 0 < v < 65504, normal values only
     return static_cast<u16>(std::clamp(exponent + 14, 1, 30) << 10 | static_cast<int>((fraction * 2.0f - 1.0f) * 1024.0f));
 }
 f32 srgbEncode(f32 v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; }
-constexpr u32 kPostToneMap = 1u, kPostFxaa = 2u, kPostDither = 4u, kPostSharpen = 8u, kPostPunchy = 16u, kPostEdgeUpscale = 64u; // Post.hlsl kPost*
+constexpr u32 kPostToneMap = 1u, kPostFxaa = 2u, kPostDither = 4u, kPostSharpen = 8u, kPostPunchy = 16u, kPostEdgeUpscale = 64u, kPostNeutral = 128u; // Post.hlsl kPost*
 constexpr u32 kLutWidth = kLutSize * kLutSize; // 32³ as a horizontal strip 1024 × 32 (32 cells per blue slice)
 
 // Color blindness correction (Fidaner-style daltonize): simulates the colors that person sees from linear RGB with Machado 2009 (severity 1.0),
@@ -3602,7 +3602,7 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
                             postOptions.chromaticAberration ? std::clamp(post.chromaticAberration, 0.0f, 0.1f) : 0.0f,
                             std::fmod(time, 64.0f), std::clamp(resolution.sharpness, 0.0f, 1.0f)};
     const bool metered = &chain == &mainChain && autoExposureOn && post.autoExposure && tone;
-    const u32 flags = (tone ? kPostToneMap | kPostDither | (postOptions.antiAliasing ? kPostFxaa : 0u) | (post.punchy ? kPostPunchy : 0u) : 0u) |
+    const u32 flags = (tone ? kPostToneMap | kPostDither | (postOptions.antiAliasing ? kPostFxaa : 0u) | (post.neutral ? kPostNeutral : post.punchy ? kPostPunchy : 0u) : 0u) |
                       (sharpen ? kPostSharpen : 0u) | (edgeUpscale ? kPostEdgeUpscale : 0u) | (metered ? kPostAutoExposure : 0u);
     const u32 postTextures[4] = {bloomReady ? device.textureIndex(device.renderTargetTexture(chain.bloom[0])) : kNoTexture,
                              tone && (lut != 0 || postOptions.colorBlind != ColorBlindMode::Off) ? device.textureIndex(luts[lut].texture)

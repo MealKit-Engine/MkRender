@@ -772,7 +772,7 @@ void App::drawEnvironment() {
         Environment env = m_scene.environment; // the widgets edit this copy; update() turns what changed into edit ops
         const Environment base = env;
         if (actionButton(kIconBrightness, tr("Anime look"))) setAnimeLook(env);
-        ImGui::SetItemTooltip("%s", tr("For toon and VRM models: turns tone mapping off and sets a sun and sky that show a texture's own colors. Only this scene changes"));
+        ImGui::SetItemTooltip("%s", tr("For toon and VRM models: sets neutral tone mapping and a sun and sky that show a texture's own colors. Only this scene changes"));
         drawTimeOfDay(env);
         form::section(tr("Sun"));
         const Vec3 d = normalize(env.sunDirection);
@@ -846,17 +846,29 @@ void App::drawEnvironment() {
             row(label);
             if (form::slider((std::string("##") + key).c_str(), &v, lo, hi, "%.3f")) env.setPost(key, floatText(v));
         };
-        boolRow("toneMapping", tr("Tone mapping"));
-        const bool tone = env.postValue("toneMapping") != "false"; // the post pass leaves out the rest without it
+        const bool agx = env.postValue("toneMapping") != "false", neutral = !agx && env.postValue("neutral") == "true";
+        const bool tone = agx || neutral; // the post pass leaves out the rest without it
+        row(tr("Tone mapping"));
+        const char* const curves[] = {tr("AgX (soft highlights)"), tr("Neutral (colors as painted)"), tr("Off (no effects)")};
+        if (ImGui::BeginCombo("##toneMapping", curves[agx ? 0 : neutral ? 1 : 2])) {
+            for (int i = 0; i < 3; ++i)
+                if (ImGui::Selectable(curves[i], i == (agx ? 0 : neutral ? 1 : 2))) {
+                    env.setPost("toneMapping", i == 0 ? "true" : "false");
+                    env.setPost("neutral", i == 1 ? "true" : "false");
+                }
+            ImGui::EndCombo();
+        }
         if (!tone) {
-            ImGui::TextWrapped("%s", tr("Colors stay as painted. Exposure, bloom, vignette, grain, the LUT and FXAA need tone mapping."));
+            ImGui::TextWrapped("%s", tr("Colors stay as painted. Exposure, bloom, vignette, grain, the LUT and FXAA need AgX or Neutral."));
             if (!m_project.empty() && !m_look.taa && !m_coedit.joined()) {
                 if (ImGui::Button(tr("Smooth edges"))) setProjectSetting("taa", "true");
                 ImGui::SetItemTooltip("%s", tr("Turns on temporal anti-aliasing in Project Settings, for every scene of the project"));
             }
         }
         ImGui::BeginDisabled(!tone);
+        ImGui::BeginDisabled(neutral);
         boolRow("punchy", tr("Punchy look"));
+        ImGui::EndDisabled();
         floatRow("exposure", tr("Exposure"), -4.0f, 4.0f);
         floatRow("bloomIntensity", tr("Bloom"), 0.0f, 1.0f);
         floatRow("bloomThreshold", tr("Bloom threshold"), 0.0f, 8.0f);

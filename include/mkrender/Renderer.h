@@ -404,6 +404,8 @@ struct VirtualShadowStats {
 struct PostParams {
     bool toneMapping = true; // false: linear values are only clamped to sRGB (reflection probe baking). Bloom/LUT/effects are off too
     bool punchy = true;      // AgX "Punchy" look: more contrast and saturation than the flat base look
+    bool neutral = false;    // with toneMapping: no AgX. Colors up to 1 stay as they are (toon colors as painted), brighter ones keep their hue and
+                             // go to white; exposure, brightness, bloom, LUT, color blindness, FXAA, lens effects and HDR output work as with AgX
     f32 exposure = 0.0f;     // EV (2x = +1)
     u32 lut = 0;             // color grading LUT (createLut index, 0 = none)
     f32 bloomIntensity = 0.25f; // 0 = skip the bloom pass

@@ -93,7 +93,7 @@ struct FrameConstants // 1056 bytes (Renderer.cpp FrameConstants)
 };
 
 static const uint kNoTexture = 0xFFFFFFFFu;
-struct Material // the first 224 of 288 bytes (Renderer.cpp MaterialGpu); loadToon and loadHull read the rest
+struct Material // the first 224 of 384 bytes (Renderer.cpp MaterialGpu); loadToon, loadHull and loadToonExtras read the rest
 {
     float4 baseColor;
     float3 emissive;
@@ -187,7 +187,7 @@ FrameConstants loadFrame()
     return f;
 }
 
-static const uint kMaterialBytes = 288u;
+static const uint kMaterialBytes = 384u;
 Material loadMaterial(FrameConstants frame, uint index)
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
@@ -256,6 +256,56 @@ Toon loadToon(FrameConstants frame, uint index)
 uint4 loadHull(FrameConstants frame, uint index)
 {
     return mkBuffer(pc.ring).Load4(frame.materials.x + min(index, frame.materials.y - 1) * kMaterialBytes + 268);
+}
+
+// What kMaterialToon adds to MToon's shading, and which of it the material uses (kToon* bits; all off: nothing more is read)
+static const uint kToonMatcap = 1u, kToonRim = 2u, kToonHair = 4u, kToonFace = 8u; // Renderer.cpp toGpu
+uint toonExtras(FrameConstants frame, uint index)
+{
+    return mkBufferLoad(pc.ring, frame.materials.x + min(index, frame.materials.y - 1) * kMaterialBytes + 284);
+}
+struct ToonExtras
+{
+    float3 matcapColor;
+    uint matcapTexture;
+    float3 rimColor;
+    float rimPower;
+    float rimLift;
+    float rimLightingMix;
+    uint rimTexture;
+    uint faceTexture;
+    float3 hairColor;
+    float hairPosition;
+    float hairWidth;
+    float hairSoftness;
+    uint hairTexture;
+    uint hairShiftTexture;
+    float hairShiftScale;
+    float faceCenter;
+};
+ToonExtras loadToonExtras(FrameConstants frame, uint index)
+{
+    ByteAddressBuffer b = mkBuffer(pc.ring);
+    uint o = frame.materials.x + min(index, frame.materials.y - 1) * kMaterialBytes + 288;
+    float4 matcap = loadFloat4(b, o), rim = loadFloat4(b, o + 16), look = loadFloat4(b, o + 32), hair = loadFloat4(b, o + 48), band = loadFloat4(b, o + 64);
+    ToonExtras t;
+    t.matcapColor = matcap.xyz;
+    t.matcapTexture = asuint(matcap.w);
+    t.rimColor = rim.xyz;
+    t.rimPower = rim.w;
+    t.rimLift = look.x;
+    t.rimLightingMix = look.y;
+    t.rimTexture = asuint(look.z);
+    t.faceTexture = asuint(look.w);
+    t.hairColor = hair.xyz;
+    t.hairPosition = hair.w;
+    t.hairWidth = band.x;
+    t.hairSoftness = band.y;
+    t.hairTexture = asuint(band.z);
+    t.hairShiftTexture = asuint(band.w);
+    t.hairShiftScale = asfloat(b.Load(o + 80));
+    t.faceCenter = asfloat(b.Load(o + 84));
+    return t;
 }
 
 // Meters one pixel covers at this clip space w (an orthographic view: 1)
@@ -341,6 +391,8 @@ struct VSOutput
     nointerpolation uint material : MATERIAL;
     nointerpolation uint probe : PROBE; // reflection probe cube index | mip count << 24 (0 = sky reflection)
     nointerpolation uint2 lights : LIGHTS; // 8 point light indices (bytes, 0xFF = end)
+    float3 headUp : HEADUP;  // kToonHair: the model's up where its joints and the instance have turned it (else 0)
+    float2 faceSun : FACESUN; // kToonFace: the sun's direction as the face has it: to the right of who looks at it, and straight ahead of it (else 0)
 };
 
 float3 rotateByQuat(float4 q, float3 v)
@@ -477,6 +529,8 @@ VSOutput transformVertex(VSInput input, bool outline)
     // The outline's hull may follow smoothed normals of its own; the surface's are still what wind, surface shaders and the lighting get
     uint4 hull = outline ? loadHull(frame, input.material.x) : uint4(0u, 0u, 0u, 0u);
     float3 hullNormal = outline ? decodeOctahedral(float2(input.position.w, max(float(int(input.material.y << 16) >> 16) / 32767.0, -1.0))) : localNormal;
+    uint extras = (mat.features & kMaterialToon) ? toonExtras(frame, input.material.x) : 0u;
+    float3 modelX = float3(1.0, 0.0, 0.0), modelY = float3(0.0, 1.0, 0.0), modelZ = float3(0.0, 0.0, 1.0); // the model's axes where this vertex is
 #if SKINNED
     float3 offsetPosition, offsetNormal;
     if (vertexOffset(input.vertexId, false, offsetPosition, offsetNormal))
@@ -497,6 +551,12 @@ VSOutput transformVertex(VSInput input, bool outline)
         local = mul(skin, float4(local, 1.0));
         localNormal = mul((float3x3)skin, localNormal);
         hullNormal = mul((float3x3)skin, hullNormal);
+        if (extras & (kToonHair | kToonFace))
+        {
+            modelX = mul((float3x3)skin, modelX);
+            modelY = mul((float3x3)skin, modelY);
+            modelZ = mul((float3x3)skin, modelZ);
+        }
     }
 #endif
     float3 world = rotateByQuat(inst.rotation, local * inst.scale) + inst.position;
@@ -560,6 +620,9 @@ VSOutput transformVertex(VSInput input, bool outline)
 #endif
     o.lights = picks.xy;
     o.probe = picks.z;
+    o.headUp = (extras & kToonHair) ? rotateByQuat(inst.rotation, normalize(modelY)) : float3(0.0, 0.0, 0.0);
+    o.faceSun = (extras & kToonFace) ? float2(-dot(rotateByQuat(inst.rotation, normalize(modelX)), frame.sunDir.xyz), dot(rotateByQuat(inst.rotation, normalize(modelZ)), frame.sunDir.xyz))
+                                     : float2(0.0, 0.0);
     return o;
 }
 
@@ -1064,11 +1127,11 @@ static bool g_toon = false;
 static float g_toonShift = 0.0, g_toonFeather = 0.1, g_toonReceive = 1.0;
 static uint g_toonRamp = kNoTexture;
 // How much of the lit color shows, per channel
-float3 toonSteps(float ndl, float shadow)
+float3 toonRamp(float x)
 {
-    float x = saturate((ndl + g_toonShift + g_toonFeather) / (2.0 * g_toonFeather)) * shadow;
     return g_toonRamp == kNoTexture ? float3(x, x, x) : mkSampleLevel2D(g_toonRamp, g_linearClamp, float2(x, 0.5), 0).rgb;
 }
+float3 toonSteps(float ndl, float shadow) { return toonRamp(saturate((ndl + g_toonShift + g_toonFeather) / (2.0 * g_toonFeather)) * shadow); }
 float receivedShadow(float shadow) { return g_toon ? lerp(1.0, shadow, g_toonReceive) : shadow; }
 
 // A rectangle light (PointLight::areaWidth): diffuse comes from the point of the rectangle nearest the surface, the highlight from the point the mirrored view
@@ -1749,6 +1812,41 @@ float3 subsurfaceLight(Material mat, float3 diffuse, float3 sun, float3 n, float
     return diffuse * sun * mat.sssTint * (band * shadow);
 }
 
+// kToonFace: how lit the sun leaves this spot, from the face shadow map (MaterialData::faceShadowTexture). 0 and 1 in the map stay dark and lit from every side
+float faceSteps(VSOutput input, uint map, float center)
+{
+    float turn = atan2(abs(input.faceSun.x) + 1e-6, input.faceSun.y) / 3.14159265; // 0 = the sun is ahead of the face, 1 = behind it. Straight above it: 0.5
+    float2 uv = input.faceSun.x < 0.0 ? float2(2.0 * center - input.uv.x, input.uv.y) : input.uv;
+    float soft = min(g_toonFeather * 0.5, 0.15); // wider, and the sun's turning would hardly show
+    return saturate((mkSample2D(map, g_linearWrap, uv).r + 0.5 * g_toonShift - lerp(soft, 1.0 - soft, turn)) / (2.0 * soft) + 0.5);
+}
+
+// kToonHair: the band around the head, where the hair leans as much as hairPosition says
+float3 hairHighlight(ToonExtras t, VSOutput input, float3 n, float3 v)
+{
+    float3 up = normalize(input.headUp);
+    float height = dot(n, up) - t.hairPosition - 0.5 * dot(v, up);
+    if (t.hairShiftTexture != kNoTexture)
+        height -= mkSample2D(t.hairShiftTexture, g_linearWrap, input.uv).r * t.hairShiftScale;
+    float away = abs(height) / (0.5 * t.hairWidth); // 1 = its edge
+    float band = 1.0 - smoothstep(1.0 - max(t.hairSoftness, 1e-3), 1.0, away);
+    return t.hairColor * sampleTexture(t.hairTexture, input.uv, float4(1, 1, 1, 1)).rgb * (band * smoothstep(0.1, 0.7, dot(n, v))); // fades toward the sides
+}
+
+// kToonMatcap and kToonRim: MToon's "Rim Lighting". light = what falls on this spot
+float3 toonRim(ToonExtras t, uint extras, VSOutput input, float3 n, float3 v, float3 light)
+{
+    float3 rim = float3(0.0, 0.0, 0.0);
+    if (extras & kToonMatcap)
+    {
+        float3 x = normalize(float3(-v.z, 0.0, v.x + 1e-6)), y = cross(x, v); // right and up as seen from here
+        rim = t.matcapColor * mkSample2D(t.matcapTexture, g_linearClamp, float2(dot(x, n), -dot(y, n)) * 0.495 + 0.5).rgb;
+    }
+    if (extras & kToonRim)
+        rim += t.rimColor * pow(saturate(1.0 - dot(n, v) + t.rimLift), t.rimPower);
+    return rim * sampleTexture(t.rimTexture, input.uv, float4(1, 1, 1, 1)).rgb * lerp(float3(1.0, 1.0, 1.0), light, t.rimLightingMix);
+}
+
 // kMaterialToon: MToon's shading (VRMC_materials_mtoon 1.0 "Lighting" and "Global Illumination"). lit = the base color, ambient = ambientAt the normal.
 // Sets g_toon, so what is shaded after it in this pixel takes the toon way too
 float3 toonShade(FrameConstants frame, VSOutput input, float3 lit, float3 n, float3 v, float3 ambient, float shadow)
@@ -1762,10 +1860,28 @@ float3 toonShade(FrameConstants frame, VSOutput input, float3 lit, float3 n, flo
     if (t.textures.y != kNoTexture)
         g_toonShift += sampleTexture(t.textures.y, input.uv, float4(0.0, 0.0, 0.0, 0.0)).r * t.shadingShiftTextureScale;
     float3 shade = t.shadeColor * input.albedo * sampleTexture(t.textures.x, input.uv, float4(1, 1, 1, 1)).rgb;
-    float3 color = lerp(shade, lit, toonSteps(dot(n, frame.sunDir.xyz), receivedShadow(shadow))) * frame.sunColor.rgb;
+    uint extras = toonExtras(frame, input.material);
+    ToonExtras more = (ToonExtras)0;
+    if (extras != 0u)
+        more = loadToonExtras(frame, input.material);
+    float3 steps;
+    if (extras & kToonFace)
+        steps = toonRamp(faceSteps(input, more.faceTexture, more.faceCenter) * receivedShadow(shadow));
+    else
+        steps = toonSteps(dot(n, frame.sunDir.xyz), receivedShadow(shadow));
+    float3 color = lerp(shade, lit, steps) * frame.sunColor.rgb;
     if (t.giEqualization > 0.0)
         ambient = lerp(ambient, 0.5 * (ambientAt(frame, input.worldPos, float3(0.0, 1.0, 0.0)) + ambientAt(frame, input.worldPos, float3(0.0, -1.0, 0.0))), t.giEqualization);
-    return color + lit * ambient + pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, lit, float3(0.0, 0.0, 0.0), 1.0);
+    bool shines = (extras & (kToonMatcap | kToonRim | kToonHair)) != 0u; // the lights are wanted without the surface's color
+    float3 lights = pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, shines ? float3(1.0, 1.0, 1.0) : lit, float3(0.0, 0.0, 0.0), 1.0);
+    if (!shines)
+        return color + lit * ambient + lights;
+    color += lit * (ambient + lights);
+    if (extras & (kToonMatcap | kToonRim))
+        color += toonRim(more, extras, input, n, v, frame.sunColor.rgb * receivedShadow(shadow) + ambient + lights);
+    if (extras & kToonHair)
+        color += hairHighlight(more, input, n, v) * (frame.sunColor.rgb * steps + ambient + lights);
+    return color;
 }
 
 float3 rimLight(Material mat, float ndv) { return mat.rimColor * (mat.rimStrength * pow(1.0 - ndv, 3.0)); } // edges nearly perpendicular to the view direction

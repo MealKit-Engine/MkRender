@@ -263,10 +263,7 @@ const ModelEntry& Assets::model(const std::string& path) {
         d.metallicRoughnessTexture = tex(d.metallicRoughnessTexture);
         d.emissiveTexture = tex(d.emissiveTexture);
         d.occlusionTexture = tex(d.occlusionTexture);
-        d.shadeMultiplyTexture = tex(d.shadeMultiplyTexture);
-        d.shadingShiftTexture = tex(d.shadingShiftTexture);
-        d.shadingRampTexture = tex(d.shadingRampTexture);
-        d.outlineWidthMultiplyTexture = tex(d.outlineWidthMultiplyTexture);
+        for (const MaterialPicture& p : kMaterialPictures) d.*p.texture = tex(d.*p.texture);
         materials.push_back(r.createMaterial(d));
         entry.materialData.push_back(d);
     }
@@ -374,15 +371,13 @@ Assets::Instance& Assets::instance(const std::string& path) {
     in.baseError.clear();
     applyMaterialInstance(in.values, data);
     in.pictureError.clear();
-    const auto picture = [&](const std::optional<std::string>& own, TextureUsage usage, u32& texture) {
-        if (!own) return;
-        texture = own->empty() ? kNoTexture : previewTexture(*own, static_cast<u8>(usage));
+    for (const MaterialPicture& p : kMaterialPictures) {
+        const auto& own = in.values.*p.path;
+        if (!own) continue;
+        u32& texture = data.*p.texture;
+        texture = own->empty() ? kNoTexture : previewTexture(*own, static_cast<u8>(p.color ? TextureUsage::Color : TextureUsage::Linear));
         if (!own->empty() && texture == kNoTexture) in.pictureError = path + ": cannot read the picture " + *own;
-    };
-    picture(in.values.shadeMultiplyTexture, TextureUsage::Color, data.shadeMultiplyTexture);
-    picture(in.values.shadingShiftTexture, TextureUsage::Linear, data.shadingShiftTexture);
-    picture(in.values.shadingRampTexture, TextureUsage::Color, data.shadingRampTexture);
-    picture(in.values.outlineWidthMultiplyTexture, TextureUsage::Linear, data.outlineWidthMultiplyTexture);
+    }
     in.smoothHull = (data.features & kMaterialOutline) && data.outlineSmoothNormals;
     if (in.made) {
         m_renderer->updateMaterial(in.material, data);

@@ -197,6 +197,8 @@ struct SceneIds {
     MeshId skinBall = kNoMesh, skinSssBall = kNoMesh, skinUnlitBall = kNoMesh; // the same skin colored ball: plain, kMaterialSubsurface, kMaterialUnlit
     MeshId head = kNoMesh, glass = kNoMesh, maskQuad = kNoMesh, portal = kNoMesh, magicBox = kNoMesh; // see_through shots (makeSeeThrough)
     std::vector<MeshId> toonBalls; // toon_materials (makeToon)
+    std::vector<MeshId> shineBalls; // toon_extras: matcap, rim light and hair highlight (makeToonExtras)
+    MeshId face = kNoMesh, faceSkinned = kNoMesh, hairSkinned = kNoMesh; // toon_extras: a ball with a face shadow map, the same with a joint, hair with a joint
     MeshId outlineWorld = kNoMesh, outlineSmooth = kNoMesh, outlineScreen = kNoMesh, outlineSkinned = kNoMesh, outlineMasked = kNoMesh, outlineLit = kNoMesh; // toon_outlines
     std::vector<MeshId> outlineThin; // toon_outlines_thin
     u32 spriteTexture = 0, smallTexture = 0;
@@ -391,6 +393,61 @@ void makeToon(Renderer& r, SceneIds& ids) {
     }
 }
 
+// What kMaterialToon adds to the shading: matcap, rim light, hair highlight and the face shadow map, for fillToon
+void makeToonExtras(Renderer& r, SceneIds& ids) {
+    const auto texture = [&](mkrhi::Format format, auto&& colorAt) {
+        constexpr u32 kSize = 64;
+        std::vector<u8> px;
+        for (u32 y = 0; y < kSize; ++y)
+            for (u32 x = 0; x < kSize; ++x) {
+                const Vec3 c = colorAt((static_cast<f32>(x) + 0.5f) / kSize, (static_cast<f32>(y) + 0.5f) / kSize);
+                for (f32 v : {c.x, c.y, c.z, 1.0f}) px.push_back(static_cast<u8>(v * 255.0f + 0.5f));
+            }
+        mkrhi::TextureInit init;
+        init.width = init.height = kSize;
+        init.format = format;
+        init.data = px.data();
+        return r.createTexture(init);
+    };
+    // Red at the top, blue at the bottom, green on the right: which way up and round it is shows
+    const u32 matcap = texture(mkrhi::Format::Rgba8Srgb, [](f32 u, f32 v) { return v < 0.25f ? Vec3{0.9f, 0.1f, 0.1f} : v > 0.75f ? Vec3{0.1f, 0.2f, 0.9f} : u > 0.75f ? Vec3{0.1f, 0.8f, 0.2f} : Vec3{0, 0, 0}; });
+    const u32 mask = texture(mkrhi::Format::Rgba8Srgb, [](f32 u, f32) { return static_cast<int>(u * 16.0f) % 2 ? Vec3{1, 1, 1} : Vec3{0, 0, 0}; });
+    const u32 strands = texture(mkrhi::Format::Rgba8Unorm, [](f32 u, f32) { const f32 s = std::abs(u * 16.0f - std::floor(u * 16.0f) - 0.5f) * 2.0f; return Vec3{s, 0, 0}; });
+    // The right cheek of the picture stays lit longest; a patch on the left one comes back below the eye
+    const u32 map = texture(mkrhi::Format::Rgba8Unorm, [](f32 u, f32 v) {
+        const bool patch = v > 0.4f && v < 0.65f && std::abs(u - 0.3f) < 0.4f * (0.65f - v);
+        return Vec3{patch ? 0.75f : 0.1f + 0.8f * u, 0, 0};
+    });
+    MaterialData dark;
+    dark.baseColor[0] = 0.25f, dark.baseColor[1] = 0.12f, dark.baseColor[2] = 0.3f;
+    dark.features = kMaterialToon;
+    dark.shadeColor[0] = 0.08f, dark.shadeColor[1] = 0.03f, dark.shadeColor[2] = 0.12f;
+    const auto material = [&](MaterialData m, auto&& change) {
+        change(m);
+        return static_cast<u16>(r.createMaterial(m));
+    };
+    const auto white = [](f32 (&c)[3], f32 v) { c[0] = c[1] = c[2] = v; };
+    const auto ball = [&](auto&& change) { ids.shineBalls.push_back(r.createMesh(sphereMesh(material(dark, change)))); };
+    ball([&](MaterialData& m) { m.matcapTexture = matcap, m.rimLightingMix = 0.0f; });
+    ball([&](MaterialData& m) { white(m.parametricRimColor, 0.8f), m.parametricRimFresnelPower = 3.0f; });
+    ball([&](MaterialData& m) { m.parametricRimColor[0] = 1.0f, m.parametricRimLift = 0.25f, m.rimLightingMix = 0.0f, m.rimMultiplyTexture = mask; });
+    ball([&](MaterialData& m) { white(m.hairHighlightColor, 0.6f); });
+    ball([&](MaterialData& m) { white(m.hairHighlightColor, 0.6f), m.hairHighlightSoftness = 0.0f, m.hairHighlightShiftTexture = strands, m.hairHighlightPosition = 0.2f; });
+    const auto joints = [&](MeshData m) {
+        m.skin.assign(m.vertices.size(), SkinWeights{});
+        return r.createMesh(m);
+    };
+    ids.hairSkinned = joints(sphereMesh(material(dark, [&](MaterialData& m) { white(m.hairHighlightColor, 0.6f), m.hairHighlightTexture = mask; })));
+    MeshData face = sphereMesh(material(dark, [&](MaterialData& m) {
+        m.baseColor[0] = 0.95f, m.baseColor[1] = 0.7f, m.baseColor[2] = 0.6f;
+        m.shadeColor[0] = 0.6f, m.shadeColor[1] = 0.25f, m.shadeColor[2] = 0.4f;
+        m.faceShadowTexture = map;
+    }));
+    for (Vertex& v : face.vertices) v.uv = packUv(0.5f - 0.96f * v.position.x, 0.5f - 0.96f * v.position.y); // seen from the front, which looks along +z
+    ids.face = r.createMesh(face);
+    ids.faceSkinned = joints(face);
+}
+
 SceneIds makeScene(Renderer& r) {
     SceneIds ids;
     ids.renderer = &r;
@@ -504,6 +561,7 @@ SceneIds makeScene(Renderer& r) {
     }
     makeSeeThrough(r, ids);
     makeToon(r, ids);
+    makeToonExtras(r, ids);
     return ids;
 }
 
@@ -854,7 +912,7 @@ struct Shot {
     bool area = false;             // 3D: two rectangle lights instead of the two point lights, one casting shadows
     bool vsm = false;             // 3D: Renderer::setVirtualShadows: lit_pbr with sharper sun shadows from cached pages
     u32 seeThrough = 0;           // 3D: fillSeeThrough, 1 = all of it, 2 = the same with a water sheet, 3 = only the magic look
-    u32 toon = 0;                 // 3D: fillToon, 1 = shading, 2 = outlines
+    u32 toon = 0;                 // 3D: fillToon, 1 = shading, 2 = outlines, 3 = thin outlines, 4 = matcap, rim, hair highlight and face shadow maps
     u32 ssgi = 0;                 // 3D: a white floor, box and ball in a red and green corner (fillCorner), 2 = with Renderer::setScreenSpaceGi(true)
 };
 constexpr Shot ssgiShot(const char* name, u32 ssgi) {
@@ -898,6 +956,7 @@ constexpr Shot kShots[] = {
     toonShot("toon_materials_toon", LightingModel::Toon, 1), // the same picture but for the floor and the caster
     toonShot("toon_outlines", LightingModel::Pbr, 2),
     toonShot("toon_outlines_thin", LightingModel::Pbr, 3), // a pixel wide and less: lines that fade, no dots
+    toonShot("toon_extras", LightingModel::Pbr, 4),
     {"surface", LightingModel::Pbr, false}, // lit_pbr with a project surface shader on the rough material (tests/surfaces)
     {"surface_vertex", LightingModel::Pbr, false}, // a surface shader with surfOffset: moved meshes and their shadows
     {"sprites", LightingModel::Unlit, true},
@@ -1191,6 +1250,25 @@ void fillToon(DrawList& list, const SceneIds& ids, u32 kind) {
     const Vec3 right = normalize(cross({0, 1, 0}, Vec3{-3.8f, 0.0f, 5.2f})), away = normalize(Vec3{-3.8f, 0.0f, 5.2f}); // across and into the picture
     const auto at = [&](f32 x, f32 y, f32 z) { return right * x + away * z + Vec3{0.0f, y, 0.0f}; };
     const Quat turn = axisAngle({0, 1, 0}, 0.15f);
+    if (kind == 4) {
+        // Behind: matcap, rim, masked rim from further in, hair highlight, the same strand by strand, and one on a tilted head (a joint turns it)
+        const auto bone = [](const Quat& q) {
+            BoneMatrix m{};
+            const Vec3 axes[3] = {rotate(q, {1, 0, 0}), rotate(q, {0, 1, 0}), rotate(q, {0, 0, 1})};
+            for (int c = 0; c < 3; ++c) m.rows[0][c] = axes[c].x, m.rows[1][c] = axes[c].y, m.rows[2][c] = axes[c].z;
+            return m;
+        };
+        const Vec3 size{1.2f, 1.2f, 1.2f};
+        for (size_t i = 0; i < ids.shineBalls.size(); ++i) list.add(ids.shineBalls[i], {at(-3.2f + 1.35f * static_cast<f32>(i), 0.6f, 1.6f), white, {}, size});
+        const BoneMatrix tilted = bone(axisAngle(away, 0.7f));
+        list.addSkinned(ids.hairSkinned, {at(-3.2f + 1.35f * 5.0f, 0.6f, 1.6f), white, {}, size}, &tilted, 1);
+        // In front: faces turned from looking left to looking right; the last one is turned by its joint as the one before it by its instance
+        const auto looking = [](f32 turned) { return axisAngle({0, 1, 0}, kPi - 0.63f + turned); };
+        for (int i = 0; i < 5; ++i) list.add(ids.face, {at(-2.4f + 0.96f * static_cast<f32>(i), 0.5f, -0.9f), white, looking(0.9f - 0.45f * static_cast<f32>(i)), {0.9f, 0.9f, 0.9f}});
+        const BoneMatrix turned = bone(looking(-0.9f));
+        list.addSkinned(ids.faceSkinned, {at(-2.4f + 0.96f * 5.0f, 0.5f, -0.9f), white, {}, {0.9f, 0.9f, 0.9f}}, &turned, 1);
+        return;
+    }
     if (kind == 1) { // two rows; the last of each stands in the shadow of a slab: one takes it, one doesn't
         for (size_t i = 0; i < ids.toonBalls.size(); ++i)
             list.add(ids.toonBalls[i], {at(-2.6f + 1.6f * static_cast<f32>(i % 3), 0.7f, i < 3 ? 1.9f : -0.9f), white, {}, {1.4f, 1.4f, 1.4f}});

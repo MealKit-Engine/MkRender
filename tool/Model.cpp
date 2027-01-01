@@ -459,6 +459,14 @@ const FeatureKey kFeatureKeys[] = {
     {"shadingShift", "Toon shade shift (-1..1, above 0 = more lit)", kMaterialToon, false, offsetof(MaterialData, shadingShift), false, FeatureKey::Signed},
     {"receiveShadow", "Toon shadows received (0..1)", kMaterialToon, false, offsetof(MaterialData, receiveShadow), false},
     {"giEqualization", "Toon even ambient light (0..1)", kMaterialToon, false, offsetof(MaterialData, giEqualization), false},
+    {"parametricRimColor", "Toon rim light color", kMaterialToon, true, offsetof(MaterialData, parametricRimColor)},
+    {"parametricRimFresnelPower", "Toon rim light narrowness", kMaterialToon, false, offsetof(MaterialData, parametricRimFresnelPower), false},
+    {"parametricRimLift", "Toon rim light reach (-1..1)", kMaterialToon, false, offsetof(MaterialData, parametricRimLift), false, FeatureKey::Signed},
+    {"rimLightingMix", "Toon rim and matcap take the light (0..1)", kMaterialToon, false, offsetof(MaterialData, rimLightingMix), false},
+    {"hairHighlightColor", "Toon hair highlight color", kMaterialToon, true, offsetof(MaterialData, hairHighlightColor)},
+    {"hairHighlightPosition", "Toon hair highlight height (-1..1)", kMaterialToon, false, offsetof(MaterialData, hairHighlightPosition), false, FeatureKey::Signed},
+    {"hairHighlightWidth", "Toon hair highlight width", kMaterialToon, false, offsetof(MaterialData, hairHighlightWidth), false},
+    {"hairHighlightSoftness", "Toon hair highlight soft edge (0..1)", kMaterialToon, false, offsetof(MaterialData, hairHighlightSoftness), false},
     {"wind", "Wind sway (m, vertex alpha)", kMaterialWind, false, offsetof(MaterialData, windStrength)},
     {"rim", "Rim light strength", kMaterialRim, false, offsetof(MaterialData, rimStrength)},
     {"rimColor", "Rim light color", kMaterialRim, true, offsetof(MaterialData, rimColor)},
@@ -1102,6 +1110,8 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
                 md.shadeMultiplyTexture = toon.shadeTexture = picture(v.shade, 0);
                 md.shadingShiftTexture = picture(v.shift, 1);
                 md.shadingShiftTextureScale = v.shiftScale;
+                md.matcapTexture = picture(v.matcap, 0);
+                md.rimMultiplyTexture = picture(v.rim, 0);
                 if (md.features & kMaterialOutline) md.outlineWidthMultiplyTexture = picture(v.outlineWidth, 1);
             }
             std::vector<std::string> problems;

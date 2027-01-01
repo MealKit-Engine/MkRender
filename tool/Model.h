@@ -56,6 +56,8 @@ struct ModelData {
 // Skins and animations are read like the engine's asset/ModelImport.cpp
 bool loadGltf(const std::string& path, ModelData& out, std::string& error);
 // The clips of a file for other models with its skeleton (ImportSettings::animations): mostly one without meshes, whose loadGltf fails
+// How many animations the file says it has (0: none, or not a model file). Reads only its description, not the meshes and pictures: for lists of files
+u32 countAnimations(const std::string& path);
 bool loadAnimations(const std::string& path, AnimationFile& out, std::string& error);
 
 // The materials of a .gltf/.glb without its meshes (the Material Library's list)

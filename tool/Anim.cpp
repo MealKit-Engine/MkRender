@@ -1,6 +1,7 @@
 #include "Anim.h"
 
 #include "Retarget.h"
+#include "Strings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -257,17 +258,19 @@ const AnimationClip* findClip(const std::vector<AnimationClip>& clips, const std
 }
 
 u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips,
-               std::vector<std::string>& problems, bool turned) {
+               std::vector<std::string>& problems, bool turned, u32* bones) {
+    if (bones) *bones = 0;
     turned = turned || file.turned;
     const auto& theirs = file.skeleton.joints;
     const auto& ours = skeleton.joints;
     const f32 factor = scale == file.scale ? 1.0f : scale / file.scale;
     u32 added = 0;
     if (const std::vector<BonePair> pairs = pairBones(file.skeleton, skeleton); !pairs.empty() && !sameRig(file.skeleton, skeleton, pairs, factor)) {
+        if (bones) *bones = static_cast<u32>(pairs.size());
         for (const AnimationClip& c : file.clips) {
             if (c.poses.empty()) continue;
             if (findClip(clips, c.name)) {
-                problems.push_back("clip '" + c.name + "' is left out: the model has one of that name");
+                problems.push_back(trf("clip '%s' is left out: the model has one of that name", c.name.c_str()));
                 continue;
             }
             AnimationClip made, clip;
@@ -298,11 +301,12 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
         const i32 parent = ours[j].parent, from = theirs[static_cast<size_t>(joints[j])].parent;
         if (parent >= 0 && joints[static_cast<size_t>(parent)] >= 0 && from != joints[static_cast<size_t>(parent)]) ++elsewhere;
     }
+    if (bones) *bones = static_cast<u32>(matched);
     if (matched == 0) {
-        problems.push_back("no joint has a name of this model's skeleton, and not both are known as humans (name the bones in the Animation window)");
+        problems.push_back(tr("no joint has a name of this model's skeleton, and not both are known as humans (name the bones in the Animation window)"));
         return 0;
     }
-    if (elsewhere) problems.push_back(std::to_string(elsewhere) + " joint(s) hang from another parent than in this model: they may turn wrongly");
+    if (elsewhere) problems.push_back(trf("%d joint(s) hang from another parent than in this model: they may turn wrongly", static_cast<int>(elsewhere)));
     for (size_t j = 0; j < ours.size(); ++j) {
         if (ours[j].parent >= 0 || joints[j] < 0 || theirs[static_cast<size_t>(joints[j])].parent >= 0) continue;
         f32 most = 0.0f, apart = 0.0f;
@@ -312,14 +316,14 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
                 most = std::max({most, std::fabs(a), std::fabs(b)});
                 apart = std::max(apart, std::fabs(a - b));
             }
-        if (apart > 0.01f * most) problems.push_back("what its skeleton hangs from is turned or scaled another way than this model's (export both the same way)");
+        if (apart > 0.01f * most) problems.push_back(tr("what its skeleton hangs from is turned or scaled another way than this model's (export both the same way)"));
         break;
     }
     size_t compared = 0, longer = 0;
     for (const AnimationClip& c : file.clips) {
         if (c.poses.empty()) continue;
         if (findClip(clips, c.name)) {
-            problems.push_back("clip '" + c.name + "' is left out: the model has one of that name");
+            problems.push_back(trf("clip '%s' is left out: the model has one of that name", c.name.c_str()));
             continue;
         }
         AnimationClip clip;
@@ -350,7 +354,7 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
         clips.push_back(std::move(clip));
         ++added;
     }
-    if (longer * 2 > compared) problems.push_back("its bones have other lengths than this model's: the clips stretch the model to them");
+    if (longer * 2 > compared) problems.push_back(tr("its bones have other lengths than this model's: the clips stretch the model to them"));
     return added;
 }
 

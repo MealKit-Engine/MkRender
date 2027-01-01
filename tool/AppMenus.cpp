@@ -820,8 +820,7 @@ void App::drawTreeNode(const Entity& e) {
         else x = rowMax.x; // the field stands there
         // "!": a problem (red) or a warning (orange), the text on hover of the row
         if (badge != m_badges.end()) text("!", ImGui::ColorConvertFloat4ToU32(badge->second.error ? mkkit::danger() : mkkit::warning()));
-        const KindInfo* kindInfo = findKind(e.kind);
-        std::string kind = kindInfo && kindInfo->game ? kindInfo->label : e.kind;
+        std::string kind = kindText(e.kind, e, true);
         if (m_favorites.count(e.id)) kind += "  \xE2\x98\x85";
         if (e.prefab) kind += (iconFont ? std::string("  ") + kIconLinked : std::string("  [P]")) + (e.overrides.empty() ? "" : "*"); // from a prefab, * with values of its own
         if (isHidden(e)) kind += tr("  (hidden)");

@@ -171,7 +171,7 @@ void App::drawAnimEffects(const std::string& model) {
             pointCombo("##to", line.tip);
             if (line.point == line.tip) {
                 ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
-                ImGui::TextWrapped("%s", tr("A trail is drawn between two places: save a second attach point (the weapon's tip) and pick it under To."));
+                ImGui::TextWrapped("%s", tr("A trail is drawn between two places: save a second attach point (the weapon's tip) and pick it under To. Add weapon trail, under Hold a model at a joint, makes both."));
                 ImGui::PopStyleColor();
             }
             form::label(tr("Lasts"));
@@ -212,6 +212,16 @@ void App::drawAnimEffects(const std::string& model) {
     if (ImGui::Button(tr("Add trail"))) {
         ImportEffect line;
         line.point = settings.attach.front().name, line.tip = settings.attach.back().name;
+        // Rather a "..._base" and its "..._tip" that have no trail yet
+        for (const ImportAttach& p : settings.attach) {
+            if (!p.name.ends_with("_base")) continue;
+            const std::string tip = p.name.substr(0, p.name.size() - 4) + "tip";
+            if (std::any_of(settings.attach.begin(), settings.attach.end(), [&](const ImportAttach& q) { return q.name == tip; }) &&
+                std::none_of(settings.effects.begin(), settings.effects.end(), [&](const ImportEffect& l) { return l.trail() && l.point == p.name; })) {
+                line.point = p.name, line.tip = tip;
+                break;
+            }
+        }
         settings.effects.push_back(line);
         changed = true;
     }

@@ -1,5 +1,7 @@
 #include "Retarget.h"
 
+#include "Strings.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -389,12 +391,12 @@ void mapHumanBones(Skeleton& s, const std::vector<std::pair<std::string, i32>>& 
     for (const auto& [name, joint] : chosen) {
         const i32 b = humanBoneNamed(name);
         if (b < 0) {
-            problems.push_back("bone " + name + ": no such human bone (hips, spine, leftUpperArm ...)");
+            problems.push_back(trf("bone %s: no such human bone (hips, spine, leftUpperArm ...)", name.c_str()));
             continue;
         }
         const auto at = std::find_if(s.joints.begin(), s.joints.end(), [&](const Skeleton::Joint& j) { return j.name == joint; });
         if (at == s.joints.end() && joint != "none") {
-            problems.push_back("bone " + name + ": no joint '" + joint + "'");
+            problems.push_back(trf("bone %s: no joint '%s'", name.c_str(), joint.c_str()));
             continue;
         }
         const i32 index = at == s.joints.end() ? -1 : static_cast<i32>(at - s.joints.begin());

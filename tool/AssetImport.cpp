@@ -1,5 +1,7 @@
 #include "AssetImport.h"
 
+#include "Strings.h"
+
 #include "ImportSettings.h"
 
 #include <mkcontract/Files.h>
@@ -65,7 +67,7 @@ Plan plan(const std::string& file, const std::string& assetsDir, const std::stri
     Plan p;
     std::string bytes;
     if (!mkcontract::readFile(file, bytes)) {
-        p.error = "cannot read " + file;
+        p.error = trf("cannot read %s", file.c_str());
         return p;
     }
     const fs::path source = pathOf(file), assets = pathOf(assetsDir);
@@ -139,7 +141,7 @@ std::string apply(const Plan& plan, const std::string& assetsDir) {
         fs::create_directories(to.parent_path(), ec);
         if (c.to == plan.main && !plan.text.empty()) {
             std::ofstream out(to, std::ios::binary | std::ios::trunc);
-            if (!out.write(plan.text.data(), static_cast<std::streamsize>(plan.text.size()))) return "cannot write " + utf8Of(to);
+            if (!out.write(plan.text.data(), static_cast<std::streamsize>(plan.text.size()))) return trf("cannot write %s", utf8Of(to).c_str());
             continue;
         }
         if (fs::equivalent(pathOf(c.from), to, ec)) continue;

@@ -800,6 +800,20 @@ const char* App::entityIcon(const Entity& e) const {
     return kIconFlag;
 }
 
+std::string App::kindText(const std::string& kind, const Entity& e, bool brief) {
+    const KindInfo* info = findKind(kind);
+    if (!info) return kind;
+    if (info->game) return info->label; // as its code names it
+    if (!e.model.empty() && kind == kKindSolid) return brief ? tr("Solid model") : tr("Solid model (collides)");
+    if (!e.model.empty() && kind == kKindDecoration) {
+        const bool figure = !m_assets.model(e.model).skeleton.human.empty();
+        if (brief) return figure ? tr("Character") : tr("Model");
+        return figure ? tr("Character (no collision)") : tr("Model (no collision)");
+    }
+    if (brief && kind == kKindDecoration) return tr("Decoration");
+    return tr(info->label.c_str());
+}
+
 // What MkRender can see without the game: model and image files that don't load, sprites without an image, kinds the project
 // doesn't have, probes not baked. Field values (rows, required fields) are checked by the editor, which has the game's types
 void App::updateBadges() {

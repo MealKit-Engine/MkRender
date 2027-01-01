@@ -5,7 +5,7 @@ sceneedit); this checks that the window uses them.
 
 usage: edit_e2e.py <MkRender binary>      (by hand, it needs a screen: xvfb-run; under a minute, the cases run at the same time)
 """
-import os, shutil, subprocess, sys, tempfile
+import json, os, shutil, struct, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 binary = os.path.abspath(sys.argv[1])
@@ -152,12 +152,43 @@ def undo():
     c.run("place prefabs/lamp.prefab 1 0 0\nwait 2\ncommand Unpack prefab\nwait 2")
     c.check(all("prefab" not in o for o in c.objects.values()) and len(c.objects) == 3, "unpacked objects have no link")
 
+# A rod on two joints with one clip, and a stick of 1 m with its origin near one end
+def attach():
+    c = Case("attach", entity(1, "Figure", "0 0 0", kind="decoration", extra="model models/rod.gltf\n"))
+    os.makedirs(f"{c.assets}/models")
+    f32 = lambda *v: struct.pack(f"<{len(v)}f", *v)
+    def gltf(name, parts, types, more):
+        views, accessors, data = [], [], b""
+        for part, (kind, component, count, extra) in zip(parts, types):
+            views.append({"buffer": 0, "byteOffset": len(data), "byteLength": len(part)})
+            accessors.append({"bufferView": len(accessors), "componentType": component, "count": count, "type": kind, **extra})
+            data += part + b"\0" * (-len(part) % 4)
+        open(f"{c.assets}/models/{name}.bin", "wb").write(data)
+        json.dump({"asset": {"version": "2.0"}, "buffers": [{"uri": f"{name}.bin", "byteLength": len(data)}], "bufferViews": views, "accessors": accessors, **more}, open(f"{c.assets}/models/{name}.gltf", "w"))
+    still = f32(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)
+    gltf("rod", [f32(0, 0, 0, 0.1, 2, 0, -0.1, 2, 0), struct.pack("<12B", 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0), f32(*[1, 0, 0, 0] * 3),
+                 still + f32(0, 0, 0, 1) + still + f32(0, -1, 0, 1), f32(0, 1), f32(0, 0, 0, 1, 0, 0, 0.7071068, 0.7071068)],
+         [("VEC3", 5126, 3, {"min": [-0.1, 0, 0], "max": [0.1, 2, 0]}), ("VEC4", 5121, 3, {}), ("VEC4", 5126, 3, {}), ("MAT4", 5126, 2, {}), ("SCALAR", 5126, 2, {"min": [0], "max": [1]}), ("VEC4", 5126, 2, {})],
+         {"scene": 0, "scenes": [{"nodes": [0, 2]}], "nodes": [{"name": "root", "children": [1]}, {"name": "hand", "translation": [0, 1, 0]}, {"mesh": 0, "skin": 0}],
+          "skins": [{"joints": [0, 1], "inverseBindMatrices": 3}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}]}],
+          "animations": [{"name": "turn", "samplers": [{"input": 4, "output": 5}], "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}}]}]})
+    gltf("stick", [f32(-0.05, -0.1, 0, 0.05, -0.1, 0, 0, 0.9, 0)], [("VEC3", 5126, 3, {"min": [-0.05, -0.1, 0], "max": [0.05, 0.9, 0]})],
+         {"scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}], "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}]})
+    c.run("select 1\nview 6\nhold hand models/stick.gltf\nwait 4\nweapon-trail\nwait 4\nhold-mouse 0 0\nwait 3\nbutton down\nwait 2\nhold-mouse 0 -40\nwait 3\nbutton up\nwait 3")
+    text = open(f"{c.assets}/models/rod.gltf.import").read()
+    points = {w[1]: [float(v) for v in w[2:5]] for w in (l.split() for l in text.splitlines()) if w and w[0] == "attach"}
+    c.check(points.get("stick_base") == [0, 0, 0], f"the base is at the stick's origin ({text})")
+    tip = points.get("stick_tip", [0, 0, 0])
+    c.check(tip[1] > 1.0, f"the handle moved the tip up from 0.9 m, and the file has it ({tip})")
+    c.check("trail stick_base stick_tip" in text, "a trail runs between them")
+    c.near(1, "position", [0, 0, 0], "the figure itself stayed")
+
 def run(case):
     try: case()
     except Exception as e: failed.append(f"{case.__name__}: {e!r}"); print(f"  FAIL  {case.__name__}: {e!r}")
 
 with ThreadPoolExecutor(3) as pool:
-    list(pool.map(run, [vertex, surface, clipboard, replacing, instances, update, variant, scene_in_scene, undo]))
+    list(pool.map(run, [vertex, surface, clipboard, replacing, instances, update, variant, scene_in_scene, undo, attach]))
 shutil.rmtree(work)
 print("\n".join(failed[-3:]))
 print("FAIL" if failed else "PASS")

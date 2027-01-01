@@ -200,6 +200,7 @@ int main() {
         CHECK(m.skeleton.joints.size() == 200 && m.mesh.vertices.size() == 600 && m.mesh.skin.size() == 600);
         AnimationFile moves;
         CHECK(loadAnimations(chain(folder, "moves.gltf", 200, 0.0f, false), moves, error) && moves.clips.size() == 1);
+        CHECK(countAnimations((folder / "moves.gltf").string()) == 1 && countAnimations((folder / "chain.gltf").string()) == 0 && countAnimations((folder / "none.glb").string()) == 0);
         ModelData none;
         CHECK(!loadGltf((folder / "moves.gltf").string(), none, error) && error.find("only animations") == 0);
         std::vector<std::string> problems;
@@ -256,7 +257,8 @@ int main() {
         moves.clips.push_back(clip);
         std::vector<AnimationClip> clips;
         std::vector<std::string> problems;
-        CHECK(shareClips(moves, posed, 1.0f, clips, problems) == 1 && problems.empty());
+        u32 bones = 0;
+        CHECK(shareClips(moves, posed, 1.0f, clips, problems, false, &bones) == 1 && problems.empty() && bones > 0);
         if (clips.size() == 1) {
             std::vector<Mat4> world;
             jointMatrices(posed, clips[0].poses, world);

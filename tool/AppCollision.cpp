@@ -5,6 +5,13 @@
 
 namespace mkrender::tool {
 
+namespace {
+// The model is loaded the same way with both: what else differs (collision, attach points, effects) is read where it is used
+bool loadsSame(const ImportSettings& a, const ImportSettings& b) {
+    return a.scale == b.scale && a.lods == b.lods && a.textureSize == b.textureSize && a.animations == b.animations && a.bones == b.bones && a.materials == b.materials;
+}
+} // namespace
+
 App::ImportView& App::importOf(const std::string& model) {
     ImportView& view = m_imports[model];
     if (view.checked != 0.0 && m_time - view.checked < 1.0) return view;
@@ -21,8 +28,7 @@ App::ImportView& App::importOf(const std::string& model) {
     view.settings = parseImport(view.text);
     view.read = true;
     // Changed since it was last looked at: the loaded model is of the old settings
-    if (!first && (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations ||
-        before.bones != view.settings.bones || before.materials != view.settings.materials))
+    if (!first && !loadsSame(before, view.settings))
         m_reimport.insert(model);
     return view;
 }
@@ -38,8 +44,7 @@ void App::saveImport(const std::string& model) {
     }
     m_importUndo.emplace_back(model, view.text);
     const ImportSettings before = parseImport(view.text);
-    if (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations ||
-        before.bones != view.settings.bones || before.materials != view.settings.materials)
+    if (!loadsSame(before, view.settings))
         m_reimport.insert(model);
     view.text = text;
     std::error_code ec;
@@ -47,7 +52,22 @@ void App::saveImport(const std::string& model) {
     if (ec) view.time = {};
 }
 
+void App::undoImport(const std::string& model) {
+    if (m_importUndo.empty() || m_importUndo.back().first != model) return;
+    if (!writeImportText(m_assets.resolve(model), m_importUndo.back().second)) {
+        say(trn("Cannot write %s"), (model + kImportSuffix).c_str());
+        return;
+    }
+    if (!loadsSame(importOf(model).settings, parseImport(m_importUndo.back().second))) m_reimport.insert(model);
+    m_importUndo.pop_back();
+    m_imports[model] = {};
+}
+
 void App::applyImportChanges() {
+    if (m_modelLanguage != language()) { // what files say about themselves is put in words as they load
+        if (!m_modelLanguage.empty()) m_reimportAll = true, m_modelProblems.clear();
+        m_modelLanguage = language();
+    }
     if (m_reimportAll) m_assets.reloadModels();
     else
         for (const std::string& model : m_reimport) {
@@ -113,8 +133,18 @@ void App::drawModelImport(const std::string& model, const ModelEntry& entry) {
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
             ImGui::SetNextItemWidth(-1);
             ImGui::InputTextWithHint("##search", tr("Search"), search, sizeof(search));
-            for (const std::string& file : m_assets.modelFiles())
-                if (file != model && lower(file).find(lower(search)) != std::string::npos && ImGui::Selectable(file.c_str())) add = file;
+            bool any = false;
+            for (const std::string& file : m_assets.modelFiles()) {
+                if (file == model || std::find(s.animations.begin(), s.animations.end(), file) != s.animations.end()) continue;
+                const u32 clips = m_assets.clipCount(file);
+                if (!clips) continue; // nothing to add from it
+                any = true;
+                if (lower(file).find(lower(search)) == std::string::npos) continue;
+                if (ImGui::Selectable(file.c_str())) add = file;
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", trf("%d clips", static_cast<int>(clips)).c_str());
+            }
+            if (!any) ImGui::TextDisabled("%s", tr("No other model file here has animations. Drop a .glb with animations on the window to add one."));
             ImGui::EndCombo();
         }
         ImGui::SetItemTooltip("%s", tr("The model also plays the animations of these files. They are fitted to its skeleton when it is another human's (see Bones in the Animation window)"));
@@ -123,14 +153,31 @@ void App::drawModelImport(const std::string& model, const ModelEntry& entry) {
         for (size_t i = 0; i < s.animations.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
             row("");
+            ImGui::BeginGroup(); // what is said about the file stands under its name
             if (ImGui::SmallButton(tr("Remove"))) {
                 s.animations.erase(s.animations.begin() + static_cast<std::ptrdiff_t>(i));
                 save = true;
+                ImGui::EndGroup();
                 ImGui::PopID();
                 break;
             }
             ImGui::SameLine();
             ImGui::TextUnformatted(s.animations[i].c_str());
+            // What came of it: taken clips and fitting bones, and why when there are none
+            const auto from = std::find_if(entry.clipFiles.begin(), entry.clipFiles.end(), [&](const ModelEntry::ClipFile& f) { return f.file == s.animations[i]; });
+            if (from != entry.clipFiles.end()) {
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::PushStyleColor(ImGuiCol_Text, from->clips ? ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled) : mkkit::warning());
+                if (from->clips) ImGui::TextUnformatted(trf("%d clips, %d bones matched", static_cast<int>(from->clips), static_cast<int>(from->bones)).c_str());
+                else if (from->bones) ImGui::TextUnformatted(trf("No clips taken, %d bones matched", static_cast<int>(from->bones)).c_str());
+                else ImGui::TextUnformatted(tr("Nothing taken from this file"));
+                ImGui::PopStyleColor();
+                ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
+                for (const std::string& problem : from->problems) ImGui::TextUnformatted(problem.c_str());
+                ImGui::PopStyleColor();
+                ImGui::PopTextWrapPos();
+            }
+            ImGui::EndGroup();
             ImGui::PopID();
         }
     }
@@ -289,14 +336,7 @@ void App::drawCollisionSettings(const std::string& model, const ModelEntry& entr
     }
     if (save) saveImport(model);
     if (!m_importUndo.empty() && m_importUndo.back().first == model) {
-        if (ImGui::Button(tr("Undo import change"))) {
-            const std::string before = m_importUndo.back().second;
-            if (writeImportText(m_assets.resolve(model), before)) {
-                m_importUndo.pop_back();
-                view = {};
-                m_reimport.insert(model);
-            } else say(trn("Cannot write %s"), (model + kImportSuffix).c_str());
-        }
+        if (ImGui::Button(tr("Undo import change"))) undoImport(model);
     }
     if (!m_showCollision && ImGui::Button(tr("Show collision shapes"))) m_showCollision = true;
     ImGui::EndDisabled();

@@ -834,7 +834,7 @@ void App::frame(f64 dt) {
         drawOverlay();
         drawViewMode();
         drawPlayButtons();
-        drawGizmo();
+        if (!drawAttachGizmo()) drawGizmo();
         drawFieldHandles();
         drawSpotHandle();
         drawPathHandles();

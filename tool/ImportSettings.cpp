@@ -102,6 +102,11 @@ ImportSettings parseImport(std::string_view text) {
             out.animations.push_back(line.substr(start, last - start + 1));
             continue;
         }
+        if (w[0] == "bone" && w.size() > 2 && out.bones.size() < 55) {
+            const size_t name = line.find(w[1], line.find("bone") + 4), start = line.find_first_not_of(" \t", name + w[1].size()), last = line.find_last_not_of(" \t");
+            out.bones.emplace_back(w[1], line.substr(start, last - start + 1));
+            continue;
+        }
         f32 v = 0.0f;
         const bool value = w.size() == 2 && number(w[1], v);
         if (w[0] == "scale" && value && v >= 0.001f && v <= 1000.0f) {
@@ -148,6 +153,7 @@ std::string importText(const ImportSettings& s) {
         body += " " + a.joint + "\n";
     }
     for (const std::string& file : s.animations) body += "animations " + file + "\n";
+    for (const auto& [bone, joint] : s.bones) body += "bone " + bone + " " + joint + "\n";
     for (const std::string& line : s.others) body += line + "\n";
     return body.empty() ? body : "@format import 1\n" + body;
 }

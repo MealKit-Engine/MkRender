@@ -1,5 +1,7 @@
 #include "Anim.h"
 
+#include "Retarget.h"
+
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -106,7 +108,7 @@ i32 jointNamed(const Skeleton& skeleton, const std::string& name, i32 hint) {
     if (hint >= 0 && hint < count && skeleton.joints[static_cast<size_t>(hint)].name == name) return hint;
     for (i32 j = 0; j < count; ++j)
         if (skeleton.joints[static_cast<size_t>(j)].name == name) return j;
-    return -1;
+    return name.empty() ? -1 : humanJointLike(skeleton, name);
 }
 
 Mat4 composeTrs(const JointPose& p) {
@@ -259,6 +261,31 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
     turned = turned || file.turned;
     const auto& theirs = file.skeleton.joints;
     const auto& ours = skeleton.joints;
+    const f32 factor = scale == file.scale ? 1.0f : scale / file.scale;
+    u32 added = 0;
+    if (const std::vector<BonePair> pairs = pairBones(file.skeleton, skeleton); !pairs.empty() && !sameRig(file.skeleton, skeleton, pairs, factor)) {
+        for (const AnimationClip& c : file.clips) {
+            if (c.poses.empty()) continue;
+            if (findClip(clips, c.name)) {
+                problems.push_back("clip '" + c.name + "' is left out: the model has one of that name");
+                continue;
+            }
+            AnimationClip made, clip;
+            std::vector<i16> moved;
+            retargetClip(file.skeleton, c, skeleton, pairs, made, moved);
+            if (std::find(made.keyed.begin(), made.keyed.end(), u8{1}) == made.keyed.end()) continue;
+            clip.name = c.name;
+            clip.frames = c.frames;
+            clip.duration = c.duration;
+            clip.keyed = std::move(made.keyed);
+            clip.poses.resize(static_cast<size_t>(c.frames) * ours.size());
+            for (size_t i = 0; i < clip.poses.size(); ++i) clip.poses[i] = ours[i % ours.size()].rest;
+            for (size_t i = 0; i < made.poses.size(); ++i) clip.poses[i / moved.size() * ours.size() + static_cast<size_t>(moved[i % moved.size()])] = made.poses[i];
+            clips.push_back(std::move(clip));
+            ++added;
+        }
+        return added;
+    }
     std::unordered_map<std::string, i32> byName; // the first of each name
     for (size_t j = 0; j < theirs.size(); ++j) byName.emplace(theirs[j].name, static_cast<i32>(j));
     std::vector<i16> joints(ours.size(), -1);
@@ -272,7 +299,7 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
         if (parent >= 0 && joints[static_cast<size_t>(parent)] >= 0 && from != joints[static_cast<size_t>(parent)]) ++elsewhere;
     }
     if (matched == 0) {
-        problems.push_back("no joint has a name of this model's skeleton");
+        problems.push_back("no joint has a name of this model's skeleton, and not both are known as humans (name the bones in the Animation window)");
         return 0;
     }
     if (elsewhere) problems.push_back(std::to_string(elsewhere) + " joint(s) hang from another parent than in this model: they may turn wrongly");
@@ -288,8 +315,6 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
         if (apart > 0.01f * most) problems.push_back("what its skeleton hangs from is turned or scaled another way than this model's (export both the same way)");
         break;
     }
-    const f32 factor = scale == file.scale ? 1.0f : scale / file.scale;
-    u32 added = 0;
     size_t compared = 0, longer = 0;
     for (const AnimationClip& c : file.clips) {
         if (c.poses.empty()) continue;

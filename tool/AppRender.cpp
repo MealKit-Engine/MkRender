@@ -674,7 +674,8 @@ void App::addScene(DrawList& list) {
         InstanceData inst;
         inst.color = e.color;
         inst.flags = e.flags & ~kInstanceHighlight;
-        if (isSelected(e.id) && !e.is(kKindTerrain)) inst.flags |= kInstanceHighlight; // ground shows its true colors: its box marks it
+        // A model and the ground show their true colors while selected (the box marks them); a plain box is tinted
+        if (isSelected(e.id) && e.model.empty() && !e.is(kKindTerrain)) inst.flags |= kInstanceHighlight;
         if (e.is(kKindTerrain)) {
             const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale, terrainLook(e));
             if (!t.error.empty()) reportProblem("Terrain " + e.name + ": " + t.error);

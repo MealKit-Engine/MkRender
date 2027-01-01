@@ -910,7 +910,7 @@ Height offset = 높이 간격
 Follow the slope = 경사 따르기
 Off: the copies stay upright, like fence posts = 끄면 울타리 기둥처럼 똑바로 서요
 Solid (collides) = solid(충돌함)
-Decoration (no collision) = decoration(충돌 없음)
+Decoration (no collision) = 장식(충돌 없음)
 Collision = 충돌
 Place again = 다시 놓기
 Replaces the %u objects in the folder %s = 오브젝트 %u개를 바꿔요. 폴더: %s
@@ -1292,4 +1292,26 @@ No such state: the game leaves this out = 없는 상태예요. 게임에서는 �
 To itself: never taken = 자기 자신으로는 전환하지 않아요
 Not a condition: the game leaves this out = 조건이 아니에요. 게임에서는 빠져요
 Not a condition = 조건이 아니에요
-Pick a state or an arrow to change its transitions. = 전환을 바꾸려면 상태나 화살표를 고르세요.
+
+# First-use hints
+%d notes about this file = 이 파일에 대한 알림 %d개
+No clips yet: add a file with animations under Animation files. = 아직 클립이 없어요. 애니메이션 파일에서 애니메이션이 든 파일을 추가하세요.
+Animation window = 애니메이션 창 열기
+Timeline and events, state preview, held weapons, effects and trails = 타임라인과 이벤트, 상태 미리보기, 손에 든 무기, 이펙트와 트레일
+Pick a state or an arrow to change its transitions. Shift and drag from one state to another to add one. = 전환을 바꾸려면 상태나 화살표를 고르세요. 한 상태에서 다른 상태로 Shift+드래그하면 새로 추가돼요.
+To save an attach point, pick a joint and type a name. = 부착 지점을 저장하려면 관절을 고르고 이름을 입력하세요.
+A trail is drawn between two places: save a second attach point (the weapon's tip) and pick it under To. = 트레일은 두 지점 사이에 그려져요. 부착 지점을 하나 더(무기 끝) 저장한 뒤 끝점에서 고르세요.
+
+# Built-in object kinds
+Solid box = 고체 상자
+Spawn point = 스폰 지점
+Reflection probe = 반사 프로브
+Reverb zone = 잔향 구역
+Virtual camera = 가상 카메라
+Terrain = 지형
+Scatter layer = 흩뿌리기 레이어
+Water volume = 물 영역
+Post area = 후처리 영역
+Global illumination volume = 전역 조명 영역
+Occluder = 가리개
+A material graph makes a surface shader from connected nodes. Open one above, or type a new name and press + to start. = 머티리얼 그래프는 노드를 이어 표면 셰이더를 만들어요. 위에서 그래프를 열거나, 새 이름을 입력하고 +를 눌러 시작하세요.

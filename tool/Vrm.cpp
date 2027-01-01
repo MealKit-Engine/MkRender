@@ -148,7 +148,7 @@ std::string lowered(std::string s) {
 }
 
 void addExpression(VrmSource& out, std::string name, std::vector<VrmSource::Bind> binds, bool paints) {
-    if (paints) out.problems.push_back("expression '" + name + "' also changes materials (only its shape keys are used)");
+    if (paints) out.painting.push_back(name);
     if (name.empty() || binds.empty()) return;
     for (const VrmSource::Expression& other : out.expressions)
         if (other.name == name) return;
@@ -351,6 +351,11 @@ void readVrm(cgltf_data& data, VrmSource& out) {
     else if (!parse(one ? one : zero, vrm)) out.problems.push_back("its VRM part is damaged (read as a plain model)");
     else if (one) readBones1(vrm, data, out), readVrm1(vrm, out);
     else readBones0(vrm, data, out), readVrm0(vrm, data, out);
+    if (!out.painting.empty()) { // most avatars have some: one note, not one a face
+        std::string names;
+        for (const std::string& name : out.painting) names += (names.empty() ? "" : ", ") + name;
+        out.problems.push_back("only the shape keys of these expressions are used, not their material changes: " + names);
+    }
     for (cgltf_size i = 0; i < data.nodes_count; ++i)
         if (const char* text = extension(data.nodes[i].extensions, data.nodes[i].extensions_count, "VRMC_node_constraint")) {
             if (Json j; parse(text, j)) readConstraint(j, static_cast<u32>(i), out);

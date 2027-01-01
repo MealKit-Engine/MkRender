@@ -490,6 +490,7 @@ private:
         Vec3 holdOffset, holdTurn;        // from the joint: meters and degrees
         char attachName[48] = "";         // the attach point being edited
         i32 holdIndex = -1;               // of holdJoint, for joints of the same name
+        bool openHold = false;            // opens "Hold a model at a joint" on the next frame
         std::string set, stateName; // the previewed file and its state
         AnimPreview preview;
         std::map<std::string, float> params; // the blend parameters' sliders

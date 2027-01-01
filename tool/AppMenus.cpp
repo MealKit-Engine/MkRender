@@ -700,7 +700,7 @@ void App::drawAddMenu(const Vec3* at) {
             anyGame = true;
             continue;
         }
-        if (ImGui::MenuItem(k.label.c_str())) addEntity(k.name, at);
+        if (ImGui::MenuItem(tr(k.label.c_str()))) addEntity(k.name, at);
         if (k.name == kKindPointLight && ImGui::MenuItem(tr("Spot light"))) addSpotLight(at);
         if (k.name == kKindPointLight && ImGui::MenuItem(tr("Area light"))) addAreaLight(at);
     }
@@ -722,7 +722,7 @@ void App::drawIconKindMenu() {
     for (const std::string& name : names) {
         const KindInfo* kind = findKind(name);
         const bool hidden = m_hiddenIcons.count(name) != 0;
-        if (ImGui::MenuItem(((kind ? kind->label : name) + "##" + name).c_str(), nullptr, !hidden)) {
+        if (ImGui::MenuItem(((kind ? std::string(kind->game ? kind->label.c_str() : tr(kind->label.c_str())) : name) + "##" + name).c_str(), nullptr, !hidden)) {
             if (hidden) m_hiddenIcons.erase(name);
             else m_hiddenIcons.insert(name);
             savePrefs();

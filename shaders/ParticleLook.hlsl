@@ -35,6 +35,7 @@ static const uint kLookLit = 4u;
 static const uint kLookSegment = 8u; // part of a ribbon or a beam
 static const uint kLookFlat = 16u;   // a square across the axis
 static const uint kLookSheet = 32u;  // a segment whose packed directions are its two edges: it lies in the world instead of facing the camera
+static const uint kLookTall = 64u;   // a square with a height of its own: sizeEnd
 
 // pc (Forward.hlsl): instanceOffset = the Look array, paletteOffset = first look of the draw, lightOffset = the point lights' light per look (12
 // bytes, for lit ones; ~0 = none), debugView = scene depth (g_textures index, 0 = not readable this draw), highlight = 1: the overdraw view
@@ -91,6 +92,7 @@ LookVSOutput lookVertex(Look p, uint vertexId, float3 light)
     float3 toCamera = normalize(f.cameraPos.xyz - p.position);
     float3 right, up, world;
     bool segment = (p.flags & kLookSegment) != 0;
+    float2 across = float2(p.size, (p.flags & kLookTall) ? p.sizeEnd : p.size); // of a square
     if (p.flags & kLookFlat)
     {
         float3 n = dot(p.axis, p.axis) > 1e-12 ? normalize(p.axis) : float3(0, 1, 0);
@@ -101,7 +103,7 @@ LookVSOutput lookVertex(Look p, uint vertexId, float3 light)
         up = y * co - x * s;
         // Lifted a little toward the camera, or one that lies on the floor flickers with it
         float side = dot(n, f.cameraPos.xyz - p.position) < 0.0 ? -1.0 : 1.0;
-        world = p.position + n * (side * 0.01) + (right * c.x + up * c.y) * (p.size * 0.5);
+        world = p.position + n * (side * 0.01) + (right * (c.x * across.x) + up * (c.y * across.y)) * 0.5;
     }
     else if (segment || dot(p.axis, p.axis) > 1e-12)
     {
@@ -120,11 +122,12 @@ LookVSOutput lookVertex(Look p, uint vertexId, float3 light)
     else
     {
         float s = sin(asfloat(p.rotation)), co = cos(asfloat(p.rotation));
-        float2 r = float2(c.x * co - c.y * s, c.x * s + c.y * co);
+        float2 d = c * across;
+        float2 r = float2(d.x * co - d.y * s, d.x * s + d.y * co);
         up = abs(toCamera.y) > 0.99 ? float3(0, 0, 1) : float3(0, 1, 0);
         right = normalize(cross(up, toCamera));
         up = cross(toCamera, right);
-        world = p.position + (right * r.x + up * r.y) * (p.size * 0.5);
+        world = p.position + (right * r.x + up * r.y) * 0.5;
         float3 turned = right * co + up * s; // the picture's own axes, for the normal
         up = up * co - right * s;
         right = turned;

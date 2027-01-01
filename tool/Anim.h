@@ -19,6 +19,20 @@ struct JointPose {
     Vec3 scale{1, 1, 1};
 };
 
+// A joint that follows another one's turning (VRMC_node_constraint): twist helpers, a second arm that moves with the first. In glTF space, like the poses
+enum class ConstraintKind : u32 {
+    Rotation, // turns like the source does against its own rest pose
+    Roll,     // the same, only around axis
+    Aim,      // axis points at the source
+};
+struct JointConstraint {
+    u32 joint = 0, source = 0; // Skeleton::joints
+    ConstraintKind kind = ConstraintKind::Rotation;
+    Vec3 axis;          // Roll, Aim: unit length, in the joint's own frame
+    f32 weight = 1.0f;  // 0..1: 0 leaves the rest pose
+};
+static_assert(sizeof(JointConstraint) == 28);
+
 struct Skeleton {
     struct Joint {
         std::string name;
@@ -28,6 +42,7 @@ struct Skeleton {
     };
     std::vector<Joint> joints;
     Mat4 root = Mat4::identity(); // node transform above the root joint (glTF space, row vectors)
+    std::vector<JointConstraint> constraints; // in the order they are applied (linkConstraints)
     bool valid() const { return !joints.empty(); }
 };
 
@@ -47,7 +62,12 @@ void samplePose(const Skeleton& skeleton, const AnimationClip& clip, f32 seconds
 void restPose(const Skeleton& skeleton, std::vector<JointPose>& out);
 // Between two poses, per joint (weight 0 = a, 1 = b; the engine's blendPoses). out may be a or b
 void blendPoses(const std::vector<JointPose>& a, const std::vector<JointPose>& b, f32 weight, std::vector<JointPose>& out);
-// Joint world matrices (glTF space, row vectors, including the root node transform)
+// Turns the joints that have a constraint, whatever a clip says for them. jointMatrices does this by itself: poses stay as they were sampled
+void constrainPose(const Skeleton& skeleton, std::vector<JointPose>& pose);
+// Sorts a skeleton's constraints so that each comes after those it follows, and leaves out what can't work (no such joint, a second one for a joint, a
+// circle). Returns how many were left out
+u32 linkConstraints(Skeleton& skeleton);
+// Joint world matrices (glTF space, row vectors, including the root node transform), constraints applied
 void jointMatrices(const Skeleton& skeleton, const std::vector<JointPose>& pose, std::vector<Mat4>& out);
 // View palette: joint world × inverse bind, in MealKit coordinates (z flipped). Passed directly to the renderer's drawSkinned
 void skinPalette(const Skeleton& skeleton, const std::vector<JointPose>& pose, std::vector<BoneMatrix>& out);

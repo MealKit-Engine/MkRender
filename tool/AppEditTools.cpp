@@ -817,6 +817,7 @@ void App::updateBadges() {
             if (!m.ok) add(true, trf("Model %s: %s", path.c_str(), m.error.c_str()));
             else if (!m.warnings.empty()) add(false, path + ": " + m.warnings.front());
             for (const std::string& w : m.warnings) reportProblem(path + ": " + w);
+            if (const std::string problem = m_assets.materialLineError(path); !problem.empty()) add(false, problem), reportProblem(path + ": " + problem);
         };
         if (e.is(kKindTerrain) && !e.field("layers").empty()) checkModel(e.field("layers"));
         if (const std::string used = materialFile(e.field("material")); !used.empty()) checkModel(used);

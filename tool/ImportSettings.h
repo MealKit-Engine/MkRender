@@ -28,6 +28,9 @@
 //   effect <effect> <attach point> [on <event>] [off <event>] [stay]
 //   trail <attach point> <attach point> <seconds> <color> [<end color>] [add] [picture <file>] [on <event>] [off <event>] [stay]
 //                                   particle effects and weapon trails that stay at attach points, switched by animation events (asset/Attached.h)
+//   material <file.material> <material name>
+//                                   that material of the model (the name is the rest of the line) is drawn with a material instance (MaterialFile.h,
+//                                   a path under assets without spaces), the others stay as they are
 // A picture a glTF refers to can have its own "<picture>.import" with a texturesize line.
 // Lines this doesn't know are kept. No window, no GPU.
 namespace mkrender::tool {
@@ -75,6 +78,7 @@ struct ImportSettings {
     std::vector<ImportEffect> effects;
     std::vector<std::string> animations; // paths under assets
     std::vector<std::pair<std::string, std::string>> bones; // human bone, joint ("none": no joint)
+    std::vector<std::pair<std::string, std::string>> materials; // material name, .material file (Assets::model)
     std::vector<std::string> others;  // comments and lines of other settings, written back as they are
 };
 

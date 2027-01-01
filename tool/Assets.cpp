@@ -245,6 +245,26 @@ std::string Assets::relative(const std::string& absolute) const {
 }
 
 const ModelEntry& Assets::model(const std::string& path) {
+    ModelEntry& entry = loaded(path);
+    bool again = false; // a file that couldn't be read before, or its outline is smoothed since: other meshes, in the same entry
+    for (ModelEntry::MaterialLine& line : entry.materialLines) {
+        const Instance& in = instance(line.file);
+        u32& id = entry.materialIds[line.material];
+        if (!in.made || (id == in.material && (line.smoothHull || !in.smoothHull))) continue;
+        id = in.material;
+        line.smoothHull = in.smoothHull;
+        again = true;
+    }
+    ModelData data;
+    std::string error;
+    if (!again || !loadGltf(resolve(path), data, error)) return entry;
+    for (MeshData* mesh : {&data.mesh, &data.pieces})
+        for (Vertex& v : mesh->vertices) v.material = static_cast<u16>(v.material < entry.materialIds.size() ? entry.materialIds[v.material] : 0);
+    uploadMeshes(data, entry);
+    return entry;
+}
+
+ModelEntry& Assets::loaded(const std::string& path) {
     auto it = m_models.find(path);
     if (it != m_models.end()) return it->second;
     ModelEntry& entry = m_models[path];
@@ -268,7 +288,22 @@ const ModelEntry& Assets::model(const std::string& path) {
         entry.materialData.push_back(d);
     }
     entry.materialNames = data.gltfNames;
+    const ImportSettings settings = readImport(resolve(path));
+    std::vector<std::string> unnamed;
     entry.materialIds = materials;
+    for (const auto& [name, file] : settings.materials) { // their base is mostly this very model, whose materials are known by now
+        const auto found = std::find(entry.materialNames.begin(), entry.materialNames.end(), name);
+        if (found == entry.materialNames.end()) {
+            unnamed.push_back("it has no material named " + name + " (" + file + ")");
+            continue;
+        }
+        const size_t index = static_cast<size_t>(found - entry.materialNames.begin());
+        std::erase_if(entry.materialLines, [&](const ModelEntry::MaterialLine& l) { return l.material == index; }); // the last line counts
+        const Instance& in = instance(file);
+        if (in.made) entry.materialIds[index] = in.material;
+        entry.materialLines.push_back({index, file, in.made && in.smoothHull});
+    }
+    materials = entry.materialIds;
     entry.pick = PickMesh(data.mesh, data.materials);
     entry.hull = hullEdges(collisionHullPoints(data.mesh));
     if (data.skeleton.joints.empty()) entry.triangleEdges = meshEdges(data.mesh);
@@ -280,6 +315,7 @@ const ModelEntry& Assets::model(const std::string& path) {
     entry.boundsMax = data.boundsMax;
     entry.ok = true;
     entry.warnings = data.warnings;
+    entry.warnings.insert(entry.warnings.end(), unnamed.begin(), unnamed.end());
     entry.triangles = static_cast<u32>(data.mesh.indices.size() / 3);
     entry.materials = static_cast<u32>(data.materials.size());
     entry.textures = static_cast<u32>(data.images.size());
@@ -287,7 +323,6 @@ const ModelEntry& Assets::model(const std::string& path) {
     entry.bones = static_cast<u32>(data.skeleton.joints.size());
     entry.skeleton = std::move(data.skeleton);
     entry.clips = std::move(data.clips);
-    const ImportSettings settings = readImport(resolve(path));
     for (const std::string& file : settings.animations) {
         AnimationFile clips;
         std::string error;
@@ -337,9 +372,9 @@ bool Assets::baseMaterial(const std::string& base, MaterialData& out) {
     std::string name;
     const std::string file = materialFile(base, &name);
     if (file.empty()) return false;
-    const ModelEntry& source = model(file);
+    const ModelEntry& source = loaded(file); // also while it is being read: one of its own material lines asks
     const auto found = std::find(source.materialNames.begin(), source.materialNames.end(), name);
-    if (!source.ok || found == source.materialNames.end()) return false;
+    if (found == source.materialNames.end()) return false;
     out = source.materialData[static_cast<size_t>(found - source.materialNames.begin())];
     return true;
 }
@@ -464,6 +499,15 @@ const ModelEntry& Assets::model(const std::string& path, const std::string& mate
         for (Vertex& v : mesh->vertices) v.material = static_cast<u16>(id);
     uploadMeshes(data, entry);
     return entry;
+}
+
+std::string Assets::materialLineError(const std::string& path) {
+    for (const ModelEntry::MaterialLine& line : model(path).materialLines) {
+        const Instance& in = instance(line.file);
+        for (const std::string* error : {&in.fileError, &in.baseError, &in.pictureError})
+            if (!error->empty()) return *error;
+    }
+    return {};
 }
 
 std::string Assets::materialError(const std::string& path, const std::string& material) {

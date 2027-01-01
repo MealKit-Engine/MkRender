@@ -22,7 +22,7 @@ App::ImportView& App::importOf(const std::string& model) {
     view.read = true;
     // Changed since it was last looked at: the loaded model is of the old settings
     if (!first && (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations ||
-        before.bones != view.settings.bones))
+        before.bones != view.settings.bones || before.materials != view.settings.materials))
         m_reimport.insert(model);
     return view;
 }
@@ -39,7 +39,7 @@ void App::saveImport(const std::string& model) {
     m_importUndo.emplace_back(model, view.text);
     const ImportSettings before = parseImport(view.text);
     if (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations ||
-        before.bones != view.settings.bones)
+        before.bones != view.settings.bones || before.materials != view.settings.materials)
         m_reimport.insert(model);
     view.text = text;
     std::error_code ec;
@@ -50,7 +50,10 @@ void App::saveImport(const std::string& model) {
 void App::applyImportChanges() {
     if (m_reimportAll) m_assets.reloadModels();
     else
-        for (const std::string& model : m_reimport) m_assets.reload(model);
+        for (const std::string& model : m_reimport) {
+            m_assets.reload(model);
+            if (const auto t = m_thumbs.find(model); t != m_thumbs.end()) t->second.drawn = false;
+        }
     m_reimport.clear();
     m_reimportAll = false;
 }
@@ -131,10 +134,67 @@ void App::drawModelImport(const std::string& model, const ModelEntry& entry) {
             ImGui::PopID();
         }
     }
+    drawMaterialLines(model, entry);
     ImGui::EndDisabled();
     if (save) saveImport(model);
     ImGui::PopID();
     ImGui::PopID();
+}
+
+void App::setMaterialLine(const std::string& model, const std::string& name, const std::string& file) {
+    auto& lines = importOf(model).settings.materials;
+    std::erase_if(lines, [&](const auto& l) { return l.first == name; });
+    if (!file.empty()) lines.emplace_back(name, file);
+    saveImport(model);
+}
+
+// Each material of the model and the .material file it is drawn with: an avatar's face gets its shadow picture, the rest stays
+void App::drawMaterialLines(const std::string& model, const ModelEntry& entry) {
+    if (std::all_of(entry.materialNames.begin(), entry.materialNames.end(), [](const std::string& n) { return n.empty(); })) return;
+    const auto lines = importOf(model).settings.materials; // a copy: a choice changes them
+    if (!lines.empty()) ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
+    const bool open = ImGui::TreeNodeEx("##materiallines", ImGuiTreeNodeFlags_SpanAvailWidth, lines.empty() ? "%s" : "%s (%zu)", tr("Single materials"), lines.size());
+    ImGui::SetItemTooltip("%s", tr("Changes one material of the model and leaves the others: a face shadow picture for the face alone. Saved next to the model, for every object that uses it"));
+    if (!open) return;
+    std::set<std::string> shown; // a name two materials share means the first
+    for (const std::string& name : entry.materialNames) {
+        if (name.empty() || !shown.insert(name).second) continue;
+        ImGui::PushID(name.c_str());
+        const auto line = std::find_if(lines.rbegin(), lines.rend(), [&](const auto& l) { return l.first == name; });
+        const std::string file = line == lines.rend() ? std::string() : line->second;
+        std::string picked = file;
+        row(name.c_str());
+        const f32 edit = file.empty() ? 0.0f : ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SetNextItemWidth(-std::max(edit, 1.0f));
+        if (ImGui::BeginCombo("##file", file.empty() ? tr("(the model's own)") : utf8Of(pathOf(file).stem()).c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::IsWindowAppearing()) m_libraryInstances = m_assets.files(".material");
+            if (ImGui::Selectable(tr("(the model's own)"), file.empty())) picked.clear();
+            if (ImGui::Selectable(tr("New instance..."))) {
+                askNewMaterialInstance(model + "#" + name);
+                m_matNewFor = model;
+            }
+            for (const std::string& m : m_libraryInstances)
+                if (m.find(' ') == std::string::npos && ImGui::Selectable(m.c_str(), m == file)) picked = m;
+            ImGui::EndCombo();
+        }
+        if (!file.empty()) ImGui::SetItemTooltip("%s", file.c_str());
+        dropAsset(picked, {".material"});
+        if (ImGui::BeginDragDropTarget()) { // from the Material Library
+            if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragMaterial)) {
+                const std::string dropped(static_cast<const char*>(p->Data), static_cast<size_t>(p->DataSize));
+                if (isMaterialInstance(dropped)) picked = dropped;
+            }
+            ImGui::EndDragDropTarget();
+        }
+        if (!file.empty()) {
+            ImGui::SameLine();
+            if (iconButton(kIconLookDev, tr("Edit material instance"))) openMaterialInstance(file);
+        }
+        if (picked != file && picked.find(' ') == std::string::npos) setMaterialLine(model, name, picked);
+        ImGui::PopID();
+    }
+    ImGui::TreePop();
+    if (const std::string problem = m_assets.materialLineError(model); !problem.empty()) ImGui::TextColored(mkkit::danger(), "%s", problem.c_str());
 }
 
 void App::drawTextureSizeMenu(const std::string& picture) {

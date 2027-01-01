@@ -1,7 +1,8 @@
 #pragma once
 
-// The events of the engine's animation state files (assets/animation/<set>.anim, "@format anim 1"; module-asset AnimStates.h),
-// read and changed for the Animation window. A change rewrites only the event's own line: everything else in the file stays as it was.
+// The engine's animation state files (assets/animation/<set>.anim, "@format anim 1"; module-asset AnimStates.h), read and changed
+// for the Animation window and the Animation Graph: events and transitions. A change rewrites only the event's or the transition's
+// own line: everything else in the file stays as it was.
 #include "Anim.h"
 
 #include <map>
@@ -25,7 +26,21 @@ struct AnimFilePoint { // a "<clip> <x> [y]" line under "blend", or "clip <name>
 
 struct AnimFileTransition {
     std::string target, when; // when: the rest of the line as written ("if speed > 0.6", "on push")
+    size_t line = 0;          // index into the file's lines
 };
+
+// A transition's `when`, as the engine reads it
+struct AnimCondition {
+    enum Op { Greater, Less, GreaterEq, LessEq, Equal, NotEqual, End } op = Greater;
+    std::string param; // "" for "end"
+    float value = 0.0f;
+    bool bare = false; // written as "param" or "!param": a yes or no
+};
+struct AnimWhen {
+    std::string trigger;            // "on <trigger>"
+    std::vector<AnimCondition> all; // "if a and b": every one
+};
+bool animWhen(std::string_view when, AnimWhen& out); // false: the engine reports the line and leaves the transition out
 
 struct AnimFileState {
     std::string name;
@@ -60,6 +75,16 @@ struct AnimWeight {
 // 1D: the two points around x. 2D: inverse squared distance, exactly one point when on it
 std::vector<AnimWeight> animBlendWeights(const AnimFileState& state, float x, float y);
 
+// Events of a state that plays, at a place of its cycle
+struct AnimEventsAt {
+    const std::vector<AnimFileEvent>* events = nullptr;
+    float phase = 0.0f;
+    bool loop = true;
+};
+// Whether what starts with event `on` and ends with `off` is on then (the engine's asset/Attached.h effectOn, from the events' places alone: a loop is taken
+// to have run before). on "": always. off "": to the end of the state
+bool animEventOn(const std::vector<AnimEventsAt>& states, std::string_view on, std::string_view off);
+
 struct AnimPreview {
     size_t state = 0, from = 0; // indices into the file's states
     float phase = 0.0f, fromPhase = 0.0f; // cycles
@@ -67,6 +92,8 @@ struct AnimPreview {
     float fade = 1.0f, fadeSeconds = 0.0f; // 0..1 from `from` to `state`
     // Switches as a transition would: the old state fades out over the new one's blendIn
     void go(const std::vector<AnimFileState>& states, size_t to);
+    // Back by some seconds, without a fade. False: before the state began
+    bool rewind(const std::vector<AnimFileState>& states, const std::vector<AnimationClip>& clips, float seconds);
     // One update with the parameter values (a name that is not in them is 0)
     void advance(const std::vector<AnimFileState>& states, const std::vector<AnimationClip>& clips, const std::map<std::string, float>& params, float dt);
     void pose(const std::vector<AnimFileState>& states, const Skeleton& skeleton, const std::vector<AnimationClip>& clips, std::vector<JointPose>& out) const;
@@ -74,6 +101,24 @@ struct AnimPreview {
     void poseLayer(const std::vector<AnimFileState>& states, const AnimFileLayer& layer, float weight, const Skeleton& skeleton,
                    const std::vector<AnimationClip>& clips, std::vector<JointPose>& out) const;
 };
+
+// The index (into states[state].transitions) of the one the engine takes now: the first whose trigger fired or whose conditions all
+// hold, -1 for none. target: the state it goes to, of the same layer. A name that is not in params is 0; "end": a non-looping state at phase 1
+int animTaken(const std::vector<AnimFileState>& states, size_t state, float phase, const std::map<std::string, float>& params,
+              const std::vector<std::string>& triggers, size_t* target = nullptr);
+// The state of that name in the same layer as states[state], states.size() if none
+size_t animTarget(const std::vector<AnimFileState>& states, size_t state, std::string_view name);
+bool animConditionHolds(const AnimCondition& c, const AnimFileState& state, float phase, const std::map<std::string, float>& params);
+
+// The text of a condition typed in the editor ("speed > 0.5 and grounded", "on push") as a line's `when`; "" if the engine would not
+// take it, or would read it as something else than it looks like ("speed>0.5" is a parameter of that name)
+std::string animWhenTyped(std::string_view typed);
+// Transitions. Each returns the whole new text, the old one if the change can't be made (unknown or own target, a bad `when`).
+// index: into states[state].transitions, whose order is their priority
+std::string animAddTransition(std::string_view text, size_t state, const std::string& target, const std::string& when);
+std::string animSetTransition(std::string_view text, size_t state, size_t index, const std::string& target, const std::string& when);
+std::string animRemoveTransition(std::string_view text, size_t state, size_t index);
+std::string animMoveTransition(std::string_view text, size_t state, size_t index, int by); // -1 up, +1 down
 
 // Each returns the whole new text. state: index into animStates(text), event: index into its events. Names are one word
 std::string animAddEvent(std::string_view text, size_t state, float at, const std::string& name, float most = 1.0f);

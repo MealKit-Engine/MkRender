@@ -7,6 +7,7 @@
 // No GPU (CI runners, software adapters are skipped by mkrhi): prints SKIP and passes, like the GPU checks in RenderTests.cpp.
 #include "mkrender/DrawList.h"
 #include "mkrender/Renderer.h"
+#include "mkrender/Trail.h"
 #include "mkrender/WaterSurface.h"
 #include "mkrhi/Rhi.h"
 
@@ -679,6 +680,28 @@ void fillFlatLooks(DrawList& list) {
     list.addParticleLook(ring);
 }
 
+// Weapon trails (Trail.h): swings of few points, seen from the front and from the side, one glowing, one with a picture, one in two parts
+void fillTrails(DrawList& list) {
+    const auto swing = [&](Vec3 hand, f32 turn, const TrailLook& look, int cut) {
+        std::vector<TrailEdge> edges;
+        for (int i = 0; i < 6; ++i) { // 150 degrees in 5 steps
+            const f32 a = -1.2f + 0.52f * static_cast<f32>(i), x = std::cos(a), y = std::sin(a);
+            const Vec3 blade{x * std::cos(turn), y, x * std::sin(turn)};
+            edges.push_back({hand + blade * 0.35f, hand + blade * 1.25f, 0.25f - 0.05f * static_cast<f32>(i), i == cut});
+        }
+        addTrail(list, edges.data(), edges.size(), look);
+    };
+    TrailLook look;
+    look.color = rgba(120, 220, 255, 230), look.colorEnd = rgba(40, 80, 255, 0);
+    swing({-2.6f, 1.3f, -1.2f}, 0.0f, look, -1);
+    look.flags = kLookAdditive, look.color = rgba(255, 160, 60, 255), look.colorEnd = rgba(255, 40, 20, 0);
+    swing({-0.6f, 1.3f, -1.2f}, 1.2f, look, -1);
+    look.flags = 0, look.color = rgba(255, 255, 255, 255), look.colorEnd = rgba(255, 255, 255, 60), look.texture = gSpriteIndex;
+    swing({0.5f, 1.3f, -1.2f}, 0.3f, look, -1);
+    look.texture = ~0u, look.color = look.colorEnd = rgba(255, 90, 180, 200), look.seconds = 0.22f;
+    swing({2.2f, 1.3f, -1.2f}, 0.0f, look, 3);
+}
+
 void fillDoubleSided(DrawList& list, const SceneIds& ids) {
     // floor, then three quads seen from behind: the single-sided one vanishes, the double-sided one is drawn (lit as the seen side),
     // the mixed mesh shows only its double-sided half
@@ -971,6 +994,7 @@ constexpr Shot kShots[] = {
     lookShot("particles_as_looks", 2),
     lookShot("particle_looks_fog", 4),
     lookShot("particle_flat", 5),
+    lookShot("weapon_trails", 6),
     lookShot("gpu_particles", 3),
     {"double_sided", LightingModel::Pbr, false, DebugView{}, false, false, false, true},
     {"double_sided_toon", LightingModel::Toon, false, DebugView{}, false, false, false, true},
@@ -1314,6 +1338,7 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1)
     if (shot.looks == 1 || shot.looks == 4) fillLooks(list, ids);
     if (shot.looks == 3) fillGpuParticles(list, ids, frame);
     if (shot.looks == 5) fillFlatLooks(list);
+    if (shot.looks == 6) fillTrails(list);
     if (shot.movers) {
         InstanceData mover{{1.0f, 0.3f, -2.0f}, rgba(240, 200, 60), {}, {0.6f, 0.6f, 0.6f}};
         if (shot.movers == 2) { // skinned: the palette moved the box 1 m (in the mesh's units: 1 / scale) since the last frame, the instance didn't

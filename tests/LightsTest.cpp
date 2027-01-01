@@ -120,6 +120,17 @@ void testTimeOfDay() {
     CHECK(only.sunColor.x == fresh.sunColor.x && only.sunDirection.x > 0.8f);
 }
 
+void testAnimeLook() {
+    Environment env;
+    env.sunDirection = {0.0f, 1.0f, 0.0f};
+    env.fogDensity = 0.02f;
+    setAnimeLook(env);
+    CHECK(env.postValue("toneMapping") == "false" && env.sunDirection.y == 1.0f && env.fogDensity == 0.02f && env.postValue("bloomIntensity") == "0.25");
+    const Vec3 lit = env.sunColor + (env.skyColor + env.groundColor) * 0.5f; // a wall facing the sun
+    CHECK(std::fabs(lit.x - 1.0f) < 0.03f && std::fabs(lit.y - 1.0f) < 0.03f && std::fabs(lit.z - 1.0f) < 0.03f);
+    CHECK(Environment{}.postValue("toneMapping") == "true"); // a scene that says nothing looks as before
+}
+
 void testKinds() {
     const KindInfo* area = findKind(kKindPostArea);
     CHECK(area && area->area && area->cosmetic && findKindField(kKindPostArea, "useBloom") && findKindField(kKindPointLight, "cookie"));
@@ -144,6 +155,7 @@ int main() {
     testLights();
     testPostAreas();
     testTimeOfDay();
+    testAnimeLook();
     testKinds();
     std::printf(failures ? "FAILED (%d)\n" : "PASS\n", failures);
     return failures ? 1 : 0;

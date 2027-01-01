@@ -176,4 +176,11 @@ void setTimeOfDay(Environment& env, f32 hour, f32 latitude, f32 north, bool colo
     env.fogColor = mix(a->fog, b->fog);
 }
 
+void setAnimeLook(Environment& env) {
+    env.sunColor = {0.76f, 0.74f, 0.7f};
+    env.skyColor = {0.22f, 0.28f, 0.4f};
+    env.groundColor = {0.26f, 0.24f, 0.22f};
+    env.setPost("toneMapping", "false");
+}
+
 } // namespace mkrender::tool

@@ -458,11 +458,23 @@ private:
     bool writeAnimFile(const std::string& path, const std::string& text);
     bool animShownPose(const Entity& e, const ModelEntry& model, std::vector<JointPose>& out) const; // the window's moment of this entity
     void drawAnimStates(const ModelEntry& model);
+    // The Animation Graph window (AppAnimGraph.cpp): the states of the previewed file as boxes, their transitions as arrows with the
+    // conditions; parameters to set, and the transitions to change. The Animation window's state preview plays it
+    void drawAnimGraph();
+    void openAnimGraph();
     void drawAnimJoints(const Entity& e, const ModelEntry& model);
     void drawAnimHold(const ModelEntry& model); // the joint and the model held there
     void drawAnimBones(const std::string& path, const ModelEntry& model); // which joint is which human bone, here and in its animation files (Retarget.h)
     void drawAttachPoints();                    // saved with the character's model
     void addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model); // after e's pose is in m_pose
+    // Effects and weapon trails at attach points (AppEffects.cpp)
+    void drawAnimEffects(const std::string& model);                                   // the list, saved with the model
+    void drawEffectMarks(const Entity& e, const ModelEntry& model);                   // where particle effects play now
+    void addAttachedTrails(DrawList& list, const Entity& e, const ModelEntry& model); // of the Animation window's moment
+    bool animMoment(const ModelEntry& model, f32 back, std::vector<JointPose>& pose, std::vector<AnimEventsAt>& events) const; // `back` seconds ago; false: before it began
+    bool attachPointPlace(const Entity& e, const ModelEntry& model, const std::vector<Mat4>& joints, const ImportAttach& point, Vec3& out) const;
+    std::vector<std::string> m_effectNames; // assets/effects
+    f64 m_effectNamesAt = 0.0;
     struct AnimView {
         u32 entity = 0;          // posed by the window while it is open, 0: none
         std::string clip;
@@ -471,6 +483,7 @@ private:
         int event = -1;          // picked, index into `events` of the window's state
         std::string state;       // "file state"
         char name[64] = "";      // of the picked or the next event
+        std::vector<AnimFileEvent> clipEvents; // of the window's state, while it shows a clip
         bool states = false, joints = false; // the state preview instead of a clip; joints drawn on the posed character
         std::string holdJoint, holdModel; // the preview of a model held at a joint; the model held is never saved
         Vec3 holdOffset, holdTurn;        // from the joint: meters and degrees
@@ -487,7 +500,23 @@ private:
             float weight = 1.0f; // where its parameter's slider stands, or the file's number
         };
         std::vector<Layer> layers; // one per layer of the file
+        bool follow = false;               // the preview takes transitions by their conditions, as the engine does
+        std::vector<std::string> triggers; // fired since the last step
     } m_anim;
+    struct AnimGraph {
+        int layer = -1;               // shown: -1 the states before the first layer
+        std::string selected;         // state name, "" none
+        std::string dragged;          // state being moved, or that a new transition is drawn from
+        bool linking = false;
+        std::map<std::string, ImVec2> places; // "set/layer/state": the box's centre, in units of the UI scale from the canvas origin
+        ImVec2 pan{};
+        std::string newTarget;
+        char newWhen[128] = "";
+        std::string linkFrom, linkTo; // of the popup after a drag from one state to another
+        std::string active, flashFrom, flashTo; // the playing state last frame, and the change just made
+        f64 flashAt = -10.0;
+    } m_animGraph;
+    bool m_showAnimGraph = false;
     struct AnimFile {
         std::string path, text;
     };
@@ -545,6 +574,7 @@ private:
     bool m_showMatGraph = false;
 public:
     void showAnimation() { m_showAnim = true; } // --animation
+    void showAnimGraph() { openAnimGraph(); }    // --anim-graph
     void showCutscene() { m_showCutscene = true; } // --cutscene
     void showMatGraph(const std::string& name) { m_matGraph.openGraph(m_project, name), m_showMatGraph = true; } // --graph
 private:
@@ -645,6 +675,9 @@ private:
     void drawEmptyView(); // the viewport's empty state: no objects in the scene (first screen: no scene file either)
     void drawViewportMenu(); // right-click menu of the view (a right click without dragging)
     void environmentMenuItems();
+    bool toonModel(const std::string& path);               // one of its materials has toon shading, as a VRM's MToon has
+    void lookForToon(const std::vector<std::string>& models); // placed just now: a new scene takes the anime look, a saved one is told about it
+    void setProjectSetting(const std::string& key, const std::string& value); // in mealkit.project, with a step in Project Settings' undo
 
     // View
     Vec3 cameraForward() const;
@@ -1022,6 +1055,7 @@ private:
     f32 m_fps = 0.0f;
     bool m_layoutDone = false;
     bool m_dirtyNow = false; // dirty() of this frame: it writes the whole scene, so the title and the status bar share it
+    std::string m_animeTold; // the scene file the notice about the anime look was shown for
     bool m_blankScene = false; // "New scene" without a project: past the start screen
     mkcontract::ProjectInfo m_info; // of m_project
     mkkit::ProjectPicker m_picker;

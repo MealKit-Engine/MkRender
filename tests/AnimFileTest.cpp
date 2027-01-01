@@ -192,5 +192,58 @@ int main() {
         aim.poseLayer(states, layers[1], 0.5f, skeleton, clips, pose);
         CHECK(is(3, 3, 3, 3)); // half of up - shoot on top
     }
+    // What an effect's events say at a moment
+    {
+        const std::vector<AnimFileEvent> events{{0, 0.2f, "On"}, {0, 0.6f, "Off"}};
+        const auto on = [&](float phase, bool loop, const char* from = "On", const char* to = "Off") { return animEventOn({{&events, phase, loop}}, from, to); };
+        CHECK(!on(0.1f, true) && on(0.3f, true) && !on(0.7f, true) && on(0.3f, false) && !on(0.1f, false) && on(0.0f, false, "", ""));
+        CHECK(on(0.1f, true, "Off", "On") && !on(0.1f, false, "Off", "On") && on(0.9f, false, "On", "") && !on(0.9f, true, "Never", ""));
+        AnimFileState once;
+        once.points = {{"c"}}, once.loop = false, once.speed = 2.0f;
+        std::vector<AnimationClip> clips(1);
+        clips[0].name = "c", clips[0].duration = 1.0f;
+        AnimPreview p;
+        p.phase = 0.5f;
+        CHECK(p.rewind({once}, clips, 0.2f) && std::fabs(p.phase - 0.1f) < 1e-5f && !p.rewind({once}, clips, 0.2f));
+        once.loop = true;
+        p.phase = 0.1f;
+        CHECK(p.rewind({once}, clips, 0.2f) && std::fabs(p.phase - 0.7f) < 1e-5f);
+    }
+    // Transitions: read as the engine reads them, the first that passes wins, and an edit changes only its line
+    {
+        AnimWhen w;
+        CHECK(animWhen("if speed > 0.5 and !air and end", w) && w.all.size() == 3 && w.all[1].op == AnimCondition::Less && w.all[2].op == AnimCondition::End);
+        CHECK(animWhen("on push", w) && w.trigger == "push");
+        CHECK(!animWhen("if speed >", w) && !animWhen("on a b", w) && !animWhen("when x", w) && !animWhen("if a and", w) && !animWhen("if x = 1", w));
+        CHECK(animWhenTyped(" speed  >= 2 ") == "if speed >= 2" && animWhenTyped("on push") == "on push" && animWhenTyped("if end") == "if end");
+        CHECK(animWhenTyped("speed>0.5").empty() && animWhenTyped("").empty() && animWhenTyped("a # b").empty() && animWhenTyped("a\nstate x").empty());
+
+        const std::string machine = "@format anim 1\r\nstate idle\r\n  clip idle\r\n  -> move if speed > 0.6\r\n  # note\r\n  -> wave on push\r\n\r\nstate move\r\n"
+                                    "  blend speed\r\n    idle 0\r\n    run 3\r\nstate wave\r\n  clip wave\r\n  loop false\r\n  -> idle if end\r\nlayer up\r\n  mask spine\r\nstate none\r\n  empty";
+        const auto m = animStates(machine);
+        CHECK(m.size() == 4 && m[0].transitions.size() == 2 && m[3].layer == 0);
+        size_t to = 99;
+        CHECK(animTaken(m, 0, 0.0f, {}, {}, &to) == -1);
+        CHECK(animTaken(m, 0, 0.0f, {{"speed", 1.0f}}, {"push"}, &to) == 0 && to == 1); // priority: the first line
+        CHECK(animTaken(m, 0, 0.0f, {}, {"push"}, &to) == 1 && to == 2);
+        CHECK(animTaken(m, 2, 0.9f, {}, {}, &to) == -1 && animTaken(m, 2, 1.0f, {}, {}, &to) == 0 && to == 0);
+
+        const std::string added = animAddTransition(machine, 1, "idle", "if speed < 0.4");
+        CHECK(added.find("    run 3\r\n  -> idle if speed < 0.4\r\nstate wave") != std::string::npos);
+        CHECK(animStates(added)[1].transitions.size() == 1 && animStates(added)[1].points.size() == 2);
+        CHECK(animRemoveTransition(added, 1, 0) == machine);
+        CHECK(animAddTransition(machine, 1, "move", "on x") == machine);  // itself
+        CHECK(animAddTransition(machine, 1, "none", "on x") == machine);  // another layer's
+        CHECK(animAddTransition(machine, 1, "idle", "if x >") == machine);
+        const std::string last = animAddTransition(machine, 3, "none", "on x");
+        CHECK(last == machine); // its only state
+        const std::string set = animSetTransition(machine, 0, 1, "move", "on go");
+        CHECK(set.find("  # note\r\n  -> move on go\r\n") != std::string::npos);
+        CHECK(animSetTransition(set, 0, 1, "wave", "on push") == machine);
+        const std::string swapped = animMoveTransition(machine, 0, 1, -1);
+        CHECK(swapped.find("  -> wave on push\r\n  # note\r\n  -> move if speed > 0.6\r\n") != std::string::npos);
+        CHECK(animMoveTransition(swapped, 0, 0, 1) == machine);
+        CHECK(animMoveTransition(machine, 0, 0, -1) == machine && animMoveTransition(machine, 0, 1, 1) == machine);
+    }
     return g_failed ? 1 : 0;
 }

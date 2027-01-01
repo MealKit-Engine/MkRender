@@ -1750,8 +1750,9 @@ float3 subsurfaceLight(Material mat, float3 diffuse, float3 sun, float3 n, float
 }
 
 // kMaterialToon: MToon's shading (VRMC_materials_mtoon 1.0 "Lighting" and "Global Illumination"). lit = the base color, ambient = ambientAt the normal.
-// Sets g_toon, so what is shaded after it in this pixel takes the toon way too
-float3 toonShade(FrameConstants frame, VSOutput input, float3 lit, float3 n, float3 v, float3 ambient, float shadow)
+// Sets g_toon, so what is shaded after it in this pixel takes the toon way too. Sun and ambient only: the caller adds the point lights, once. A second
+// inlined copy of them in one shader made the see-through shots time out on a Mac's GPU (MoltenVK)
+float3 toonShade(FrameConstants frame, VSOutput input, float3 lit, float3 n, float3 ambient, float shadow)
 {
     Toon t = loadToon(frame, input.material);
     g_toon = true;
@@ -1765,7 +1766,7 @@ float3 toonShade(FrameConstants frame, VSOutput input, float3 lit, float3 n, flo
     float3 color = lerp(shade, lit, toonSteps(dot(n, frame.sunDir.xyz), receivedShadow(shadow))) * frame.sunColor.rgb;
     if (t.giEqualization > 0.0)
         ambient = lerp(ambient, 0.5 * (ambientAt(frame, input.worldPos, float3(0.0, 1.0, 0.0)) + ambientAt(frame, input.worldPos, float3(0.0, -1.0, 0.0))), t.giEqualization);
-    return color + lit * ambient + pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, lit, float3(0.0, 0.0, 0.0), 1.0);
+    return color + lit * ambient;
 }
 
 float3 rimLight(Material mat, float ndv) { return mat.rimColor * (mat.rimStrength * pow(1.0 - ndv, 3.0)); } // edges nearly perpendicular to the view direction
@@ -2057,11 +2058,11 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     // The side facing away from the sun is already dark: removing shadows near the terminator hides shadow map stairs on round surfaces
     float3 geometric = normalize(input.normal);
     float shadow = lerp(1.0, sunShadow(frame, input.worldPos, geometric), saturate(dot(geometric, l) * 4.0));
-    float3 color, diffuse = albedo * (1.0 - metallic);
+    float3 color, diffuse = albedo * (1.0 - metallic), f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
     if (mat.features & kMaterialToon)
     {
         diffuse = albedo;
-        color = toonShade(frame, input, albedo, n, v, ambient, shadow) + emissive;
+        color = toonShade(frame, input, albedo, n, ambient, shadow) + emissive;
     }
     else
     {
@@ -2075,7 +2076,6 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float d = a2 / (3.14159265 * pow(ndh * ndh * (a2 - 1.0) + 1.0, 2.0));
     float k = a * 0.5;
     float vis = 1.0 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k) * 4.0);
-    float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
     float3 fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
     float3 specular = d * vis * fresnel * ndl;
     float3 ambientSpecular = hasReflection(frame, input.probe) ? reflection(frame, reflect(-v, n), roughness, input.probe) * envBrdf(f0, roughness, ndv)
@@ -2127,7 +2127,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         return float4(ambientSpecular, 1.0);
 #endif
     color = sunDiffuse + ambientDiffuse + sunSpecular +
-                   ambientSpecular + emissive + pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, diffuse, f0, roughness);
+                   ambientSpecular + emissive;
 #elif LIGHTING_MODEL == 1
     // Toon: diffuse via ramp texture (half Lambert → color steps), highlight is a single hard-edged spot. Metals tint highlights/environment
     // Shade goes to the dark side of the ramp (half of half Lambert)
@@ -2139,11 +2139,9 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float3 h = normalize(l + v);
     float shininess = 2.0 / max(roughness * roughness * roughness * roughness, 1e-3) - 2.0;
     float highlight = smoothstep(0.45, 0.55, pow(saturate(dot(n, h)), shininess)) * step(0.0, dot(n, l)) * (1.0 - roughness * 0.8) * step(0.5, shadow);
-    float3 f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
     float3 envSpecular = hasReflection(frame, input.probe) ? reflection(frame, reflect(-v, n), roughness, input.probe) * envBrdf(f0, roughness, ndv)
                                           : f0 * ambient * (1.0 - roughness * 0.7);
-    color = diffuse * (frame.sunColor.rgb * ramp + ambient) * hatch + highlight * f0 * frame.sunColor.rgb * 4.0 + envSpecular + emissive +
-                   pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, diffuse, f0, roughness);
+    color = diffuse * (frame.sunColor.rgb * ramp + ambient) * hatch + highlight * f0 * frame.sunColor.rgb * 4.0 + envSpecular + emissive;
 #else
     // Unlit: color as is (still gets rim/fog/flash)
     float3 color = albedo + emissive;
@@ -2151,6 +2149,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
 
 #if LIGHTING_MODEL != 2
     }
+    color += pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, diffuse, f0, roughness);
     if (!terrain && (mat.features & kMaterialUnlit))
         color = albedo + emissive;
     if (mat.features & kMaterialSubsurface)
@@ -2515,7 +2514,8 @@ float4 PSOutline(VSOutput input) : SV_Target
             float shadow = lerp(1.0, sunShadow(frame, input.worldPos, n), saturate(dot(n, frame.sunDir.xyz) * 4.0));
             float3 ambient = ambientAt(frame, input.worldPos, n);
             if (mat.features & kMaterialToon)
-                surface = toonShade(frame, input, albedo, n, v, ambient, shadow);
+                surface = toonShade(frame, input, albedo, n, ambient, shadow) +
+                          pointLights(frame, input.lights, input.position.xy, input.worldPos, n, v, albedo, float3(0.0, 0.0, 0.0), 1.0);
             else // about what the lighting models make of it
                 surface = albedo * (ambient + frame.sunColor.rgb * (saturate(dot(n, frame.sunDir.xyz)) * shadow));
         }

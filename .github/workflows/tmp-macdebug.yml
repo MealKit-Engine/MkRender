@@ -9,9 +9,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: as-is, shots: "see_through", edit: "true" }
-          - { v: no-toon, shots: "lit_pbr see_through toon_materials", edit: "sed -i '' 's/mat.features \\& kMaterialToon/false/g' shaders/Forward.hlsl" }
-          - { v: log, shots: "lit_pbr see_through see_through_toon", edit: "true", log: "1" }
+          - { v: fix, shots: "", edit: "true" }
+          - { v: no-fast-math, shots: "lit_pbr see_through see_through_toon toon_materials", edit: "true", nofm: "1" }
     name: ${{ matrix.v }}
     steps:
       - uses: actions/checkout@v7
@@ -33,4 +32,5 @@ jobs:
       - name: Golden
         run: |
           if [ "${{ matrix.log }}" = 1 ]; then export MVK_CONFIG_LOG_LEVEL=3 MVK_CONFIG_PERFORMANCE_TRACKING=1 MVK_CONFIG_PERFORMANCE_LOGGING_FRAME_COUNT=1 MVK_CONFIG_ACTIVITY_PERFORMANCE_LOGGING_STYLE=0; fi
+          if [ "${{ matrix.nofm }}" = 1 ]; then export MVK_CONFIG_FAST_MATH_ENABLED=0; fi
           cd build && ./mkrender_golden ${{ matrix.shots }} 2>&1 | tail -150

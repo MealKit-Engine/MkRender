@@ -567,9 +567,10 @@ bool Device::init(const DeviceDesc& desc) {
         cacheDesc.dawnStoreCacheDataCallbackInfo.userdata1 = m;
     }
     // Native only: timestamps at full precision (Dawn quantizes them by default against timing attacks in browsers)
-    static const char* const kDisabledToggles[] = {"timestamp_quantization"};
+    // The second one: Dawn turns shadow samplers off on Metal below a GPU family that the iOS Simulator doesn't claim, yet they work there
+    static const char* const kDisabledToggles[] = {"timestamp_quantization", "metal_disable_sampler_compare"};
     wgpu::DawnTogglesDescriptor toggles;
-    toggles.disabledToggleCount = 1;
+    toggles.disabledToggleCount = 2;
     toggles.disabledToggles = kDisabledToggles;
     if (!desc.pipelineCache.empty()) toggles.nextInChain = reinterpret_cast<const wgpu::ChainedStruct*>(&cacheDesc);
     deviceDesc.nextInChain = &toggles;

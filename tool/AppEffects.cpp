@@ -131,6 +131,7 @@ void App::drawAnimEffects(const std::string& model) {
     ImGui::PushID("effects");
     if (settings.attach.empty()) {
         ImGui::TextWrapped("%s", tr("Save an attach point first, under Hold a model at a joint: effects and trails stay at attach points."));
+        if (ImGui::Button(tr("Hold a model at a joint"))) m_anim.openHold = true;
         ImGui::PopID();
         return;
     }
@@ -168,6 +169,11 @@ void App::drawAnimEffects(const std::string& model) {
             pointCombo("##from", line.point);
             form::label(tr("To"));
             pointCombo("##to", line.tip);
+            if (line.point == line.tip) {
+                ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
+                ImGui::TextWrapped("%s", tr("A trail is drawn between two places: save a second attach point (the weapon's tip) and pick it under To."));
+                ImGui::PopStyleColor();
+            }
             form::label(tr("Lasts"));
             ImGui::DragFloat("##seconds", &line.seconds, 0.005f, 0.02f, 2.0f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
             changed = changed || ImGui::IsItemDeactivatedAfterEdit();

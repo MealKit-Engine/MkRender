@@ -363,9 +363,10 @@ void App::checkExternalChange() {
 void App::openPending() {
     for (mkkit::FileDialog* dialog : {&m_sceneDialog, &m_projectDialog, &m_saveDialog})
         if (const std::string why = dialog->takeProblem(); !why.empty()) {
-            say(trn("Cannot open the file dialog: %s"), why.c_str());
-            // A Linux desktop without a portal or zenity: a scene can still be saved, by name, among the project's scenes
+            // A Linux desktop without a portal or zenity: a scene can still be saved, by name, among the project's scenes. The question for the
+            // name is answer enough, so no red message beside it
             if (dialog == &m_saveDialog && !m_assets.assetsDir().empty()) m_nameScene = true;
+            else say(trn("Cannot open the file dialog: %s"), why.c_str());
         }
     std::string path;
     if (m_saveDialog.take(path)) {

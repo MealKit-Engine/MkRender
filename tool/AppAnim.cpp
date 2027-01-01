@@ -117,15 +117,29 @@ void App::addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model)
 }
 
 void App::drawAnimHold(const ModelEntry& model) {
+    if (std::exchange(m_anim.openHold, false)) ImGui::SetNextItemOpen(true), ImGui::SetScrollHereY(0.0f);
     if (!ImGui::CollapsingHeader(tr("Hold a model at a joint"))) return;
     const std::vector<Skeleton::Joint>& joints = model.skeleton.joints;
+    // A joint of a human figure also by what it is ("rightHand"): files name theirs in all sorts of ways
+    const auto jointLabel = [&](i32 j) {
+        std::string label = joints[static_cast<size_t>(j)].name;
+        for (u32 b = 0; b < model.skeleton.human.size(); ++b)
+            if (model.skeleton.human[b] == j) return std::string(humanBoneName(b)) + "  (" + label + ")";
+        return label;
+    };
     const i32 picked = jointNamed(model.skeleton, m_anim.holdJoint, m_anim.holdIndex);
     form::label(tr("Joint"));
-    if (ImGui::BeginCombo("##holdJoint", picked >= 0 ? m_anim.holdJoint.c_str() : tr("(none)"), ImGuiComboFlags_HeightLarge)) {
+    if (ImGui::BeginCombo("##holdJoint", picked >= 0 ? jointLabel(picked).c_str() : tr("(none)"), ImGuiComboFlags_HeightLarge)) {
+        static char find[64];
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere(), find[0] = 0;
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##find", tr("Search"), find, sizeof(find));
         if (ImGui::Selectable(tr("(none)"), picked < 0)) m_anim.holdJoint.clear(), m_anim.holdIndex = -1;
         for (i32 j = 0; j < static_cast<i32>(joints.size()); ++j) {
+            const std::string label = jointLabel(j);
+            if (lower(label).find(lower(find)) == std::string::npos) continue;
             ImGui::PushID(j);
-            if (ImGui::Selectable(joints[static_cast<size_t>(j)].name.c_str(), j == picked)) m_anim.holdJoint = joints[static_cast<size_t>(j)].name, m_anim.holdIndex = j;
+            if (ImGui::Selectable(label.c_str(), j == picked)) m_anim.holdJoint = joints[static_cast<size_t>(j)].name, m_anim.holdIndex = j;
             ImGui::PopID();
         }
         ImGui::EndCombo();
@@ -297,7 +311,10 @@ void App::drawAttachPoints() {
     }
     ImGui::EndDisabled();
     ImGui::EndDisabled();
+    if (!m_anim.attachName[0] || m_anim.holdJoint.empty()) ImGui::TextDisabled("%s", tr("To save an attach point, pick a joint and type a name."));
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("%s", tr("Saved next to the model. Game code asks for it by name; the model held here is only a preview."));
+    ImGui::PopTextWrapPos();
     ImGui::PopID();
 }
 
@@ -584,8 +601,9 @@ void App::drawAnimation() {
     }
     const float dpi = form::dpi();
     const ImGuiViewport* screen = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(ImVec2(560.0f * dpi, 300.0f * dpi), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowPos(ImVec2(screen->GetCenter().x, screen->WorkPos.y + screen->WorkSize.y - 40.0f * dpi), ImGuiCond_FirstUseEver, ImVec2(0.5f, 1.0f));
+    // At first in the lower left: tall enough for the timeline and a section, and clear of the character in the middle of the view
+    ImGui::SetNextWindowSize(ImVec2(560.0f * dpi, std::min(500.0f * dpi, screen->WorkSize.y * 0.6f)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(screen->WorkPos.x + 8.0f * dpi, screen->WorkPos.y + screen->WorkSize.y - 40.0f * dpi), ImGuiCond_FirstUseEver, ImVec2(0.0f, 1.0f));
     if (!ImGui::Begin((std::string(tr("Animation")) + "###Animation").c_str(), &m_showAnim, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking)) {
         ImGui::End();
         return;
@@ -613,11 +631,16 @@ void App::drawAnimation() {
     if (ImGui::RadioButton(tr("State preview"), m_anim.states)) m_anim.states = m_anim.playing = true;
     ImGui::SameLine();
     ImGui::Checkbox(tr("Joints"), &m_anim.joints);
-    drawAnimBones(e->model, *model);
-    drawAnimHold(*model);
-    drawAnimEffects(e->model);
+    // The timeline or the states first; the sections that are set up once come below
+    const auto sections = [&] {
+        ImGui::Spacing();
+        drawAnimBones(e->model, *model);
+        drawAnimHold(*model);
+        drawAnimEffects(e->model);
+    };
     if (m_anim.states) {
         drawAnimStates(*model);
+        sections();
         drawEffectMarks(*e, *model);
         if (m_anim.joints || !m_anim.holdJoint.empty()) drawAnimJoints(*e, *model);
         ImGui::End();
@@ -751,6 +774,7 @@ void App::drawAnimation() {
             if (writeAnimFile(before.path, changed)) m_animUndo.push_back(before);
         }
     }
+    sections();
     drawEffectMarks(*e, *model);
     if (m_anim.joints || !m_anim.holdJoint.empty()) drawAnimJoints(*e, *model);
     ImGui::End();

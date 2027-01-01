@@ -456,10 +456,12 @@ void App::drawInspector() {
             inputString("##name", e.name);
             row(tr("Kind"));
             const KindInfo* current = findKind(e.kind);
-            const std::string kindText = current && current->label != e.kind ? current->label + "  (" + e.kind + ")" : e.kind;
+            // A built-in kind's name in the screen's language; a game's kind as its code names it
+            const auto kindName = [](const KindInfo& k) { return k.game ? k.label.c_str() : tr(k.label.c_str()); };
+            const std::string kindText = current && current->label != e.kind ? std::string(kindName(*current)) + "  (" + e.kind + ")" : e.kind;
             if (ImGui::BeginCombo("##kind", kindText.c_str())) {
                 for (const KindInfo& k : kinds())
-                    if (ImGui::Selectable(k.label.c_str(), e.kind == k.name) && e.kind != k.name) {
+                    if (ImGui::Selectable(kindName(k), e.kind == k.name) && e.kind != k.name) {
                         e.kind = k.name;
                         for (const auto& [key, value] : defaultFields(k.name))
                             if (e.field(key).empty()) e.setField(key, value);
@@ -527,7 +529,16 @@ void App::drawInspector() {
                     const ModelEntry& m = m_assets.model(e.model);
                     if (m.ok) ImGui::TextDisabled(tr("%u triangles, %u materials, %u textures"), m.triangles, m.materials, m.textures);
                     else ImGui::TextColored(mkkit::danger(), "%s", m.error.c_str());
-                    for (const std::string& w : m.warnings) ImGui::TextDisabled("%s", w.c_str());
+                    // Notes about the file, wrapped; many of them fold away so the settings below stay in view
+                    const bool folded = m.warnings.size() > 2;
+                    if (!m.warnings.empty() && (!folded || ImGui::TreeNodeEx("##notes", ImGuiTreeNodeFlags_SpanAvailWidth, tr("%d notes about this file"), static_cast<int>(m.warnings.size())))) {
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                        for (const std::string& w : m.warnings) ImGui::TextUnformatted(w.c_str());
+                        ImGui::PopStyleColor();
+                        ImGui::PopTextWrapPos();
+                        if (folded) ImGui::TreePop();
+                    }
                     if (m.ok) drawModelImport(e.model, m);
                     if (m.ok) drawCollisionSettings(e.model, m);
                     drawMaterialPicker(e, e.model);
@@ -560,6 +571,15 @@ void App::drawInspector() {
                         ImGui::EndCombo();
                     }
                     ImGui::SetItemTooltip(tr("The anim field (\"<clip> [offset seconds]\"), played in a loop like in the game view"));
+                    row("");
+                    if (m.clips.empty()) {
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextDisabled("%s", tr("No clips yet: add a file with animations under Animation files."));
+                        ImGui::PopTextWrapPos();
+                    } else if (!m_project.empty()) {
+                        if (ImGui::Button(tr("Animation window"))) m_showAnim = true;
+                        ImGui::SetItemTooltip("%s", tr("Timeline and events, state preview, held weapons, effects and trails"));
+                    }
                 }
             }
             if (e.is(kKindProbe)) {

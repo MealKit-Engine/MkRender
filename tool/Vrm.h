@@ -55,6 +55,7 @@ struct VrmSource {
     std::vector<Material> materials; // per glTF material
     std::vector<JointConstraint> constraints; // joint, source: glTF nodes
     std::vector<std::string> problems;
+    std::vector<std::string> painting; // expressions that also change materials: one line of problems for all of them
 };
 
 // Also puts into the glTF materials what 0.x keeps in its own list only: unlit shaders, the place of the textures. What MToon and unlit materials

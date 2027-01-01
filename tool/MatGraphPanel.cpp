@@ -543,6 +543,8 @@ void MatGraphPanel::draw(Renderer& renderer, Assets& assets, const std::string& 
             if (!m_name.empty() && !m_shader.empty()) {
                 drawShader(renderer, assets, time);
             } else if (m_name.empty()) {
+                ImGui::Spacing();
+                ImGui::TextWrapped("%s", tr("A material graph makes a surface shader from connected nodes. Open one above, or type a new name and press + to start."));
                 if (!m_notice.empty()) ImGui::TextWrapped("%s", m_notice.c_str());
             } else {
                 m_error.clear();

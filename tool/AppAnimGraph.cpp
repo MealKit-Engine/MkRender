@@ -383,7 +383,7 @@ void App::drawAnimGraph() {
     ImGui::SameLine();
     ImGui::BeginChild("##state", ImVec2(side, full), ImGuiChildFlags_Borders);
     if (picked >= states.size()) {
-        ImGui::TextWrapped("%s", tr("Pick a state or an arrow to change its transitions."));
+        ImGui::TextWrapped("%s", tr("Pick a state or an arrow to change its transitions. Shift and drag from one state to another to add one."));
     } else {
         const AnimFileState& s = states[picked];
         ImGui::SeparatorText(s.name.c_str());

@@ -378,6 +378,11 @@ void App::drawAnimStates(const ModelEntry& model) {
             if (ImGui::Selectable(setOf(f).c_str(), &f == file)) file = &f, m_anim.set = setOf(f), m_anim.stateName.clear(), m_anim.layers.clear();
         ImGui::EndCombo();
     }
+    if (ImGui::Button(tr("Graph"))) openAnimGraph();
+    ImGui::SetItemTooltip("%s", tr("The states and their transitions as a graph"));
+    ImGui::SameLine();
+    ImGui::Checkbox(tr("Follow conditions"), &m_anim.follow);
+    ImGui::SetItemTooltip("%s", tr("While playing, the preview takes a transition when its condition holds, as the game does"));
     m_anim.shown = animStates(file->text, &m_anim.shownLayers);
     const std::vector<AnimFileState>& states = m_anim.shown;
     if (states.empty() || states.front().layer >= 0) { // layers alone: the engine plays nothing
@@ -404,6 +409,12 @@ void App::drawAnimStates(const ModelEntry& model) {
         for (size_t s = 0; s < states.size() && states[s].layer < 0; ++s)
             if (ImGui::Selectable(states[s].name.c_str(), s == preview.state)) go(s);
         ImGui::EndCombo();
+    }
+    // One step of the game: the first transition whose condition holds
+    const bool follows = m_anim.follow && m_anim.playing;
+    if (follows) {
+        size_t to = 0;
+        if (animTaken(states, preview.state, preview.phase, m_anim.params, m_anim.triggers, &to) >= 0) go(to);
     }
     const AnimFileState& state = states[preview.state];
 
@@ -481,7 +492,7 @@ void App::drawAnimStates(const ModelEntry& model) {
         draw.AddLine(ImVec2(here.x, here.y - 6.0f * dpi), ImVec2(here.x, here.y + 6.0f * dpi), ImGui::GetColorU32(ImGuiCol_Text), 2.0f * dpi);
     }
 
-    // The transitions, taken by hand: the conditions are not evaluated here
+    // The transitions, also taken by hand
     for (size_t t = 0; t < state.transitions.size(); ++t) {
         const AnimFileTransition& transition = state.transitions[t];
         const size_t to = indexOf(transition.target);
@@ -526,6 +537,13 @@ void App::drawAnimStates(const ModelEntry& model) {
                 }
             ImGui::EndCombo();
         }
+        if (follows) {
+            size_t to = 0;
+            if (animTaken(states, play.preview.state, play.preview.phase, m_anim.params, m_anim.triggers, &to) >= 0) {
+                play.preview.go(states, to);
+                play.stateName = states[play.preview.state].name;
+            }
+        }
         const AnimFileState& now = states[play.preview.state];
         play.weight = layer.weight;
         if (!layer.weightParam.empty()) {
@@ -556,6 +574,7 @@ void App::drawAnimStates(const ModelEntry& model) {
             if (jointNamed(model.skeleton, joint, -1) < 0) ImGui::TextColored(mkkit::warning(), "%s: %s", joint.c_str(), tr("This model has no such joint"));
         ImGui::PopID();
     }
+    m_anim.triggers.clear(); // every layer has seen them
 }
 
 void App::drawAnimation() {
@@ -718,7 +737,7 @@ void App::drawAnimation() {
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(m_animUndo.empty());
-        if (ImGui::Button(tr("Undo event change")) && writeAnimFile(m_animUndo.back().path, m_animUndo.back().text)) {
+        if (ImGui::Button(tr("Undo file change")) && writeAnimFile(m_animUndo.back().path, m_animUndo.back().text)) {
             m_animUndo.pop_back();
             m_anim.event = -1;
         }

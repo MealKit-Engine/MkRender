@@ -237,6 +237,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Material Library"), .enabled = project, .run = [this] { m_showLibrary = !m_showLibrary; }, .section = trn("View")},
         {.name = trn("Check all scenes and prefabs"), .enabled = project, .run = [this] { checkProject(); }, .section = trn("View")},
         {.name = trn("Animation"), .enabled = project, .run = [this] { m_showAnim = !m_showAnim; }, .section = trn("View")},
+        {.name = trn("Animation Graph"), .enabled = project, .run = [this] { m_showAnimGraph ? void(m_showAnimGraph = false) : openAnimGraph(); }, .section = trn("View")},
         {.name = trn("Cutscene"), .enabled = project, .run = [this] { m_showCutscene = !m_showCutscene; }, .section = trn("View")},
         {.name = trn("Project Settings"), .enabled = project, .run = [this] { m_showProject = !m_showProject; }, .section = trn("View")},
         {.name = trn("Shader Costs"), .enabled = project, .run = [this] { m_showShaderCosts = !m_showShaderCosts, m_shaderCostsFor.clear(); }, .section = trn("View")},
@@ -542,6 +543,7 @@ void App::drawMenu() {
             c.menuItem("Compare Versions", m_showDiff);
             c.menuItem("Check all scenes and prefabs", false, glyph(kIconCheckAll));
             c.menuItem("Animation", m_showAnim);
+            c.menuItem("Animation Graph", m_showAnimGraph);
             c.menuItem("Cutscene", m_showCutscene);
             c.menuItem("Material Graph", m_showMatGraph);
             c.menuItem("Material Library", m_showLibrary);

@@ -458,6 +458,10 @@ private:
     bool writeAnimFile(const std::string& path, const std::string& text);
     bool animShownPose(const Entity& e, const ModelEntry& model, std::vector<JointPose>& out) const; // the window's moment of this entity
     void drawAnimStates(const ModelEntry& model);
+    // The Animation Graph window (AppAnimGraph.cpp): the states of the previewed file as boxes, their transitions as arrows with the
+    // conditions; parameters to set, and the transitions to change. The Animation window's state preview plays it
+    void drawAnimGraph();
+    void openAnimGraph();
     void drawAnimJoints(const Entity& e, const ModelEntry& model);
     void drawAnimHold(const ModelEntry& model); // the joint and the model held there
     void drawAnimBones(const std::string& path, const ModelEntry& model); // which joint is which human bone, here and in its animation files (Retarget.h)
@@ -487,7 +491,23 @@ private:
             float weight = 1.0f; // where its parameter's slider stands, or the file's number
         };
         std::vector<Layer> layers; // one per layer of the file
+        bool follow = false;               // the preview takes transitions by their conditions, as the engine does
+        std::vector<std::string> triggers; // fired since the last step
     } m_anim;
+    struct AnimGraph {
+        int layer = -1;               // shown: -1 the states before the first layer
+        std::string selected;         // state name, "" none
+        std::string dragged;          // state being moved, or that a new transition is drawn from
+        bool linking = false;
+        std::map<std::string, ImVec2> places; // "set/layer/state": the box's centre, in units of the UI scale from the canvas origin
+        ImVec2 pan{};
+        std::string newTarget;
+        char newWhen[128] = "";
+        std::string linkFrom, linkTo; // of the popup after a drag from one state to another
+        std::string active, flashFrom, flashTo; // the playing state last frame, and the change just made
+        f64 flashAt = -10.0;
+    } m_animGraph;
+    bool m_showAnimGraph = false;
     struct AnimFile {
         std::string path, text;
     };
@@ -545,6 +565,7 @@ private:
     bool m_showMatGraph = false;
 public:
     void showAnimation() { m_showAnim = true; } // --animation
+    void showAnimGraph() { openAnimGraph(); }    // --anim-graph
     void showCutscene() { m_showCutscene = true; } // --cutscene
     void showMatGraph(const std::string& name) { m_matGraph.openGraph(m_project, name), m_showMatGraph = true; } // --graph
 private:

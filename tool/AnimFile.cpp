@@ -168,7 +168,9 @@ std::vector<AnimFileState> animStates(std::string_view text, std::vector<AnimFil
             if (all.size() == (space ? 3u : 2u) && number(all[1], point.at) && (!space || number(all[2], point.at2))) s.points.push_back(std::move(point));
         } else {
             sortPoints();
+            const size_t had = s.transitions.size();
             readPlayLine(s, all);
+            if (s.transitions.size() > had) s.transitions.back().line = i;
             if (all[0] == "blend" && (all.size() == 2 || all.size() == 3)) pointIndent = engineIndent(lines[i]);
         }
         const size_t indent = indentOf(lines[i]).size();
@@ -234,6 +236,165 @@ std::string animRemoveEvent(std::string_view text, size_t state, size_t event) {
     if (state >= states.size() || event >= states[state].events.size()) return std::string(text);
     std::vector<std::string> lines = split(text);
     lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(states[state].events[event].line));
+    return join(lines);
+}
+
+// ---------------------------------------------------------------- Transitions
+
+bool animWhen(std::string_view when, AnimWhen& out) {
+    out = {};
+    const std::vector<std::string_view> w = allWords(when);
+    if (w.size() < 2) return false;
+    if (w[0] == "on") {
+        if (w.size() != 2) return false;
+        out.trigger = std::string(w[1]);
+        return true;
+    }
+    if (w[0] != "if") return false;
+    static constexpr std::pair<std::string_view, AnimCondition::Op> kOps[] = {
+        {">", AnimCondition::Greater},  {"<", AnimCondition::Less},   {">=", AnimCondition::GreaterEq},
+        {"<=", AnimCondition::LessEq}, {"==", AnimCondition::Equal}, {"!=", AnimCondition::NotEqual}};
+    std::vector<std::string_view> part;
+    for (size_t i = 1; i <= w.size(); ++i) {
+        if (i < w.size() && w[i] != "and") {
+            part.push_back(w[i]);
+            continue;
+        }
+        AnimCondition c;
+        if (part.size() == 1 && part[0] == "end") c.op = AnimCondition::End;
+        else if (part.size() == 1) {
+            const bool negate = part[0][0] == '!';
+            c.param = std::string(part[0].substr(negate ? 1 : 0));
+            c.op = negate ? AnimCondition::Less : AnimCondition::Greater;
+            c.value = 0.5f;
+            c.bare = true;
+            if (c.param.empty()) return false;
+        } else {
+            if (part.size() != 3 || !number(part[2], c.value)) return false;
+            const auto* op = std::find_if(std::begin(kOps), std::end(kOps), [&](const auto& o) { return o.first == part[1]; });
+            if (op == std::end(kOps)) return false;
+            c.op = op->second;
+            c.param = std::string(part[0]);
+        }
+        out.all.push_back(std::move(c));
+        part.clear();
+    }
+    return true;
+}
+
+bool animConditionHolds(const AnimCondition& c, const AnimFileState& state, float phase, const std::map<std::string, float>& params) {
+    if (c.op == AnimCondition::End) return !state.loop && phase >= 1.0f;
+    const auto found = params.find(c.param);
+    const float v = found == params.end() ? 0.0f : found->second;
+    switch (c.op) {
+    case AnimCondition::Greater: return v > c.value;
+    case AnimCondition::Less: return v < c.value;
+    case AnimCondition::GreaterEq: return v >= c.value;
+    case AnimCondition::LessEq: return v <= c.value;
+    case AnimCondition::Equal: return v == c.value;
+    case AnimCondition::NotEqual: return v != c.value;
+    case AnimCondition::End: break;
+    }
+    return false;
+}
+
+size_t animTarget(const std::vector<AnimFileState>& states, size_t state, std::string_view name) {
+    if (state < states.size())
+        for (size_t s = 0; s < states.size(); ++s)
+            if (states[s].layer == states[state].layer && states[s].name == name) return s;
+    return states.size();
+}
+
+int animTaken(const std::vector<AnimFileState>& states, size_t state, float phase, const std::map<std::string, float>& params,
+              const std::vector<std::string>& triggers, size_t* target) {
+    if (state >= states.size()) return -1;
+    const AnimFileState& s = states[state];
+    for (size_t t = 0; t < s.transitions.size(); ++t) {
+        const size_t to = animTarget(states, state, s.transitions[t].target);
+        AnimWhen when;
+        if (to == states.size() || to == state || !animWhen(s.transitions[t].when, when)) continue;
+        const bool passes = !when.trigger.empty()
+                                ? std::find(triggers.begin(), triggers.end(), when.trigger) != triggers.end()
+                                : std::all_of(when.all.begin(), when.all.end(), [&](const AnimCondition& c) { return animConditionHolds(c, s, phase, params); });
+        if (!passes) continue;
+        if (target) *target = to;
+        return static_cast<int>(t);
+    }
+    return -1;
+}
+
+std::string animWhenTyped(std::string_view typed) {
+    if (typed.find_first_of("\r\n#") != std::string_view::npos) return {};
+    std::vector<std::string_view> w = allWords(typed);
+    if (w.empty()) return {};
+    std::string when = w[0] == "on" || w[0] == "if" ? "" : "if";
+    for (const std::string_view word : w) when += (when.empty() ? "" : " ") + std::string(word);
+    AnimWhen read;
+    if (!animWhen(when, read)) return {};
+    for (const AnimCondition& c : read.all)
+        if (c.param.find_first_of("<>=!") != std::string::npos || c.param == "and" || (c.op != AnimCondition::End && c.param == "end")) return {};
+    return when;
+}
+
+namespace {
+
+// The states, if state can take a transition to target saying when
+bool validTransition(const std::vector<AnimFileState>& states, size_t state, const std::string& target, const std::string& when) {
+    AnimWhen read;
+    const size_t to = animTarget(states, state, target);
+    return to < states.size() && to != state && when.find_first_of("\r\n") == std::string::npos && animWhen(when, read);
+}
+
+} // namespace
+
+std::string animAddTransition(std::string_view text, size_t state, const std::string& target, const std::string& when) {
+    const std::vector<AnimFileState> states = animStates(text);
+    if (!validTransition(states, state, target, when)) return std::string(text);
+    const AnimFileState& s = states[state];
+    std::vector<std::string> lines = split(text);
+    const size_t after = s.transitions.empty() ? s.last : s.transitions.back().line; // last in priority
+    std::string indent = indentOf(lines[s.first]) + "  ";
+    for (size_t i = s.first + 1; i <= s.last; ++i)
+        if (!words(lines[i]).empty()) {
+            indent = indentOf(lines[i]);
+            break;
+        }
+    std::string end = lineEnd(lines[s.first]);
+    if (end.empty()) end = "\n";
+    if (lineEnd(lines[after]).empty()) lines[after] += end;
+    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(after) + 1, indent + "-> " + target + " " + when + end);
+    return join(lines);
+}
+
+std::string animSetTransition(std::string_view text, size_t state, size_t index, const std::string& target, const std::string& when) {
+    const std::vector<AnimFileState> states = animStates(text);
+    if (!validTransition(states, state, target, when) || index >= states[state].transitions.size()) return std::string(text);
+    std::vector<std::string> lines = split(text);
+    std::string& line = lines[states[state].transitions[index].line];
+    line = indentOf(line) + "-> " + target + " " + when + lineEnd(line);
+    return join(lines);
+}
+
+std::string animRemoveTransition(std::string_view text, size_t state, size_t index) {
+    const std::vector<AnimFileState> states = animStates(text);
+    if (state >= states.size() || index >= states[state].transitions.size()) return std::string(text);
+    std::vector<std::string> lines = split(text);
+    lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(states[state].transitions[index].line));
+    return join(lines);
+}
+
+std::string animMoveTransition(std::string_view text, size_t state, size_t index, int by) {
+    const std::vector<AnimFileState> states = animStates(text);
+    if (state >= states.size() || index >= states[state].transitions.size() || (by != -1 && by != 1)) return std::string(text);
+    const size_t other = index + static_cast<size_t>(by);
+    if (other >= states[state].transitions.size()) return std::string(text); // also above the first
+    std::vector<std::string> lines = split(text);
+    std::string& a = lines[states[state].transitions[index].line];
+    std::string& b = lines[states[state].transitions[other].line];
+    // The two lines change places, each place keeping its line end
+    const std::string endA = lineEnd(a), endB = lineEnd(b);
+    const std::string textA = a.substr(0, a.size() - endA.size()), textB = b.substr(0, b.size() - endB.size());
+    a = textB + endA, b = textA + endB;
     return join(lines);
 }
 

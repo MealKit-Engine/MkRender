@@ -814,6 +814,7 @@ void App::frame(f64 dt) {
     drawComposition();
     drawLookDev();
     drawAnimation();
+    drawAnimGraph();
     drawCutscene();
     drawProjectSettings();
     m_matGraph.iconFont = iconFont;

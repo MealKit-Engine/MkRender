@@ -1540,6 +1540,7 @@ int main(int argc, char** argv) {
     const bool update = argc > 1 && std::strcmp(argv[1], "--update") == 0;
     const std::vector<std::string> only(argv + std::min(argc, update ? 2 : 1), argv + argc); // shot names: only these
     // MKRENDER_VALIDATE=1: with the validation layer (it has to be installed), and each of its errors is a failure
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // the lines before a lost device are still there
     static int validationErrors = 0;
     const char* validate = std::getenv("MKRENDER_VALIDATE");
     mkrhi::setLog([](mkrhi::LogLevel level, const char* text, void*) {

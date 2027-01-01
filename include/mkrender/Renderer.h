@@ -919,7 +919,7 @@ public:
     bool nextView(const FrameParams& params);
     // Draws instances of the same mesh in one draw call (and one more per see-through material).
     void drawInstances(MeshId mesh, const InstanceData* instances, u32 count, MeshPart part = MeshPart::All);
-    // One skinned mesh (one draw call per character): bones is the palette (joint count, max 64)
+    // One skinned mesh (one draw call per character): bones is the palette (joint count, max kMaxSkinJoints: a vertex names its joints with 8 bits)
     // prevBones: see DrawList::addSkinned. offsets: vertices moved in the bind pose (packVertexOffsets), uploaded once per frame however many passes draw them
     void drawSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones = nullptr,
                      const PackedOffsets* offsets = nullptr, MeshPart part = MeshPart::All);

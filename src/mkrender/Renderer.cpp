@@ -613,6 +613,7 @@ struct GpuMesh {
     BoundingSphere bounds;
     bool outline = false; // at least one outline material: drawn once more with the outline pass
     bool skinned = false; // 32-byte vertices (GpuVertex + SkinWeights), drawn with the skin pipeline
+    u32 joints = 0;       // palette slots its vertices name (skinned)
     bool water = false;   // a kMaterialWater material: drawn with the scene depth readable (Forward.hlsl waterShade)
     bool blend = false;   // a kMaterialBlend material: a see-through part (blends), drawn after everything solid, back to front
     bool solid = true;    // something for the solid pass: another material, or a lit blend one that is opaque in places
@@ -634,8 +635,9 @@ struct GpuMesh {
     }
 };
 
+// The first GpuMesh::joints of it are a mesh's bind pose
 const std::vector<BoneMatrix>& identityPalette() {
-    static const std::vector<BoneMatrix> identity(64, BoneMatrix{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}});
+    static const std::vector<BoneMatrix> identity(kMaxSkinJoints, BoneMatrix{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}});
     return identity;
 }
 
@@ -2018,6 +2020,9 @@ MeshId Renderer::createMesh(const MeshData& data) {
     }
     GpuMesh mesh;
     mesh.skinned = data.skin.size() == data.vertices.size();
+    if (mesh.skinned)
+        for (const SkinWeights& w : data.skin)
+            for (u32 k = 0; k < 4; ++k) mesh.joints = std::max(mesh.joints, ((w.joints >> (8 * k)) & 0xFFu) + 1);
     // Quantization box: the vertices' axis-aligned bounds (a flat axis gets extent 1 so it doesn't divide by zero)
     Vec3 lo = data.vertices[0].position, hi = lo;
     for (const Vertex& v : data.vertices) {
@@ -2702,7 +2707,7 @@ void Renderer::drawShadows(const DrawList& list) {
         for (const auto& bucket : list.buckets()) base = hashBytes(base, bucket.data(), bucket.size() * sizeof(InstanceData));
         for (const DrawList::SkinnedItem& item : list.skinned()) {
             base = hashBytes(base, &item.instance, sizeof(InstanceData));
-            base = hashBytes(base, list.bones(item), static_cast<size_t>(std::min(item.boneCount, 64u)) * sizeof(BoneMatrix));
+            base = hashBytes(base, list.bones(item), static_cast<size_t>(std::min(item.boneCount, kMaxSkinJoints)) * sizeof(BoneMatrix));
             if (const PackedOffsets* moved = list.offsets(item)) base = hashBytes(base, moved->words.data(), moved->words.size() * sizeof(u32));
         }
         base = hashBytes(base, m->materials.data(), m->materials.size() * sizeof(MaterialGpu));
@@ -2735,6 +2740,7 @@ void Renderer::drawShadows(const DrawList& list) {
     const auto& buckets = list.buckets();
     const size_t meshCount = std::min(buckets.size(), m->meshes.size());
     const auto boundsOf = [&](size_t mesh) { return m->meshes[mesh].bounds; };
+    std::vector<u32> palettes(list.skinned().size(), ~0u); // ring offset per character, uploaded for the first tile that draws it
     const auto drawCasters = [&](const Frustum& frustum, u64 frameOffset, u32 view) { // view: of the cullViews call before
         gatherVisible(buckets, meshCount, view, m->shadowCull);
         for (size_t mesh = 0; mesh < meshCount; ++mesh) {
@@ -2754,12 +2760,12 @@ void Renderer::drawShadows(const DrawList& list) {
             if (gm.skinned) { // added without a palette (Renderer::drawInstances): bind pose. The ones with palettes are below
                 u64 paletteOffset = 0;
                 const std::vector<BoneMatrix>& identity = identityPalette();
-                u8* palette = m->device.allocUpload(identity.size() * sizeof(BoneMatrix), kRingAlignment, &paletteOffset);
+                u8* palette = m->device.allocUpload(gm.joints * sizeof(BoneMatrix), kRingAlignment, &paletteOffset);
                 if (!palette) {
-                    m->warnOverflow(identity.size() * sizeof(BoneMatrix));
+                    m->warnOverflow(gm.joints * sizeof(BoneMatrix));
                     continue;
                 }
-                std::memcpy(palette, identity.data(), identity.size() * sizeof(BoneMatrix));
+                std::memcpy(palette, identity.data(), gm.joints * sizeof(BoneMatrix));
                 push.paletteOffset = static_cast<u32>(paletteOffset);
                 cmd.setPipeline(m->shadowSkin);
             }
@@ -2773,7 +2779,8 @@ void Renderer::drawShadows(const DrawList& list) {
         }
         // Skinned meshes: upload the palette per character, one at a time
         bool skinBound = false;
-        for (const DrawList::SkinnedItem& item : list.skinned()) {
+        for (size_t character = 0; character < list.skinned().size(); ++character) {
+            const DrawList::SkinnedItem& item = list.skinned()[character];
             if (item.mesh >= m->meshes.size() || !m->meshes[item.mesh].skinned || !m->meshes[item.mesh].shadow) continue;
             const GpuMesh& gm = m->meshes[item.mesh];
             const InstanceData& inst = item.instance;
@@ -2783,19 +2790,23 @@ void Renderer::drawShadows(const DrawList& list) {
             const f32 radius = gm.bounds.radius * DrawList::kSkinnedBoundsScale + (moved ? moved->reach : 0.0f);
             const Vec3 center = inst.position + rotate(inst.rotation, Vec3{gm.bounds.center.x * s.x, gm.bounds.center.y * s.y, gm.bounds.center.z * s.z});
             if (!frustum.sphereVisible(center, radius * scale + gm.bounds.margin)) continue;
-            const u64 paletteBytes = static_cast<u64>(std::min(item.boneCount, 64u)) * sizeof(BoneMatrix);
+            const u64 paletteBytes = static_cast<u64>(std::min(item.boneCount, kMaxSkinJoints)) * sizeof(BoneMatrix);
             u64 paletteOffset = 0, instanceOffset = 0;
-            u8* palette = m->device.allocUpload(paletteBytes, kRingAlignment, &paletteOffset);
-            u8* instance = palette ? m->device.allocUpload(sizeof(InstanceData), kRingAlignment, &instanceOffset) : nullptr;
+            if (palettes[character] == ~0u) {
+                if (u8* palette = m->device.allocUpload(paletteBytes, kRingAlignment, &paletteOffset)) {
+                    std::memcpy(palette, list.bones(item), paletteBytes);
+                    palettes[character] = static_cast<u32>(paletteOffset);
+                }
+            }
+            u8* instance = palettes[character] != ~0u ? m->device.allocUpload(sizeof(InstanceData), kRingAlignment, &instanceOffset) : nullptr;
             if (!instance) {
                 m->warnOverflow(paletteBytes);
                 continue;
             }
-            std::memcpy(palette, list.bones(item), paletteBytes);
             std::memcpy(instance, &inst, sizeof(InstanceData));
             if (!skinBound) cmd.setPipeline(m->shadowSkin), skinBound = true;
             ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(frameOffset), static_cast<u32>(instanceOffset), 0, 0};
-            push.paletteOffset = static_cast<u32>(paletteOffset);
+            push.paletteOffset = palettes[character];
             gm.setBox(push);
             push.setOffsets(m->uploadOffsets(moved));
             cmd.pushConstants(&push, sizeof(push));
@@ -3919,7 +3930,7 @@ void Renderer::drawInstances(MeshId meshId, const InstanceData* instances, u32 c
     m->ensureScene();
     if (m->meshes[meshId].skinned) { // a skinned mesh added without a palette: bind pose (identity palette)
         const std::vector<BoneMatrix>& identity = identityPalette();
-        for (u32 i = 0; i < count; ++i) drawSkinned(meshId, instances[i], identity.data(), 64, nullptr, nullptr, part);
+        for (u32 i = 0; i < count; ++i) drawSkinned(meshId, instances[i], identity.data(), m->meshes[meshId].joints, nullptr, nullptr, part);
         return;
     }
     m->drawMesh(meshId, instances, count, 0, part);
@@ -3964,7 +3975,7 @@ void Renderer::drawSkinned(MeshId meshId, const InstanceData& instance, const Bo
     if (!m || !m->inFrame || meshId >= m->meshes.size() || !bones || boneCount == 0) return;
     m->ensureScene();
     u64 paletteOffset = 0;
-    const u64 bytes = static_cast<u64>(std::min(boneCount, 64u)) * sizeof(BoneMatrix);
+    const u64 bytes = static_cast<u64>(std::min(boneCount, kMaxSkinJoints)) * sizeof(BoneMatrix);
     u8* cpu = m->device.allocUpload(bytes, kRingAlignment, &paletteOffset);
     if (!cpu) {
         m->warnOverflow(bytes);

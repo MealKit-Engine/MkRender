@@ -11,7 +11,7 @@
 namespace mkrender::tool {
 
 inline constexpr u32 kClipFrameRate = 30; // frames of baked clips (Hz)
-inline constexpr u32 kMaxJoints = 64;     // GPU palette limit (skins over this are rejected on load)
+inline constexpr u32 kMaxJoints = kMaxSkinJoints; // all skins of a model together (the engine's; models over it are drawn in the bind pose)
 
 struct JointPose {
     Vec3 translation;
@@ -36,6 +36,7 @@ struct AnimationClip {
     u32 frames = 0;               // at least 1 (last frame = length)
     f32 duration = 0.0f;          // seconds = (frames - 1) / kClipFrameRate
     std::vector<JointPose> poses; // frames × joint count
+    std::vector<u8> keyed;        // per joint: 1 if the file moves it in this clip
     const JointPose* frame(u32 f, u32 jointCount) const { return &poses[static_cast<size_t>(f) * jointCount]; }
 };
 
@@ -63,6 +64,14 @@ JointPlace jointPlace(const Mat4& jointWorld, Vec3 objectPosition, Quat objectRo
 i32 jointNamed(const Skeleton& skeleton, const std::string& name, i32 hint);
 
 Mat4 composeTrs(const JointPose& pose); // row vector convention (v * M = scale → rotate → translate)
+// Clips of an animation file for a model whose joints have the same names (the engine's asset/Animation.h; here the poses are copied)
+struct AnimationFile {
+    Skeleton skeleton;
+    std::vector<AnimationClip> clips;
+    f32 scale = 1.0f; // its own import scale, already in the lengths above
+};
+u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips, std::vector<std::string>& problems);
+
 const AnimationClip* findClip(const std::vector<AnimationClip>& clips, const std::string& name); // nullptr if not found
 
 } // namespace mkrender::tool

@@ -21,7 +21,7 @@ App::ImportView& App::importOf(const std::string& model) {
     view.settings = parseImport(view.text);
     view.read = true;
     // Changed since it was last looked at: the loaded model is of the old settings
-    if (!first && (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize))
+    if (!first && (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations))
         m_reimport.insert(model);
     return view;
 }
@@ -37,7 +37,7 @@ void App::saveImport(const std::string& model) {
     }
     m_importUndo.emplace_back(model, view.text);
     const ImportSettings before = parseImport(view.text);
-    if (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize)
+    if (before.scale != view.settings.scale || before.lods != view.settings.lods || before.textureSize != view.settings.textureSize || before.animations != view.settings.animations)
         m_reimport.insert(model);
     view.text = text;
     std::error_code ec;
@@ -100,6 +100,35 @@ void App::drawModelImport(const std::string& model, const ModelEntry& entry) {
         ImGui::EndCombo();
     }
     ImGui::SetItemTooltip("%s", tr("Larger textures of this model are used at this size: less memory"));
+    if (entry.skinned()) {
+        row(tr("Animation files"));
+        std::string add;
+        if (ImGui::BeginCombo("##animations", tr("Add a file..."), ImGuiComboFlags_HeightLarge)) {
+            static char search[64];
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputTextWithHint("##search", tr("Search"), search, sizeof(search));
+            for (const std::string& file : m_assets.modelFiles())
+                if (file != model && lower(file).find(lower(search)) != std::string::npos && ImGui::Selectable(file.c_str())) add = file;
+            ImGui::EndCombo();
+        }
+        ImGui::SetItemTooltip("%s", tr("The model also plays the animations of these files. Their skeleton has the same joint names"));
+        dropAsset(add, {".glb", ".gltf"});
+        if (!add.empty() && add != model && std::find(s.animations.begin(), s.animations.end(), add) == s.animations.end()) s.animations.push_back(add), save = true;
+        for (size_t i = 0; i < s.animations.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            row("");
+            if (ImGui::SmallButton(tr("Remove"))) {
+                s.animations.erase(s.animations.begin() + static_cast<std::ptrdiff_t>(i));
+                save = true;
+                ImGui::PopID();
+                break;
+            }
+            ImGui::SameLine();
+            ImGui::TextUnformatted(s.animations[i].c_str());
+            ImGui::PopID();
+        }
+    }
     ImGui::EndDisabled();
     if (save) saveImport(model);
     ImGui::PopID();

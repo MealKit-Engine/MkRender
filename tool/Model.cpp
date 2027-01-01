@@ -12,6 +12,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -82,11 +85,20 @@ u32 encodeColor(const f32 linear[4]) {
     return channel(linear[0], true) | (channel(linear[1], true) << 8) | (channel(linear[2], true) << 16) | (channel(linear[3], false) << 24);
 }
 
-// Skin reading state: joint index remap for one skin (the first) (glTF skin.joints index → Skeleton index)
+// Skin reading state: how the joints of each of the file's skins map to the one Skeleton they share
 struct SkinState {
-    const cgltf_skin* skin = nullptr;
-    std::vector<u8> remap;              // skin.joints index → Skeleton index
-    std::vector<const cgltf_node*> nodes; // Skeleton index → node
+    struct Bind {
+        const cgltf_skin* skin = nullptr;
+        std::vector<u16> remap;       // skin.joints index → Skeleton index
+        Mat4 mesh = Mat4::identity(); // moves its vertices to the bind space of the skins before it
+    };
+    std::vector<Bind> skins;
+    std::vector<const cgltf_node*> nodes; // Skeleton index → node (nullptr: a joint's second bind matrix)
+    const Bind* of(const cgltf_node& node) const {
+        for (const Bind& b : skins)
+            if (node.skin && b.skin == node.skin) return &b;
+        return nullptr;
+    }
     i32 jointOf(const cgltf_node* n) const { // the closest joint among the node or its ancestors (0 if none: root)
         for (; n; n = n->parent)
             for (size_t i = 0; i < nodes.size(); ++i)
@@ -122,56 +134,217 @@ Mat4 fromGltf(const f32 m[16]) {
     return r;
 }
 
-// First skin → Skeleton (reordered so parents come first). false if there are too many joints
-bool readSkeleton(const cgltf_skin& skin, SkinState& state, Skeleton& out, std::string& why) {
-    const size_t count = skin.joints_count;
-    if (count == 0) return false;
-    if (count > kMaxJoints) {
-        why = std::to_string(count) + " joints (max " + std::to_string(kMaxJoints) + ")";
-        return false;
-    }
-    const auto skinIndex = [&](const cgltf_node* n) -> i32 {
-        for (size_t i = 0; i < count; ++i)
-            if (skin.joints[i] == n) return static_cast<i32>(i);
-        return -1;
-    };
-    std::vector<i32> parent(count, -1), depth(count, 0); // by skin index
-    for (size_t i = 0; i < count; ++i)
-        for (const cgltf_node* n = skin.joints[i]->parent; n; n = n->parent) {
-            const i32 p = skinIndex(n);
-            if (p >= 0 && parent[i] < 0) parent[i] = p;
-            if (p >= 0) ++depth[i];
+// As the engine's asset/ModelImport.cpp
+// false: the matrix flattens (left as it is)
+bool inverseAffine(const Mat4& in, Mat4& out) {
+    const auto& m = in.m;
+    f64 c[3][3]; // cofactors, transposed
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k) {
+            const int a = (i + 1) % 3, b = (i + 2) % 3, d = (k + 1) % 3, e = (k + 2) % 3;
+            c[k][i] = static_cast<f64>(m[a][d]) * m[b][e] - static_cast<f64>(m[a][e]) * m[b][d];
         }
-    std::vector<size_t> order(count);
-    for (size_t i = 0; i < count; ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return depth[a] < depth[b]; });
-    state.skin = &skin;
-    state.remap.assign(count, 0);
-    state.nodes.resize(count);
-    for (size_t k = 0; k < count; ++k) {
-        state.remap[order[k]] = static_cast<u8>(k);
-        state.nodes[k] = skin.joints[order[k]];
+    const f64 det = m[0][0] * c[0][0] + m[0][1] * c[1][0] + m[0][2] * c[2][0];
+    if (!(std::fabs(det) > 1e-30)) return false;
+    Mat4 r = Mat4::identity();
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 3; ++k) r.m[i][k] = static_cast<f32>(c[i][k] / det);
+    for (int k = 0; k < 3; ++k) r.m[3][k] = static_cast<f32>(-(m[3][0] * c[0][k] + m[3][1] * c[1][k] + m[3][2] * c[2][k]) / det);
+    out = r;
+    return true;
+}
+
+// The same bind matrix but for rounding (an exporter computes it per skin)
+bool sameBind(const Mat4& a, const Mat4& b) {
+    f32 turn = 0.0f, move = 0.0f, turned = 0.0f, moved = 0.0f;
+    for (int i = 0; i < 4; ++i)
+        for (int k = 0; k < 3; ++k) {
+            f32& most = i < 3 ? turn : move;
+            f32& apart = i < 3 ? turned : moved;
+            most = std::max({most, std::fabs(a.m[i][k]), std::fabs(b.m[i][k])});
+            apart = std::max(apart, std::fabs(a.m[i][k] - b.m[i][k]));
+        }
+    return turned <= 1e-4f * turn && moved <= 1e-4f * (turn + move);
+}
+
+// The nodes as a Skeleton, parents first. Nodes between two of them come along, and so do those down from where all of them meet: what moves or
+// turns there counts. Inverse binds stay identity
+void buildSkeleton(const std::vector<const cgltf_node*>& wanted, std::vector<const cgltf_node*>& nodes, Skeleton& out) {
+    std::unordered_set<const cgltf_node*> in;
+    std::vector<const cgltf_node*> list, tops;
+    for (const cgltf_node* n : wanted)
+        if (in.insert(n).second) list.push_back(n);
+    for (size_t i = 0, count = list.size(); i < count; ++i) {
+        const cgltf_node* above = list[i]->parent;
+        while (above && !in.count(above)) above = above->parent;
+        if (!above) {
+            tops.push_back(list[i]);
+            continue;
+        }
+        for (const cgltf_node* n = list[i]->parent; n != above && in.insert(n).second; n = n->parent) list.push_back(n);
     }
-    out.joints.resize(count);
-    for (size_t k = 0; k < count; ++k) {
-        const size_t i = order[k];
-        const cgltf_node* n = skin.joints[i];
-        Skeleton::Joint& j = out.joints[k];
+    const cgltf_node* meet = tops.empty() ? nullptr : tops[0]->parent; // the nearest node above all tops (Blender: the armature object)
+    for (const cgltf_node* top : tops)
+        for (;; meet = meet->parent) {
+            const cgltf_node* n = top->parent;
+            while (n && n != meet) n = n->parent;
+            if (n == meet) break;
+        }
+    for (const cgltf_node* top : tops)
+        for (const cgltf_node* n = top->parent; n != meet && in.insert(n).second; n = n->parent) list.push_back(n);
+
+    std::vector<std::pair<u32, const cgltf_node*>> order;
+    for (const cgltf_node* n : list) {
+        u32 depth = 0;
+        for (const cgltf_node* p = n->parent; p; p = p->parent) depth += in.count(p) ? 1 : 0;
+        order.emplace_back(depth, n);
+    }
+    std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::unordered_map<const cgltf_node*, i32> index;
+    nodes.clear();
+    out = {};
+    for (size_t k = 0; k < order.size(); ++k) {
+        const cgltf_node* n = order[k].second;
+        index.emplace(n, static_cast<i32>(k));
+        nodes.push_back(n);
+        Skeleton::Joint j;
         j.name = n->name ? n->name : "joint" + std::to_string(k);
-        j.parent = parent[i] >= 0 ? static_cast<i32>(state.remap[static_cast<size_t>(parent[i])]) : -1;
+        if (const auto parent = index.find(n->parent); parent != index.end()) j.parent = parent->second;
         if (n->has_translation) j.rest.translation = {n->translation[0], n->translation[1], n->translation[2]};
         if (n->has_rotation) j.rest.rotation = {n->rotation[0], n->rotation[1], n->rotation[2], n->rotation[3]};
         if (n->has_scale) j.rest.scale = {n->scale[0], n->scale[1], n->scale[2]};
-        f32 ib[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        if (skin.inverse_bind_matrices) cgltf_accessor_read_float(skin.inverse_bind_matrices, i, ib, 16);
-        j.inverseBind = fromGltf(ib);
+        j.inverseBind = Mat4::identity();
+        out.joints.push_back(std::move(j));
     }
-    const cgltf_node* top = state.nodes[0]->parent; // node above the root joint (Blender armature object)
-    if (top) {
+    if (meet) {
         f32 m[16];
-        cgltf_node_transform_world(top, m);
+        cgltf_node_transform_world(meet, m);
         out.root = fromGltf(m);
     }
+}
+
+// Nodes something is drawn with: joints with a weight, what a mesh without a skin hangs from, and all above them
+std::unordered_set<const cgltf_node*> drawnNodes(const cgltf_data& data) {
+    std::unordered_set<const cgltf_node*> out;
+    const auto mark = [&](const cgltf_node* n) {
+        while (n && out.insert(n).second) n = n->parent;
+    };
+    for (cgltf_size i = 0; i < data.nodes_count; ++i) {
+        const cgltf_node& node = data.nodes[i];
+        if (!node.mesh) continue;
+        if (!node.skin) {
+            mark(&node);
+            continue;
+        }
+        for (cgltf_size p = 0; p < node.mesh->primitives_count; ++p) {
+            const cgltf_accessor *joints = nullptr, *weights = nullptr;
+            const cgltf_primitive& prim = node.mesh->primitives[p];
+            for (cgltf_size a = 0; a < prim.attributes_count; ++a) {
+                if (prim.attributes[a].index != 0) continue;
+                if (prim.attributes[a].type == cgltf_attribute_type_joints) joints = prim.attributes[a].data;
+                if (prim.attributes[a].type == cgltf_attribute_type_weights) weights = prim.attributes[a].data;
+            }
+            for (cgltf_size v = 0; joints && weights && v < joints->count; ++v) {
+                cgltf_uint j[4] = {};
+                f32 w[4] = {};
+                cgltf_accessor_read_uint(joints, v, j, 4);
+                cgltf_accessor_read_float(weights, v, w, 4);
+                for (int k = 0; k < 4; ++k)
+                    if (w[k] > 0.0f && j[k] < node.skin->joints_count) mark(node.skin->joints[j[k]]);
+            }
+        }
+    }
+    return out;
+}
+
+// All skins of the file → one Skeleton. Skins that bind a joint another way than the one before them: a mesh bound elsewhere as a whole is moved
+// there (Bind::mesh), anything else gets a joint of its own that follows the real one. false if there are too many joints
+bool readSkins(const cgltf_data& data, SkinState& state, Skeleton& out, std::string& why, std::vector<std::string>& warnings) {
+    std::vector<const cgltf_node*> wanted;
+    for (cgltf_size s = 0; s < data.skins_count; ++s) wanted.insert(wanted.end(), data.skins[s].joints, data.skins[s].joints + data.skins[s].joints_count);
+    if (wanted.empty()) return false;
+    buildSkeleton(wanted, state.nodes, out);
+    if (const size_t all = out.joints.size(); all > kMaxJoints) { // leave out what moves no vertex (hair tips, twist helpers of an exporter)
+        const std::unordered_set<const cgltf_node*> drawn = drawnNodes(data);
+        std::erase_if(wanted, [&](const cgltf_node* n) { return !drawn.count(n); });
+        buildSkeleton(wanted, state.nodes, out);
+        if (wanted.empty() || out.joints.size() > kMaxJoints) {
+            why = std::to_string(all) + " joints, " + std::to_string(out.joints.size()) + " of them move vertices (max " + std::to_string(kMaxJoints) + ")";
+            out = {};
+            return false;
+        }
+        warnings.push_back(std::to_string(all) + " joints (max " + std::to_string(kMaxJoints) + "): " + std::to_string(all - out.joints.size()) + " that move no vertex are left out");
+    }
+    const size_t joints = out.joints.size();
+    std::unordered_map<const cgltf_node*, u16> index;
+    for (size_t k = 0; k < joints; ++k) index.emplace(state.nodes[k], static_cast<u16>(k));
+    std::vector<u8> bound(joints, 0);
+    std::vector<std::pair<u16, u16>> again; // joint → the one with its next bind matrix
+    for (cgltf_size s = 0; s < data.skins_count; ++s) {
+        const cgltf_skin& skin = data.skins[s];
+        SkinState::Bind bind;
+        bind.skin = &skin;
+        bind.remap.assign(skin.joints_count, 0);
+        std::vector<Mat4> binds(skin.joints_count, Mat4::identity());
+        bool first = true, whole = true;
+        for (size_t i = 0; i < skin.joints_count; ++i) {
+            f32 ib[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            if (skin.inverse_bind_matrices) cgltf_accessor_read_float(skin.inverse_bind_matrices, i, ib, 16);
+            binds[i] = fromGltf(ib);
+            const auto at = index.find(skin.joints[i]);
+            if (at == index.end()) { // left out: no vertex asks for it
+                bind.remap[i] = 0xFFFF;
+                continue;
+            }
+            bind.remap[i] = at->second;
+            if (!bound[at->second]) continue;
+            const Mat4& before = out.joints[at->second].inverseBind;
+            Mat4 back;
+            if (std::exchange(first, false) && !sameBind(binds[i], before) && inverseAffine(before, back)) bind.mesh = binds[i] * back;
+            whole = whole && sameBind(binds[i], bind.mesh * before);
+        }
+        Mat4 toMesh;
+        if (!whole || !inverseAffine(bind.mesh, toMesh)) bind.mesh = toMesh = Mat4::identity();
+        for (size_t i = 0; i < skin.joints_count; ++i) {
+            u16& to = bind.remap[i];
+            if (to == 0xFFFF) {
+                to = 0;
+                continue;
+            }
+            if (!std::exchange(bound[to], u8{1})) {
+                out.joints[to].inverseBind = whole ? toMesh * binds[i] : binds[i];
+                continue;
+            }
+            if (whole || sameBind(binds[i], out.joints[to].inverseBind)) continue;
+            u16 have = to;
+            for (const auto& [from, next] : again)
+                if (from == to && sameBind(binds[i], out.joints[next].inverseBind)) have = next;
+            if (have == to) {
+                have = static_cast<u16>(out.joints.size());
+                again.emplace_back(to, have);
+                Skeleton::Joint j;
+                j.name = out.joints[to].name + " (bind " + std::to_string(s + 1) + ")";
+                j.parent = to;
+                j.inverseBind = binds[i];
+                out.joints.push_back(std::move(j));
+                state.nodes.push_back(nullptr);
+            }
+            to = have;
+        }
+        state.skins.push_back(std::move(bind));
+    }
+    if (out.joints.size() > kMaxJoints) {
+        why = std::to_string(out.joints.size()) + " joints with the ones its skins bind differently (max " + std::to_string(kMaxJoints) + ")";
+        out = {};
+        state = {};
+        return false;
+    }
+    std::vector<Mat4> world;
+    std::vector<JointPose> rest;
+    restPose(out, rest);
+    jointMatrices(out, rest, world);
+    for (size_t k = 0; k < joints; ++k) // on no skin: only meshes that hang from it use it, where it stands
+        if (!bound[k]) inverseAffine(world[k], out.joints[k].inverseBind);
     return true;
 }
 
@@ -195,6 +368,7 @@ AnimationClip bakeClip(const cgltf_animation& anim, const SkinState& state, cons
     clip.poses.resize(static_cast<size_t>(clip.frames) * joints);
     for (u32 f = 0; f < clip.frames; ++f)
         for (u32 j = 0; j < joints; ++j) clip.poses[static_cast<size_t>(f) * joints + j] = skeleton.joints[j].rest;
+    clip.keyed.assign(joints, 0);
     for (cgltf_size c = 0; c < anim.channels_count; ++c) {
         const cgltf_animation_channel& ch = anim.channels[c];
         i32 joint = -1;
@@ -202,6 +376,7 @@ AnimationClip bakeClip(const cgltf_animation& anim, const SkinState& state, cons
             if (state.nodes[k] == ch.target_node) joint = static_cast<i32>(k);
         const cgltf_animation_path_type path = ch.target_path;
         if (joint < 0 || path == cgltf_animation_path_type_weights || path == cgltf_animation_path_type_invalid) continue;
+        clip.keyed[static_cast<size_t>(joint)] = 1;
         const cgltf_animation_sampler& s = *ch.sampler;
         const size_t keys = s.input->count;
         if (keys == 0) continue;
@@ -233,6 +408,34 @@ AnimationClip bakeClip(const cgltf_animation& anim, const SkinState& state, cons
         }
     }
     return clip;
+}
+
+// A file without meshes: the clips of its animated nodes, for other models (<model>.import "animations <file>"). Cameras are the cutscene editor's.
+// false: nothing moves. An import scale isn't for these files: the model that uses them has one
+bool importClips(const cgltf_data& data, AnimationFile& model) {
+    std::vector<const cgltf_node*> wanted;
+    for (cgltf_size s = 0; s < data.skins_count; ++s) wanted.insert(wanted.end(), data.skins[s].joints, data.skins[s].joints + data.skins[s].joints_count);
+    const auto camera = [](const cgltf_node& n) {
+        return n.camera || std::any_of(n.children, n.children + n.children_count, [](const cgltf_node* c) { return c->camera != nullptr; });
+    };
+    bool moves = false;
+    for (cgltf_size a = 0; a < data.animations_count; ++a)
+        for (cgltf_size c = 0; c < data.animations[a].channels_count; ++c) {
+            const cgltf_animation_channel& ch = data.animations[a].channels[c];
+            if (!ch.target_node || ch.target_path == cgltf_animation_path_type_weights || ch.target_path == cgltf_animation_path_type_invalid || camera(*ch.target_node)) continue;
+            wanted.push_back(ch.target_node);
+            moves = true;
+        }
+    model = {};
+    if (!moves) return false;
+    SkinState state;
+    buildSkeleton(wanted, state.nodes, model.skeleton);
+    if (state.nodes.size() > 0x7FFF) return false;
+    for (cgltf_size a = 0; a < data.animations_count; ++a) {
+        AnimationClip clip = bakeClip(data.animations[a], state, model.skeleton, a);
+        if (std::find(clip.keyed.begin(), clip.keyed.end(), u8{1}) != clip.keyed.end()) model.clips.push_back(std::move(clip));
+    }
+    return !model.clips.empty();
 }
 
 // Style preset material features from Blender custom properties (glTF material extras "mealkit_outline" ...), the engine's asset/ModelCache.cpp
@@ -381,7 +584,8 @@ struct Loader {
     std::string path;
     std::vector<const cgltf_material*> materials;
     std::vector<std::pair<const cgltf_image*, u8>> imageKeys; // (image, usage) -> out.images index
-    const SkinState* skin = nullptr; // the model's first skin (every vertex gets weights then)
+    const SkinState* skin = nullptr; // the model's skins (every vertex gets weights then)
+    const SkinState::Bind* bind = nullptr; // the skin of the node being read
     i32 rigidJoint = 0;              // joint of the node being read (primitives without joints follow it)
     MeshData* target = nullptr;      // out.mesh, or out.pieces while a piece is read
     u32 textureSize = 0;             // the model's import setting
@@ -434,13 +638,13 @@ struct Loader {
             if (skin && target == &out.mesh) {
                 SkinWeights sw;
                 sw.joints = static_cast<u32>(rigidJoint);
-                if (jointsAttr && weightsAttr) {
+                if (bind && jointsAttr && weightsAttr) {
                     cgltf_uint j[4] = {};
                     f32 w[4] = {};
                     cgltf_accessor_read_uint(jointsAttr, i, j, 4);
                     cgltf_accessor_read_float(weightsAttr, i, w, 4);
                     sw.joints = 0;
-                    for (int k = 0; k < 4; ++k) sw.joints |= static_cast<u32>(j[k] < skin->remap.size() ? skin->remap[j[k]] : 0) << (8 * k);
+                    for (int k = 0; k < 4; ++k) sw.joints |= static_cast<u32>(j[k] < bind->remap.size() ? bind->remap[j[k]] : 0) << (8 * k);
                     sw.weights = packWeights(w);
                 }
                 mesh.skin.push_back(sw);
@@ -531,7 +735,9 @@ struct Loader {
         if (n->mesh) {
             f32 world[16];
             cgltf_node_transform_world(n, world);
-            if (n->skin) { // skinned mesh vertices are in bind space: the node transform isn't used
+            bind = skin ? skin->of(*n) : nullptr;
+            if (bind) std::memcpy(world, &bind->mesh.m[0][0], sizeof(world));
+            else if (n->skin) { // skinned mesh vertices are in bind space: the node transform isn't used
                 std::memset(world, 0, sizeof(world));
                 world[0] = world[5] = world[10] = world[15] = 1.0f;
             }
@@ -684,6 +890,26 @@ bool loadGltfMaterials(const std::string& path, std::vector<GltfMaterial>& out, 
     return true;
 }
 
+bool loadAnimations(const std::string& path, AnimationFile& out, std::string& error) {
+    out = {};
+    cgltf_options options{};
+    options.file.read = cgltfRead;
+    options.file.release = cgltfRelease;
+    cgltf_data* data = nullptr;
+    cgltf_result r = cgltf_parse_file(&options, path.c_str(), &data);
+    if (r == cgltf_result_success) r = cgltf_load_buffers(&options, data, path.c_str());
+    if (r == cgltf_result_success) r = cgltf_validate(data);
+    if (r != cgltf_result_success) {
+        error = "invalid or unreadable glTF (cgltf error " + std::to_string(static_cast<int>(r)) + ")";
+        if (data) cgltf_free(data);
+        return false;
+    }
+    const bool found = importClips(*data, out); // as written, so a scale of the file's own (a character) has nothing to undo
+    cgltf_free(data);
+    if (!found) error = "no animations";
+    return found;
+}
+
 bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
     out = {};
     cgltf_options options{};
@@ -706,10 +932,9 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
     SkinState skinState;
     if (data->skins_count) {
         std::string why;
-        if (readSkeleton(data->skins[0], skinState, out.skeleton, why)) {
+        if (readSkins(*data, skinState, out.skeleton, why, out.warnings)) {
             for (size_t a = 0; a < data->animations_count; ++a) out.clips.push_back(bakeClip(data->animations[a], skinState, out.skeleton, a));
             loader.skin = &skinState;
-            if (data->skins_count > 1) out.warnings.push_back(std::to_string(data->skins_count) + " skins: only the first is animated");
         } else if (!why.empty()) {
             out.warnings.push_back("skin not animated: " + why);
         }
@@ -765,7 +990,8 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
     }
     cgltf_free(data);
     if (out.mesh.indices.empty()) {
-        error = "no triangle meshes";
+        AnimationFile clips;
+        error = loadAnimations(path, clips, error) ? "only animations, no mesh: add it to a model under Animation files in the Inspector" : "no triangle meshes";
         return false;
     }
     if (settings.scale != 1.0f) scaleLengths(out, settings.scale);

@@ -187,7 +187,7 @@ struct SceneIds {
     u32 metalMaterial = 0;
     u32 gpuParticles[2] = {}; // gpu_particles: made for that shot
     MeshId quadOne = kNoMesh, quadTwo = kNoMesh, quadMixed = kNoMesh; // back faces: single-sided, double-sided, one mesh with both
-    MeshId skinBox = kNoMesh; // a box skinned to one joint (skin_mover)
+    MeshId skinBox = kNoMesh, skinLastBox = kNoMesh; // a box skinned to one joint: the first, the last there can be (skin_mover)
     std::vector<VertexOffset> wedge; // skin_offsets: moves skinBox's vertices into a leaning, wider top
     MeshId wedgeBox = kNoMesh;       // the same shape made into the mesh
     MeshId box = kNoMesh, ball = kNoMesh, metalBall = kNoMesh, toonBox = kNoMesh, glowBox = kNoMesh;
@@ -374,6 +374,9 @@ SceneIds makeScene(Renderer& r) {
         MeshData skinned = boxMesh(roughId);
         skinned.skin.assign(skinned.vertices.size(), SkinWeights{});
         ids.skinBox = r.createMesh(skinned);
+        MeshData last = skinned;
+        last.skin.assign(last.vertices.size(), SkinWeights{kMaxSkinJoints - 1});
+        ids.skinLastBox = r.createMesh(last);
         for (Vertex& v : skinned.vertices) {
             VertexOffset o{};
             if (v.position.y > 0.0f) o.position = {v.position.x * 0.8f + 0.5f, 0.6f, 0.0f};
@@ -1117,11 +1120,12 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1)
     if (shot.movers) {
         InstanceData mover{{1.0f, 0.3f, -2.0f}, rgba(240, 200, 60), {}, {0.6f, 0.6f, 0.6f}};
         if (shot.movers == 2) { // skinned: the palette moved the box 1 m (in the mesh's units: 1 / scale) since the last frame, the instance didn't
-            BoneMatrix now{}, before{};
-            now.rows[0][0] = now.rows[1][1] = now.rows[2][2] = 1.0f;
+            // Its vertices are on the last joint of a full palette, where the others flatten what they move: the whole palette has to arrive
+            std::vector<BoneMatrix> now(kMaxSkinJoints, BoneMatrix{}), before;
+            now.back().rows[0][0] = now.back().rows[1][1] = now.back().rows[2][2] = 1.0f;
             before = now;
-            before.rows[0][3] = -1.0f / 0.6f;
-            list.addSkinned(ids.skinBox, mover, &now, 1, &before);
+            before.back().rows[0][3] = -1.0f / 0.6f;
+            list.addSkinned(ids.skinLastBox, mover, now.data(), kMaxSkinJoints, before.data());
         } else if (shot.movers == 3) { // the vertices themselves moved 1 m: must look like the palette's step
             const std::vector<VertexOffset> now(ids.wedge.size()), before(ids.wedge.size(), VertexOffset{{-1.0f / 0.6f, 0.0f, 0.0f}, {}});
             list.addSkinned(ids.skinBox, mover, nullptr, 0, nullptr, now.data(), static_cast<u32>(now.size()), before.data());

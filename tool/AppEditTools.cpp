@@ -810,10 +810,17 @@ void App::updateBadges() {
             Badge& b = m_badges[e.id];
             if (b.text.empty() || (error && !b.error)) b = {error, std::move(text)};
         };
+        // A model the object draws or takes materials from: its problems badge the object, its warnings also go to the Log once
+        const auto checkModel = [&](const std::string& path) {
+            const ModelEntry& m = m_assets.model(path);
+            if (!m.ok) add(true, trf("Model %s: %s", path.c_str(), m.error.c_str()));
+            else if (!m.warnings.empty()) add(false, path + ": " + m.warnings.front());
+            for (const std::string& w : m.warnings) reportProblem(path + ": " + w);
+        };
+        if (e.is(kKindTerrain) && !e.field("layers").empty()) checkModel(e.field("layers"));
+        if (const std::string used = materialFile(e.field("material")); !used.empty()) checkModel(used);
         if (!e.model.empty()) {
-            const ModelEntry& m = m_assets.model(e.model);
-            if (!m.ok) add(true, trf("Model %s: %s", e.model.c_str(), m.error.c_str()));
-            else if (!m.warnings.empty()) add(false, e.model + ": " + m.warnings.front());
+            checkModel(e.model);
             if (const std::string problem = m_assets.materialError(e.model, e.field("material")); !problem.empty()) add(false, problem);
         }
         if (e.is(kKindSprite)) {

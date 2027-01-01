@@ -97,6 +97,11 @@ ImportSettings parseImport(std::string_view text) {
                 continue;
             }
         }
+        if (w[0] == "animations" && w.size() > 1 && out.animations.size() < kMaxShapes) {
+            const size_t start = line.find_first_not_of(" \t", line.find("animations") + 10), last = line.find_last_not_of(" \t");
+            out.animations.push_back(line.substr(start, last - start + 1));
+            continue;
+        }
         f32 v = 0.0f;
         const bool value = w.size() == 2 && number(w[1], v);
         if (w[0] == "scale" && value && v >= 0.001f && v <= 1000.0f) {
@@ -142,6 +147,7 @@ std::string importText(const ImportSettings& s) {
         put(body, a.position), put(body, a.rotation);
         body += " " + a.joint + "\n";
     }
+    for (const std::string& file : s.animations) body += "animations " + file + "\n";
     for (const std::string& line : s.others) body += line + "\n";
     return body.empty() ? body : "@format import 1\n" + body;
 }

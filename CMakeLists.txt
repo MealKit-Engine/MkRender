@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.59.0 LANGUAGES C CXX)
+project(mkrender VERSION 0.60.0 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -358,6 +358,9 @@ if(MKRENDER_DXC)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardPbrPS LIGHTING_MODEL=0)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardToonPS LIGHTING_MODEL=1)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardUnlitPS LIGHTING_MODEL=2)
+    mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardBlendPbrPS LIGHTING_MODEL=0 MK_BLEND=1)
+    mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardBlendToonPS LIGHTING_MODEL=1 MK_BLEND=1)
+    mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardBlendUnlitPS LIGHTING_MODEL=2 MK_BLEND=1)
     mkrender_shader(Forward.hlsl PSMagic ps_6_6 g_ForwardMagicPS LIGHTING_MODEL=1)
     if(MKRENDER_DEBUG_VIEWS)
         mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardDebugPS LIGHTING_MODEL=0 DEBUG_VIEWS=1)

@@ -14,6 +14,9 @@
 #ifndef LIGHTING_MODEL
 #define LIGHTING_MODEL 0
 #endif
+#ifndef MK_BLEND
+#define MK_BLEND 0 // 1: PSMain for the see-through part of lit kMaterialBlend materials (premultiplied, after everything solid)
+#endif
 #ifndef DEBUG_VIEWS
 #define DEBUG_VIEWS 0 // 1: the view modes that exist only in builds with the debug UI (g_ForwardDebugPS)
 #endif
@@ -31,6 +34,7 @@ static const uint kMaterialGlow = 256u;
 static const uint kMaterialSubsurface = 512u;
 static const uint kMaterialWater = 1024u;
 static const uint kMaterialWaterSheet = 8192u; // with kMaterialWater: WaterSurface.h's sheet, warped so its vertices are dense near the camera
+static const uint kMaterialLitBlend = 16384u; // kMaterialBlend shaded like the solid materials, not magic (Renderer.cpp toGpu sets it)
 static const uint kTerrainLayers8 = 4096u; // terrain with eight layers (Renderer.cpp toGpu)
 
 struct Instance // 64 bytes (render::InstanceData)
@@ -123,7 +127,7 @@ struct PushConstants
     uint lightOffset;    // ring offset of the per-instance picks (12 bytes: 8 point light indices (0xFF = end), reflection probe cube + 1)
     uint paletteOffset;  // skinned mesh: ring offset of the joint palette (three rows per joint = 48 bytes)
     uint highlight;      // material table index + 1 to tint (Look Dev [Materials] page), 0 = none
-    uint surface; // surface shader id of this draw (0 = none): pixels of materials with another id are dropped
+    uint surface; // surface shader id of this draw (0 = none): pixels of materials with another id are dropped. MK_BLEND and PSMagic: the material this draw is for
     float4 boxCenter;    // mesh quantization box: position = boxCenter + snorm * boxExtent (Renderer.cpp GpuVertex); w: vertexOffset below
     float4 boxExtent;
 };
@@ -379,6 +383,19 @@ bool surfaceHidden(uint features)
 #endif
 }
 
+// kMaterialBlend materials are drawn in two parts. Where they are as good as opaque they are drawn with the solid meshes and write depth, so hair or a
+// whole body exported as "blend" hides what is behind it, casts shadows and gets its outline; the rest is blended after everything solid (MK_BLEND).
+// Magic (static meshes only: pc.paletteOffset is 0 for those) and water have no solid part
+static const float kSolidAlpha = 0.98; // Renderer.cpp kSolidAlpha
+static const float kBlendShadowAlpha = 0.5; // a shadow map has no half shadows: denser parts cast one
+bool isMagic(Material mat) { return (mat.features & (kMaterialBlend | kMaterialLitBlend)) == kMaterialBlend && pc.paletteOffset == 0u; }
+// The vertex color's alpha is opacity too (glTF), unless it is the wind's strength
+float blendAlpha(Material mat, float alpha, float vertexAlpha) { return (mat.features & kMaterialWind) ? alpha : alpha * vertexAlpha; }
+bool belowBlend(Material mat, float alpha, float vertexAlpha, float least)
+{
+    return (mat.features & kMaterialBlend) && (isMagic(mat) || blendAlpha(mat, alpha, vertexAlpha) < least);
+}
+
 #ifdef MK_SURFACE_VERTEX // the file's "//@vertex <max meters>"
 float3 surfaceOffset(VSInput input, Instance inst, Material mat, FrameConstants frame, float3 world, float3 normal)
 {
@@ -535,6 +552,7 @@ VelocityOut VSVelocity(VSInput input)
     float3 prevWorld = hasPrev ? rotateByQuat(unpackPrevRotation(inst.prevRotation), prevLocal * inst.scale) + inst.prevPosition
                                : rotateByQuat(inst.rotation, prevLocal * inst.scale) + inst.position;
     Material mat = loadMaterial(frame, input.material.x);
+    const bool seeThrough = belowBlend(mat, mat.baseColor.a, 1.0, kSolidAlpha); // the velocity stays that of what shows through
 #ifdef MK_SURFACE_VERTEX
     // Both frames with this frame's time: the velocity is the object's movement, not the shader's own
     float3 localNormal = decodeOctahedral(input.normal);
@@ -554,7 +572,7 @@ VelocityOut VSVelocity(VSInput input)
     o.position = mul(float4(world, 1.0), frame.viewProj);
     o.cur = mul(float4(world, 1.0), cur);
     o.prev = mul(float4(prevWorld, 1.0), prev);
-    if (surfaceHidden(mat.features))
+    if (seeThrough || surfaceHidden(mat.features))
         o.position = float4(0.0, 0.0, 0.0, 0.0);
     return o;
 }
@@ -1769,11 +1787,16 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         discard;
     // Materials with a surface shader (id in the upper 16 feature bits) are drawn by their own pipeline, once per id in the mesh.
     // View modes use the built-in pipelines, which then draw every material
+#if MK_BLEND
+    if (input.material != pc.surface || isMagic(mat))
+        discard;
+#else
     if (pc.debugView == 0u && (mat.features >> 16) != pc.surface)
         discard;
+#endif
     const bool terrain = (mat.features & kMaterialTerrain) != 0;
     float4 base = float4(1, 1, 1, 1);
-    float edge = 0.0;
+    float edge = 0.0, alpha = 1.0;
     float3 n = normalize(input.normal);
     float roughness, metallic;
     float3 emissive, albedo;
@@ -1791,6 +1814,14 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
         if (mat.alphaCutoff > 0.0 && base.a < mat.alphaCutoff)
             discard;
+#if MK_BLEND
+        alpha = blendAlpha(mat, base.a, input.splat.a);
+        if (alpha >= kSolidAlpha || alpha < 0.002)
+            discard;
+#else
+        if (pc.debugView == 0u && belowBlend(mat, base.a, input.splat.a, kSolidAlpha))
+            discard;
+#endif
         edge = dissolveEdge(mat, input);
         if (!isFront)
             n = -n; // back face of a double-sided material: light it as the side the camera sees
@@ -2029,10 +2060,10 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     if (pc.highlight != 0u && pc.highlight - 1u == input.material) // Look Dev [Materials] page: the clicked material
         color = lerp(color, float3(0.1, 0.9, 1.0), 0.55) + float3(0.0, 0.05, 0.08);
 
-    return finishColor(frame, input, color);
+    return finishColor(frame, input, color) * alpha; // premultiplied (alpha is 1 in the solid pass)
 }
 
-// Translucent magic (kMaterialBlend meshes, drawn after everything opaque, back to front, no depth writes, premultiplied blend).
+// Translucent magic (kMaterialBlend without kMaterialLitBlend on static meshes, drawn after everything opaque, back to front, no depth writes, premultiplied blend).
 // Not lit by the sun: the material's emissive color is the glow. Energy bands climb the surface, sparkles drift, the edges seen at a
 // grazing angle glow and turn opaque. The base color alpha is how see-through the middle is (1 stays solid, like a frame)
 // Water (kMaterialWater). Material fields: baseColor = shallow color + opacity, outlineColor/outlineWidth = deep color / depth scale, rimColor/rimStrength = (wave height, wavelength,
@@ -2314,6 +2345,8 @@ float4 PSMagic(VSOutput input) : SV_Target
 {
     FrameConstants frame = loadFrame();
     Material mat = loadMaterial(frame, input.material);
+    if (input.material != pc.surface)
+        discard;
     if (mat.features & kMaterialWater)
         return waterShade(frame, mat, input);
     float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
@@ -2347,6 +2380,8 @@ float4 PSOutline(VSOutput input) : SV_Target
     Material mat = loadMaterial(frame, input.material);
     float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
     if (mat.alphaCutoff > 0.0 && base.a < mat.alphaCutoff)
+        discard;
+    if (belowBlend(mat, base.a, input.splat.a, kSolidAlpha)) // a solid hull would show through the see-through parts
         discard;
     float edge = dissolveEdge(mat, input);
     return finishColor(frame, input, mat.outlineColor + mat.dissolveColor * edge);
@@ -2385,6 +2420,8 @@ float4 PSNormal(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
         if (mat.alphaCutoff > 0.0 && base.a < mat.alphaCutoff)
             discard;
+        if (belowBlend(mat, base.a, input.splat.a, kSolidAlpha))
+            discard;
         if (!isFront)
             n = -n;
         if (mat.textures.y != kNoTexture)
@@ -2419,6 +2456,8 @@ void PSShadow(VSOutput input)
     Material mat = loadMaterial(frame, input.material);
     float4 base = mat.baseColor * sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
     if (mat.alphaCutoff > 0.0 && base.a < mat.alphaCutoff)
+        discard;
+    if (belowBlend(mat, base.a, input.splat.a, kBlendShadowAlpha))
         discard;
     dissolveEdge(mat, input);
 }

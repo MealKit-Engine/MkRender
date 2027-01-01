@@ -55,7 +55,11 @@ inline constexpr u32 kMaterialWind = 2u;     // wind sway, strength in vertex co
 inline constexpr u32 kMaterialRim = 4u;      // rim light
 inline constexpr u32 kMaterialDissolve = 8u; // disappears by the instance's dissolve progress (instanceDissolve)
 inline constexpr u32 kMaterialDoubleSided = 32u; // glTF doubleSided: back faces are drawn (normal flipped), not culled
-inline constexpr u32 kMaterialBlend = 16u;   // translucent magic: base color alpha blends, the emissive color glows (PSMagic); set for glTF alphaMode BLEND
+// See-through by the base color's alpha (factor x picture x vertex color, unless kMaterialWind reads that one); set for glTF alphaMode BLEND. Lit like the solid
+// materials. Where the alpha is about 1 the surface is drawn as solid: it hides what is behind it and keeps its outline; from alpha 0.5 it casts a shadow.
+// See-through materials of one mesh cover each other in the order of their material indices. On a static mesh, one with an emissive color is the magic look
+// instead (PSMagic: unlit glowing bands and sparkles, no solid part, no shadow) unless it has kMaterialLitBlend (Renderer.h)
+inline constexpr u32 kMaterialBlend = 16u;
 // Layered terrain: the four texture slots are four layers (RGB albedo, A height), blended by vertex color RGBA weights (the splat map),
 // slope and height rules and the layers' heights; world-space UVs (terrainTiling meters per repeat), normals from the blended height
 inline constexpr u32 kMaterialTerrain = 64u;
@@ -122,4 +126,5 @@ struct MaterialData {
 
 namespace mkrender {
 static_assert(sizeof(Vertex) == 36 && sizeof(SkinWeights) == 8 && sizeof(BoneMatrix) == 48 && sizeof(VertexOffset) == 24, "mkrender mesh layouts");
+inline constexpr u32 kMaxSkinJoints = 256; // palette slots of one skinned mesh: SkinWeights::joints has 8 bits for each
 } // namespace mkrender

@@ -28,6 +28,13 @@ struct SurfaceVertexCode {
     f32 maxOffset = 0.0f; // the file's //@vertex value: culling spheres grow by it
 };
 
+// For MaterialData::features, with kMaterialBlend: lit although it has an emissive color, not the magic look (a shop window with a neon sign).
+// Here and not in Mesh.h: a host with mesh types of its own needs nothing for it
+inline constexpr u32 kMaterialLitBlend = 16384u;
+
+// What of a mesh to draw: see-through materials (kMaterialBlend) go over everything solid, so DrawList::submit draws the two parts at different times
+enum class MeshPart : u8 { All, Solid, SeeThrough };
+
 // Instance data copied to the GPU as is (64 bytes, identical to the HLSL Instance struct).
 // The last 16 bytes are the transform of the previous frame, for the velocity of things that move on their own (TAA, motion blur): leave them out and the
 // instance is taken as standing still (only the camera moves it). setPreviousTransform fills them and sets kInstancePrev.
@@ -704,8 +711,12 @@ public:
     BoundingSphere meshBounds(MeshId mesh) const;
     // An alpha mask or dissolve material in the mesh (DrawList::submit draws these buckets last)
     bool meshAlphaClip(MeshId mesh) const;
-    // A kMaterialBlend material in the (static) mesh: DrawList::submit draws these buckets after everything else, back to front
+    // A kMaterialBlend material in the mesh: it has a see-through part, which DrawList::submit draws after everything solid, back to front. Never in a view
+    // mode, which draws all of a mesh as solid. meshBlendDraws: how many draw calls that part takes (a double-sided material two)
     bool meshBlend(MeshId mesh) const;
+    u32 meshBlendDraws(MeshId mesh) const;
+    bool meshSolid(MeshId mesh) const; // the mesh has a solid part too (other materials, or lit see-through ones that are opaque in places)
+    bool meshWater(MeshId mesh) const; // a kMaterialWater material in the (static) mesh
     Vec3 cameraPos() const; // this frame's FrameParams::cameraPos (front-to-back order)
     Vec3 cameraForward() const; // this frame's FrameParams::cameraForward (sprite back-to-front order)
     // Frustum of this frame's viewProj (made by beginFrame). DrawList::submit filters instances with it
@@ -906,12 +917,12 @@ public:
     // of that size; GpuTimes of the passes are the first view's. False (go on with the overlay) after kMaxViews and while a photo is taken.
     // Keep the order of the views from frame to frame
     bool nextView(const FrameParams& params);
-    // Draws instances of the same mesh in one draw call.
-    void drawInstances(MeshId mesh, const InstanceData* instances, u32 count);
-    // One skinned mesh (one draw call per character): bones is the palette (joint count, max 64)
+    // Draws instances of the same mesh in one draw call (and one more per see-through material).
+    void drawInstances(MeshId mesh, const InstanceData* instances, u32 count, MeshPart part = MeshPart::All);
+    // One skinned mesh (one draw call per character): bones is the palette (joint count, max kMaxSkinJoints: a vertex names its joints with 8 bits)
     // prevBones: see DrawList::addSkinned. offsets: vertices moved in the bind pose (packVertexOffsets), uploaded once per frame however many passes draw them
     void drawSkinned(MeshId mesh, const InstanceData& instance, const BoneMatrix* bones, u32 boneCount, const BoneMatrix* prevBones = nullptr,
-                     const PackedOffsets* offsets = nullptr);
+                     const PackedOffsets* offsets = nullptr, MeshPart part = MeshPart::All);
     bool meshSkinned(MeshId mesh) const;
     // Particles (DrawList::submit calls it after opaque 3D): one draw call, GPU pass Vfx
     void drawParticles(const Particle* particles, u32 count);

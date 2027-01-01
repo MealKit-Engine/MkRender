@@ -193,7 +193,7 @@ struct VirtualShadowPages {
         for (const DrawList::SkinnedItem& item : list.skinned()) {
             if (item.mesh >= meshCount) continue;
             u64 hash = hashBytes(item.mesh + 1, &item.instance, sizeof(InstanceData));
-            hash = hashBytes(hash, list.bones(item), static_cast<size_t>(std::min(item.boneCount, 64u)) * sizeof(BoneMatrix));
+            hash = hashBytes(hash, list.bones(item), static_cast<size_t>(std::min(item.boneCount, kMaxSkinJoints)) * sizeof(BoneMatrix));
             const PackedOffsets* moved = list.offsets(item);
             if (moved) hash = hashBytes(hash, moved->words.data(), moved->words.size() * sizeof(u32));
             add(item.instance, bounds(item.mesh), DrawList::kSkinnedBoundsScale, moved ? moved->reach : 0.0f, true, hash);

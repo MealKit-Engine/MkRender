@@ -1,6 +1,7 @@
 // Reading a model's shape keys and pieces (tool/Model.h) without a window.
 //   mkrender_model_test   PASS or FAILED at the end
 #include "AssetImport.h"
+#include "ImportSettings.h"
 #include "Model.h"
 
 #include <cmath>
@@ -37,6 +38,69 @@ std::string gltf(const std::string& nodes, const std::string& roots) {
 {"componentType":5126,"count":4,"type":"VEC3","sparse":{"count":1,"indices":{"bufferView":3,"componentType":5123},"values":{"bufferView":4}}}],
 "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"targets":[{"POSITION":3},{"POSITION":2}]}],"weights":[0,0.25],"extras":{"targetNames":["open","smile"]}},
 {"primitives":[{"attributes":{"POSITION":0},"indices":1,"targets":[{"POSITION":2}]}],"extras":{"targetNames":["open"]}}]})";
+}
+
+// `count` joints in a chain, each 0.01 higher than the one before, in two skins: the first has the lower half, the second the upper half (top first),
+// with its mesh bound `apart` to the right. One triangle per joint, at the joint. mesh false: only the joints and a clip "up" that lifts joint 1 by 1
+std::string chain(const std::filesystem::path& folder, const char* name, int count, f32 apart, bool mesh) {
+    std::string bin, views, accessors;
+    int n = 0;
+    const auto add = [&](const std::string& bytes, size_t items, const char* type, int component) {
+        views += std::string(n ? "," : "") + R"({"buffer":0,"byteOffset":)" + std::to_string(bin.size()) + R"(,"byteLength":)" + std::to_string(bytes.size()) + "}";
+        accessors += std::string(n ? "," : "") + R"({"bufferView":)" + std::to_string(n) + R"(,"componentType":)" + std::to_string(component) + R"(,"count":)" + std::to_string(items) +
+                     R"(,"type":")" + type + (std::string(type) == "VEC3" ? R"(","min":[-99,-99,-99],"max":[99,99,99]})" : "\"}");
+        bin += bytes;
+        return std::to_string(n++);
+    };
+    const auto raw = [](std::string& to, auto v) { to.append(reinterpret_cast<const char*>(&v), sizeof(v)); };
+    std::string nodes, meshes, skins, roots = "0";
+    for (int j = 0; j < count; ++j)
+        nodes += std::string(j ? "," : "") + R"({"name":"j)" + std::to_string(j) + R"(","translation":[0,0.01,0])" + (j + 1 < count ? R"(,"children":[)" + std::to_string(j + 1) + "]}" : "}");
+    for (int s = 0; mesh && s < 2; ++s) {
+        const int half = count / 2;
+        std::string positions, joints, weights, binds, list;
+        for (int i = 0; i < half; ++i) {
+            const int joint = s ? count - 1 - i : i;
+            list += (i ? "," : "") + std::to_string(joint);
+            const f32 x = s ? apart : 0.0f, y = 0.01f * static_cast<f32>(joint + 1);
+            for (f32 v : {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, -x, -y, 0.f, 1.f}) raw(binds, v);
+            for (Vec3 off : {Vec3{}, Vec3{0.1f, 0, 0}, Vec3{0, 0.1f, 0}}) {
+                raw(positions, x + off.x), raw(positions, y + off.y), raw(positions, off.z);
+                for (u16 v : {static_cast<u16>(i), u16{0}, u16{0}, u16{0}}) raw(joints, v);
+                for (f32 v : {1.f, 0.f, 0.f, 0.f}) raw(weights, v);
+            }
+        }
+        const size_t corners = static_cast<size_t>(half) * 3;
+        meshes += std::string(s ? "," : "") + R"({"primitives":[{"attributes":{"POSITION":)" + add(positions, corners, "VEC3", 5126) + R"(,"JOINTS_0":)" + add(joints, corners, "VEC4", 5123) +
+                  R"(,"WEIGHTS_0":)" + add(weights, corners, "VEC4", 5126) + "}}]}";
+        skins += std::string(s ? "," : "") + R"({"joints":[)" + list + R"(],"inverseBindMatrices":)" + add(binds, static_cast<size_t>(half), "MAT4", 5126) + "}";
+        nodes += R"(,{"mesh":)" + std::to_string(s) + R"(,"skin":)" + std::to_string(s) + R"(,"translation":[5,5,5]})";
+        roots += "," + std::to_string(count + s);
+    }
+    std::string more;
+    if (mesh) more = R"(,"meshes":[)" + meshes + R"(],"skins":[)" + skins + "]";
+    else {
+        std::string times, moves;
+        for (f32 v : {0.f, 1.f}) raw(times, v);
+        for (f32 v : {0.f, 0.01f, 0.f, 0.f, 1.01f, 0.f}) raw(moves, v);
+        const std::string input = add(times, 2, "SCALAR", 5126), output = add(moves, 2, "VEC3", 5126);
+        more = R"(,"animations":[{"name":"up","samplers":[{"input":)" + input + R"(,"output":)" + output + R"(}],"channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]}])";
+    }
+    std::ofstream(folder / (std::string(name) + ".bin"), std::ios::binary) << bin;
+    std::ofstream(folder / name, std::ios::binary) << R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[)" + roots + R"(]}],"nodes":[)" + nodes + "]" + more + R"(,"buffers":[{"uri":")" +
+        name + R"(.bin","byteLength":)" + std::to_string(bin.size()) + R"(}],"bufferViews":[)" + views + R"(],"accessors":[)" + accessors + "]}";
+    return (folder / name).string();
+}
+
+// Where the model draws vertex v in a pose
+Vec3 posed(const ModelData& m, const std::vector<JointPose>& pose, size_t v) {
+    std::vector<BoneMatrix> palette;
+    skinPalette(m.skeleton, pose, palette);
+    const u32 joint = m.mesh.skin[v].joints & 0xFFu;
+    if (joint >= palette.size()) return {999, 999, 999};
+    const auto& r = palette[joint].rows;
+    const Vec3 p = m.mesh.vertices[v].position;
+    return {r[0][0] * p.x + r[0][1] * p.y + r[0][2] * p.z + r[0][3], r[1][0] * p.x + r[1][1] * p.y + r[1][2] * p.z + r[1][3], r[2][0] * p.x + r[2][1] * p.y + r[2][2] * p.z + r[2][3]};
 }
 
 } // namespace
@@ -77,6 +141,32 @@ int main() {
     CHECK(loadGltf(write("whole.gltf", gltf("[" + pieces + R"(,{"mesh":0,"extras":{"mealkit_piece":0}}])", "[0,1,3]")), m, error));
     CHECK(m.pieceCount == 2 && m.pieces.vertices.size() == 8 && m.mesh.vertices.size() == 4 && m.shapeKeys.size() == 2);
     CHECK(isNear(m.boundsMax, {1, 1, 0}));
+
+    // Two skins as one skeleton, more than 64 joints, and the clip of a file without a mesh
+    for (const f32 apart : {0.0f, 2.0f}) {
+        CHECK(loadGltf(chain(folder, "chain.gltf", 200, apart, true), m, error) && m.warnings.empty());
+        CHECK(m.skeleton.joints.size() == 200 && m.mesh.vertices.size() == 600 && m.mesh.skin.size() == 600);
+        AnimationFile moves;
+        CHECK(loadAnimations(chain(folder, "moves.gltf", 200, 0.0f, false), moves, error) && moves.clips.size() == 1);
+        ModelData none;
+        CHECK(!loadGltf((folder / "moves.gltf").string(), none, error) && error.find("only animations") == 0);
+        std::vector<std::string> problems;
+        CHECK(shareClips(moves, m.skeleton, 1.0f, m.clips, problems) == 1 && problems.empty() && shareClips(moves, m.skeleton, 1.0f, m.clips, problems) == 0);
+        if (m.clips.size() != 1 || m.mesh.skin.size() != 600) continue;
+        std::vector<JointPose> pose;
+        for (const f32 seconds : {0.0f, 1.0f}) {
+            samplePose(m.skeleton, m.clips[0], seconds, false, pose);
+            bool right = true;
+            for (size_t v = 0; v < 600; v += 3) { // first corners: the joint itself, wherever its mesh was bound
+                const size_t joint = v < 300 ? v / 3 : 199 - (v - 300) / 3;
+                right = right && isNear(posed(m, pose, v), {0, 0.01f * static_cast<f32>(joint + 1) + (joint >= 1 ? seconds : 0.0f), 0});
+            }
+            CHECK(right);
+        }
+    }
+    CHECK(loadGltf(chain(folder, "long.gltf", 300, 0.0f, true), m, error) && m.skeleton.joints.empty() && m.warnings.size() == 1);
+    const std::string settings = "@format import 1\nscale 2\nanimations models/moves of all.glb\nanimations b.glb\n";
+    CHECK(parseImport(settings).animations.size() == 2 && parseImport(settings).animations[0] == "models/moves of all.glb" && importText(parseImport(settings)) == settings);
 
     // A picture inside the .gltf as a data URI is read, with a warning (the game does not read it)
     const std::string dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";

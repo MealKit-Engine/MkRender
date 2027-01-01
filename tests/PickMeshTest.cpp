@@ -74,8 +74,11 @@ void testSides() {
     CHECK(PickMesh(mesh, {plain}).ray({0, 0, -5}, forward, true) < 0);   // and not this one
     CHECK(isNear(PickMesh(mesh, {both}).ray({0, 0, 5}, back), 5));
     CHECK(isNear(PickMesh(mesh, {both}).ray({0, 0, -5}, forward), 5));
-    addWall(mesh, 3, -1, 4, 1, 0, 1); // one translucent material: the renderer draws both sides of the whole mesh
-    CHECK(isNear(PickMesh(mesh, {plain, blend}).ray({0, 0, 5}, back), 5));
+    addWall(mesh, 3, -1, 4, 1, 0, 1); // glass has the sides its material says, the glowing magic look both
+    CHECK(PickMesh(mesh, {plain, blend}).ray({3.5f, 0, 5}, back) < 0);
+    blend.emissive[1] = 1.0f;
+    CHECK(isNear(PickMesh(mesh, {plain, blend}).ray({3.5f, 0, 5}, back), 5));
+    CHECK(PickMesh(mesh, {plain, blend}).ray({0, 0, 5}, back) < 0); // and only that material's triangles
     mesh.indices.push_back(99); // damaged files: a cut and a wrong index
     mesh.indices.push_back(99);
     mesh.indices.push_back(0);

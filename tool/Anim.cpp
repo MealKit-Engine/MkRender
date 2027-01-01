@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
+#include <utility>
 
 namespace mkrender::tool {
 namespace {
@@ -150,6 +152,79 @@ const AnimationClip* findClip(const std::vector<AnimationClip>& clips, const std
     for (const AnimationClip& c : clips)
         if (c.name == name) return &c;
     return nullptr;
+}
+
+u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips,
+               std::vector<std::string>& problems) {
+    const auto& theirs = file.skeleton.joints;
+    const auto& ours = skeleton.joints;
+    std::unordered_map<std::string, i32> byName; // the first of each name
+    for (size_t j = 0; j < theirs.size(); ++j) byName.emplace(theirs[j].name, static_cast<i32>(j));
+    std::vector<i16> joints(ours.size(), -1);
+    size_t matched = 0, elsewhere = 0;
+    for (size_t j = 0; j < ours.size(); ++j) {
+        const auto found = byName.find(ours[j].name);
+        if (found == byName.end() || found->second < 0) continue;
+        joints[j] = static_cast<i16>(std::exchange(found->second, -1)); // once: a later joint of the same name isn't it
+        ++matched;
+        const i32 parent = ours[j].parent, from = theirs[static_cast<size_t>(joints[j])].parent;
+        if (parent >= 0 && joints[static_cast<size_t>(parent)] >= 0 && from != joints[static_cast<size_t>(parent)]) ++elsewhere;
+    }
+    if (matched == 0) {
+        problems.push_back("no joint has a name of this model's skeleton");
+        return 0;
+    }
+    if (elsewhere) problems.push_back(std::to_string(elsewhere) + " joint(s) hang from another parent than in this model: they may turn wrongly");
+    for (size_t j = 0; j < ours.size(); ++j) {
+        if (ours[j].parent >= 0 || joints[j] < 0 || theirs[static_cast<size_t>(joints[j])].parent >= 0) continue;
+        f32 most = 0.0f, apart = 0.0f;
+        for (int r = 0; r < 3; ++r)
+            for (int k = 0; k < 3; ++k) {
+                const f32 a = skeleton.root.m[r][k], b = file.skeleton.root.m[r][k];
+                most = std::max({most, std::fabs(a), std::fabs(b)});
+                apart = std::max(apart, std::fabs(a - b));
+            }
+        if (apart > 0.01f * most) problems.push_back("what its skeleton hangs from is turned or scaled another way than this model's (export both the same way)");
+        break;
+    }
+    const f32 factor = scale == file.scale ? 1.0f : scale / file.scale;
+    u32 added = 0;
+    size_t compared = 0, longer = 0;
+    for (const AnimationClip& c : file.clips) {
+        if (c.poses.empty()) continue;
+        if (findClip(clips, c.name)) {
+            problems.push_back("clip '" + c.name + "' is left out: the model has one of that name");
+            continue;
+        }
+        AnimationClip clip;
+        clip.name = c.name;
+        clip.frames = c.frames;
+        clip.duration = c.duration;
+        clip.keyed.assign(ours.size(), 0);
+        clip.poses.resize(static_cast<size_t>(c.frames) * ours.size());
+        for (size_t i = 0; i < clip.poses.size(); ++i) clip.poses[i] = ours[i % ours.size()].rest;
+        bool moves = false;
+        for (size_t j = 0; j < ours.size(); ++j) {
+            const i32 from = joints[j];
+            if (from < 0 || static_cast<size_t>(from) >= c.keyed.size() || !c.keyed[static_cast<size_t>(from)]) continue;
+            for (u32 f = 0; f < c.frames; ++f) {
+                JointPose& pose = clip.poses[static_cast<size_t>(f) * ours.size() + j];
+                pose = c.poses[static_cast<size_t>(f) * theirs.size() + static_cast<size_t>(from)];
+                pose.translation = pose.translation * factor;
+            }
+            clip.keyed[j] = 1;
+            moves = true;
+            if (ours[j].parent < 0 || ours[static_cast<size_t>(ours[j].parent)].parent < 0) continue; // root and hips travel
+            const f32 want = length(ours[j].rest.translation), has = length(c.poses[static_cast<size_t>(from)].translation * factor);
+            ++compared;
+            if (std::fabs(want - has) > 0.1f * std::max(want, has)) ++longer;
+        }
+        if (!moves) continue;
+        clips.push_back(std::move(clip));
+        ++added;
+    }
+    if (longer * 2 > compared) problems.push_back("its bones have other lengths than this model's: the clips stretch the model to them");
+    return added;
 }
 
 } // namespace mkrender::tool

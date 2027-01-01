@@ -39,7 +39,7 @@ struct ModelData {
     std::vector<TextureImage> images;
     Vec3 boundsMin, boundsMax;
     std::vector<std::string> warnings;    // ignored glTF features, unreadable images
-    Skeleton skeleton;                    // first skin (empty: static model); mesh.skin has one entry per vertex then
+    Skeleton skeleton;                    // all its skins as one (empty: static model); mesh.skin has one entry per vertex then
     std::vector<AnimationClip> clips;     // its animations baked at 30 Hz
     std::vector<ShapeKey> shapeKeys;
     MeshData pieces;                      // what it breaks into (nodes with the extra mealkit_piece, like the engine): no part of mesh, unless it has nothing else
@@ -49,8 +49,10 @@ struct ModelData {
 };
 
 // Static meshes of the default scene (or first) of a .gltf/.glb, flattened with node transforms, z flipped to left-handed.
-// The first skin and its animations are read like the engine's asset/ModelImport.cpp (other skins are drawn in the bind pose)
+// Skins and animations are read like the engine's asset/ModelImport.cpp
 bool loadGltf(const std::string& path, ModelData& out, std::string& error);
+// The clips of a file for other models with its skeleton (ImportSettings::animations): mostly one without meshes, whose loadGltf fails
+bool loadAnimations(const std::string& path, AnimationFile& out, std::string& error);
 
 // The materials of a .gltf/.glb without its meshes (the Material Library's list)
 struct GltfMaterial {

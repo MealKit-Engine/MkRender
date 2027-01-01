@@ -286,6 +286,16 @@ const ModelEntry& Assets::model(const std::string& path) {
     entry.bones = static_cast<u32>(data.skeleton.joints.size());
     entry.skeleton = std::move(data.skeleton);
     entry.clips = std::move(data.clips);
+    const ImportSettings settings = readImport(resolve(path));
+    for (const std::string& file : settings.animations) {
+        AnimationFile clips;
+        std::string error;
+        std::vector<std::string> problems;
+        if (!entry.skinned()) problems.push_back("for models with a skeleton (ignored)");
+        else if (loadAnimations(resolve(file), clips, error)) shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems);
+        else problems.push_back(error);
+        for (const std::string& p : problems) entry.warnings.push_back(file + ": " + p);
+    }
     return entry;
 }
 

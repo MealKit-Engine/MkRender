@@ -8,6 +8,7 @@
 #include "mkrhi/Log.h"
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -34,6 +35,8 @@
 #include "g_ForwardMToonPbrPS.h"
 #include "g_ForwardMToonToonPS.h"
 #include "g_ForwardPbrPS.h"
+#include "g_ForwardPlainPbrPS.h"
+#include "g_ForwardPlainToonPS.h"
 #include "g_ForwardToonPS.h"
 #include "g_ForwardUnlitPS.h"
 #include "g_ForwardVS.h"
@@ -295,9 +298,14 @@ constexpr u32 kTerrainLayers8 = kMaterialUnlit; // Forward.hlsl: the bit means t
 const mkrhi::ShaderCode kLightingPS[kLightingModelCount] = {
     {g_ForwardPbrPS, sizeof(g_ForwardPbrPS)}, {g_ForwardToonPS, sizeof(g_ForwardToonPS)}, {g_ForwardUnlitPS, sizeof(g_ForwardUnlitPS)}};
 const char* const kLightingDefines[kLightingModelCount] = {"LIGHTING_MODEL=0 -D MK_MTOON=0", "LIGHTING_MODEL=1 -D MK_MTOON=0", "LIGHTING_MODEL=2"};
-// The same with the kMaterialToon look, for meshes that have such a material (GpuMesh::toon). The Unlit model shades nothing, so it has no variant
-constexpr u32 kMToonModelCount = 2;
-const mkrhi::ShaderCode kMToonPS[kMToonModelCount] = {{g_ForwardMToonPbrPS, sizeof(g_ForwardMToonPbrPS)}, {g_ForwardMToonToonPS, sizeof(g_ForwardMToonToonPS)}};
+// Two more variants of the lit ones. Code for a look costs every pixel time, also where it never runs (measured on integrated graphics), so the common
+// case gets a shader without the rest. Plain: neither the frame (plainFrame) nor the mesh (GpuMesh::plain) needs more. MToon: the mesh has a
+// kMaterialToon material (GpuMesh::toon). The Unlit model shades nothing, so it has neither
+enum Look : u32 { kLookPlain, kLookMToon, kLookCount };
+constexpr u32 kLookModelCount = 2;
+const mkrhi::ShaderCode kLookPS[kLookCount][kLookModelCount] = {
+    {{g_ForwardPlainPbrPS, sizeof(g_ForwardPlainPbrPS)}, {g_ForwardPlainToonPS, sizeof(g_ForwardPlainToonPS)}},
+    {{g_ForwardMToonPbrPS, sizeof(g_ForwardMToonPbrPS)}, {g_ForwardMToonToonPS, sizeof(g_ForwardMToonToonPS)}}};
 
 // Toon ramp texture width. Project images are resampled (down or up) to this width with nearest pixels: step edges don't blur
 constexpr u32 kToonRampWidth = 256;
@@ -700,7 +708,8 @@ struct GpuMesh {
     std::vector<Range> ranges; // triangles of each material that blended when the mesh was made, at the end of the index buffer
     std::vector<Range> blends; // what the see-through part draws, in material order (the order of the layers on a face is the file's)
     bool doubleSided = false; // a kMaterialDoubleSided material: drawn with the no-cull pipeline (the pixel shader drops back faces of the other materials)
-    bool toon = false; // a kMaterialToon material: drawn with the pipelines that have that look (Impl::forwardMToon)
+    bool toon = false; // a kMaterialToon material: drawn with the pipelines that have that look (kLookMToon)
+    bool plain = true; // no material that the kLookPlain shader leaves out (Forward.hlsl kPlain)
     bool alphaClip = false; // an alpha mask or dissolve material (discard turns off early depth: DrawList draws it last)
     std::vector<u16> materials; // material indices its vertices use (updateMaterial recomputes outline/alphaClip)
     Vec3 boxCenter, boxExtent; // GpuVertex position quantization box (ForwardPush)
@@ -745,8 +754,9 @@ struct Renderer::Impl {
     std::vector<std::unique_ptr<SurfaceShader>> surfaces; // id - 1
     CullScratch shadowCull; // drawShadows' per-cascade culling buffers (reused between frames)
     mkrhi::Pipeline forward[kLightingModelCount]; // one per lighting model (init builds all: switching doesn't hitch)
-    mkrhi::Pipeline forwardMToon[2][2][kMToonModelCount]; // [skinned][two-sided] the same states with kMToonPS
-    mkrhi::PipelineDesc forwardMToonDesc[2][2][kMToonModelCount];
+    mkrhi::Pipeline forwardLook[kLookCount][2][2][kLookModelCount]; // [look][skinned][two-sided] the same states with kLookPS
+    mkrhi::PipelineDesc forwardLookDesc[kLookCount][2][2][kLookModelCount];
+    std::vector<u64> plainFrames; // ring offsets of this frame's constants that the plain shader is enough for (writeFrameConstants)
     mkrhi::Pipeline outline;                      // outline pass (inverted hull)
     mkrhi::Pipeline magic;                        // translucent magic meshes (PSMagic: premultiplied blend, no depth writes, both faces)
     mkrhi::PipelineDesc magicDesc;
@@ -915,7 +925,7 @@ struct Renderer::Impl {
     // GPU culling (setGpuCulling, shaders/GpuCull.hlsl): one storage buffer holds the draw arguments, the pass's work and the compacted
     // instances and picks. The pipelines are made at the first setGpuCulling(true)
     bool gpuCulling = false;
-    mkrhi::Pipeline gpuCullCs, forwardCulled[kLightingModelCount], forwardCulledTwo[kLightingModelCount], forwardCulledMToon[2][kMToonModelCount], outlineCulled;
+    mkrhi::Pipeline gpuCullCs, forwardCulled[kLightingModelCount], forwardCulledTwo[kLightingModelCount], forwardCulledLook[kLookCount][2][kLookModelCount], outlineCulled;
     mkrhi::Buffer gpuCullBuffer;
     u64 gpuCullBytes = 0;
     struct GpuCulledMesh {
@@ -1293,12 +1303,16 @@ struct Renderer::Impl {
             reloads.push_back({"Forward.hlsl", &forwardTwo[i], &forwardTwoDesc[i], "VSMain", "PSMain", kLightingDefines[i]});
             reloads.push_back({"Forward.hlsl", &forwardTwoSkin[i], &forwardTwoSkinDesc[i], "VSMain", "PSMain", kSkinDefines[i]});
         }
-        static const char* const kMToonDefines[2][kMToonModelCount] = {{"LIGHTING_MODEL=0", "LIGHTING_MODEL=1"},
-                                                                       {"LIGHTING_MODEL=0 -D SKINNED=1", "LIGHTING_MODEL=1 -D SKINNED=1"}};
-        for (u32 skin = 0; skin < 2; ++skin)
-            for (u32 two = 0; two < 2; ++two)
-                for (u32 i = 0; i < kMToonModelCount; ++i)
-                    reloads.push_back({"Forward.hlsl", &forwardMToon[skin][two][i], &forwardMToonDesc[skin][two][i], "VSMain", "PSMain", kMToonDefines[skin][i]});
+        static const char* const kLookDefines[kLookCount][2][kLookModelCount] = {
+            {{"LIGHTING_MODEL=0 -D MK_MTOON=0 -D MK_PLAIN=1", "LIGHTING_MODEL=1 -D MK_MTOON=0 -D MK_PLAIN=1"},
+             {"LIGHTING_MODEL=0 -D MK_MTOON=0 -D MK_PLAIN=1 -D SKINNED=1", "LIGHTING_MODEL=1 -D MK_MTOON=0 -D MK_PLAIN=1 -D SKINNED=1"}},
+            {{"LIGHTING_MODEL=0", "LIGHTING_MODEL=1"}, {"LIGHTING_MODEL=0 -D SKINNED=1", "LIGHTING_MODEL=1 -D SKINNED=1"}}};
+        for (u32 look = 0; look < kLookCount; ++look)
+            for (u32 skin = 0; skin < 2; ++skin)
+                for (u32 two = 0; two < 2; ++two)
+                    for (u32 i = 0; i < kLookModelCount; ++i)
+                        reloads.push_back({"Forward.hlsl", &forwardLook[look][skin][two][i], &forwardLookDesc[look][skin][two][i], "VSMain", "PSMain",
+                                           kLookDefines[look][skin][i]});
         static const char* const kBlendDefines[2][kLightingModelCount] = {
             {"LIGHTING_MODEL=0 -D MK_BLEND=1", "LIGHTING_MODEL=1 -D MK_BLEND=1", "LIGHTING_MODEL=2 -D MK_BLEND=1"},
             {"LIGHTING_MODEL=0 -D MK_BLEND=1 -D SKINNED=1", "LIGHTING_MODEL=1 -D MK_BLEND=1 -D SKINNED=1", "LIGHTING_MODEL=2 -D MK_BLEND=1 -D SKINNED=1"}};
@@ -1427,8 +1441,12 @@ struct Renderer::Impl {
                : debugView == DebugView::None     ? forward[static_cast<u32>(lighting)]
                                                   : forward[0]; // view modes use colors independent of lighting (inside the PBR shader)
     }
-    // The pipelines with the kMaterialToon look: the mesh has such a material, and it is drawn as it is (view modes have shaders of their own)
-    bool drawsMToon(const GpuMesh& mesh) const { return mesh.toon && debugView == DebugView::None && static_cast<u32>(lighting) < kMToonModelCount; }
+    // The variant that draws a mesh, kLookCount = the normal one. View modes have shaders of their own
+    u32 lookOf(const GpuMesh& mesh) const {
+        if (debugView != DebugView::None || static_cast<u32>(lighting) >= kLookModelCount) return kLookCount;
+        return mesh.toon ? kLookMToon : mesh.plain && plainFrame() ? kLookPlain : kLookCount;
+    }
+    bool plainFrame() const { return std::find(plainFrames.begin(), plainFrames.end(), frameOffset) != plainFrames.end(); }
     bool buildSurface(SurfaceShader& s, const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex, bool create) {
         const auto copy = [](const mkrhi::ShaderCode& from, std::vector<u8>& to) {
             if (!from.data || !from.size) return false;
@@ -1654,14 +1672,15 @@ bool Renderer::init(const RendererDesc& desc) {
         m->forwardTwoSkinDesc[i] = m->forwardSkinDesc[i];
         m->forwardTwoSkinDesc[i].cullBack = false;
         m->forwardTwoSkin[i] = m->device.createPipeline(m->forwardTwoSkinDesc[i]);
-        if (i >= kMToonModelCount) continue;
+        if (i >= kLookModelCount) continue;
         const mkrhi::PipelineDesc* base[2][2] = {{&m->forwardDesc[i], &m->forwardTwoDesc[i]}, {&m->forwardSkinDesc[i], &m->forwardTwoSkinDesc[i]}};
         for (u32 skin = 0; skin < 2; ++skin)
-            for (u32 two = 0; two < 2; ++two) {
-                mkrhi::PipelineDesc& d = m->forwardMToonDesc[skin][two][i] = *base[skin][two];
-                d.ps = kMToonPS[i];
-                m->forwardMToon[skin][two][i] = m->device.createPipeline(d);
-            }
+            for (u32 two = 0; two < 2; ++two)
+                for (u32 look = 0; look < kLookCount; ++look) {
+                    mkrhi::PipelineDesc& d = m->forwardLookDesc[look][skin][two][i] = *base[skin][two];
+                    d.ps = kLookPS[look][i];
+                    m->forwardLook[look][skin][two][i] = m->device.createPipeline(d);
+                }
     }
     m->outlineSkinDesc = skinnedDesc(m->outlineDesc, {g_OutlineSkinVS, sizeof(g_OutlineSkinVS)});
     m->outlineSkin = m->device.createPipeline(m->outlineSkinDesc);
@@ -2110,6 +2129,7 @@ u32 Renderer::createMaterial(const MaterialData& d) {
 // What the mesh's materials ask of the passes
 void Renderer::Impl::classify(GpuMesh& mesh) const {
     mesh.outline = mesh.alphaClip = mesh.blend = mesh.doubleSided = mesh.toon = mesh.water = false;
+    mesh.plain = true;
     mesh.solid = mesh.shadow = mesh.materials.empty();
     mesh.blends.clear();
     for (u16 i : mesh.materials) {
@@ -2118,6 +2138,7 @@ void Renderer::Impl::classify(GpuMesh& mesh) const {
         mesh.outline |= (mat.features & kMaterialOutline) != 0;
         mesh.alphaClip |= mat.alphaCutoff > 0.0f || (mat.features & kMaterialDissolve) != 0 || (blend && !magicLook);
         mesh.water |= !mesh.skinned && (mat.features & kMaterialWater) != 0;
+        mesh.plain &= (mat.features & (kMaterialTerrain | kMaterialSubsurface | kMaterialBlend)) == 0;
         mesh.toon |= (mat.features & kMaterialToon) != 0;
         mesh.doubleSided |= (mat.features & kMaterialDoubleSided) != 0;
         mesh.solid |= !blend || (!magicLook && mat.baseColor[3] >= kSolidAlpha);
@@ -3460,8 +3481,18 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     lastFrameTextures = {(withShadows && shadowCascades) || probeShadow ? fc.shadow[0] : kNoTexture, fc.env[3] == 1 ? fc.env[0] : kNoTexture,
                          fc.env[3] == 1 ? fc.env[1] : kNoTexture, fc.style[0]};
     if (mainView) vsmFrame = fc; // complete now: the page passes copy it
-    if (u8* cpu = device.allocUpload(sizeof(fc), kRingAlignment, offset)) std::memcpy(cpu, &fc, sizeof(fc));
-    else warnOverflow(sizeof(fc));
+    if (mainView) plainFrames.clear();
+    if (u8* cpu = device.allocUpload(sizeof(fc), kRingAlignment, offset)) {
+        std::memcpy(cpu, &fc, sizeof(fc));
+        // Every field that Forward.hlsl tests behind !kPlain
+        const bool area = std::any_of(frameLights.begin(), frameLights.end(), [](const PointLight& l) { return l.areaWidth > 0.0f && l.areaHeight > 0.0f; });
+        const bool shadowExtras = fc.shadow[1] && (fc.shadow[3] || fc.shadowFilter[0] > 0.0f || fc.shadowFilter[1] > 0.0f || std::bit_cast<u32>(fc.shadowFilter[3]));
+        if (!area && !shadowExtras && !fc.lights[3] && !fc.cluster[0] && !fc.giGrid[0] && !fc.probes[0] && fc.env[3] != 2 && fc.heightFog[0] <= 0.0f &&
+            !fc.water[3] && fc.waterPlane[1] == 0.0f && !fc.water2[1])
+            plainFrames.push_back(*offset);
+    } else {
+        warnOverflow(sizeof(fc));
+    }
 }
 
 void Renderer::Impl::drawSky(const FrameParams& p) {
@@ -4333,8 +4364,8 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
         return;
     }
     const bool twoSided = mesh.doubleSided && !viewMode;
-    const bool mtoon = drawsMToon(mesh);
-    if (mtoon) cmd.setPipeline(forwardMToon[mesh.skinned][twoSided][static_cast<u32>(lighting)]);
+    const u32 look = lookOf(mesh);
+    if (look != kLookCount) cmd.setPipeline(forwardLook[look][mesh.skinned][twoSided][static_cast<u32>(lighting)]);
     else if (mesh.skinned || twoSided) cmd.setPipeline(scenePipeline(mesh.skinned, twoSided));
     cmd.pushConstants(&push, sizeof(push));
     cmd.setVertexBuffer(mesh.vertexBuffer, mesh.stride());
@@ -4366,7 +4397,7 @@ void Renderer::Impl::drawMesh(MeshId meshId, const InstanceData* instances, u32 
         stats.drawCalls += 1;
         drawMoved(mesh, hull, count, [&](const SurfaceShader& s) { return s.outline[mesh.skinned]; });
         cmd.setPipeline(scenePipeline());
-    } else if (mesh.skinned || twoSided || mtoon || surfaceDrawn) {
+    } else if (mesh.skinned || twoSided || look != kLookCount || surfaceDrawn) {
         cmd.setPipeline(scenePipeline());
     }
     if (seeThrough) {
@@ -4445,11 +4476,13 @@ bool Renderer::Impl::buildGpuCulling() {
         forwardCulled[i] = device.createPipeline(d);
         d.cullBack = false;
         forwardCulledTwo[i] = device.createPipeline(d);
-        if (i >= kMToonModelCount) continue;
-        d.ps = forwardMToonDesc[0][1][i].ps;
-        forwardCulledMToon[1][i] = device.createPipeline(d);
-        d.cullBack = true;
-        forwardCulledMToon[0][i] = device.createPipeline(d);
+        if (i >= kLookModelCount) continue;
+        for (u32 look = 0; look < kLookCount; ++look)
+            for (u32 two = 0; two < 2; ++two) {
+                d.ps = forwardLookDesc[look][0][two][i].ps;
+                d.cullBack = !two;
+                forwardCulledLook[look][two][i] = device.createPipeline(d);
+            }
     }
     mkrhi::PipelineDesc d = outlineDesc;
     d.vs = {g_OutlineCulledVS, sizeof(g_OutlineCulledVS)};
@@ -4649,7 +4682,8 @@ void Renderer::Impl::drawGpuList(const GpuCulledMesh& culled, const GpuCullRecor
     mesh.setBox(push);
     mkrhi::CommandList& cmd = device.cmd();
     const u32 model = static_cast<u32>(lighting);
-    cmd.setPipeline(drawsMToon(mesh)   ? forwardCulledMToon[mesh.doubleSided][model]
+    const u32 look = lookOf(mesh);
+    cmd.setPipeline(look != kLookCount ? forwardCulledLook[look][mesh.doubleSided][model]
                     : mesh.doubleSided ? forwardCulledTwo[model]
                                        : forwardCulled[model]);
     cmd.pushConstants(&push, sizeof(push));

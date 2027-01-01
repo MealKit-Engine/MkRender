@@ -932,7 +932,19 @@ void App::drawOverlay() {
             }
         }
     if (m_showNavMesh) drawNavMesh(dl);
-    if (m_showGrid) { // lines on y = 0 around the pivot, every grid step, brighter every 10
+    // While the ground is being brushed nothing lies over it: no grid, and only a faint box
+    const Entity* brushed = brushActive() ? m_scene.find(m_selected) : nullptr;
+    const bool groundBrush = brushed && brushed->is(kKindTerrain);
+    if (m_showGrid && !groundBrush) { // lines on y = 0 around the pivot, every grid step, brighter every 10
+        // Over a terrain the lines are faint: they would wash out its layers
+        std::vector<std::pair<Vec3, Vec3>> ground; // x/z boxes
+        if (!m_view2d)
+            for (const Entity& e : m_scene.entities)
+                if (e.is(kKindTerrain) && !isHidden(e)) {
+                    const Transform w = worldTransform(m_scene, e);
+                    const Vec3 half{std::fabs(w.scale.x) * 0.5f, 0.0f, std::fabs(w.scale.z) * 0.5f};
+                    ground.emplace_back(w.position - half, w.position + half);
+                }
         const f32 step = std::max(m_gridStep, 0.01f) * (m_distance > 400.0f * m_gridStep ? 10.0f : 1.0f);
         const int half = 40;
         // 3D: the y = 0 floor; 2D: the z = 0 plane the game plays on (second coordinate is y)
@@ -943,13 +955,18 @@ void App::drawOverlay() {
             for (int axis = 0; axis < 2; ++axis) {
                 const bool major = std::llround(((axis ? cx : cz) + o) / step) % 10 == 0;
                 const ImU32 c = major ? IM_COL32(255, 255, 255, 50) : IM_COL32(255, 255, 255, 22);
-                const int segments = 8;
+                const int segments = ground.empty() ? 8 : 40;
                 for (int s = 0; s < segments; ++s) {
                     const f32 t0 = -half * step + 2.0f * half * step * s / segments, t1 = -half * step + 2.0f * half * step * (s + 1) / segments;
                     const Vec3 a = axis ? at(cx + o, cz + t0) : at(cx + t0, cz + o);
                     const Vec3 b = axis ? at(cx + o, cz + t1) : at(cx + t1, cz + o);
                     f32 ax, ay, bx, by;
-                    if (project(a, ax, ay) && project(b, bx, by)) dl->AddLine({ax, ay}, {bx, by}, c, 1.0f);
+                    const Vec3 mid = (a + b) * 0.5f;
+                    const bool overGround = std::ranges::any_of(ground, [&](const auto& box) {
+                        return mid.x > box.first.x && mid.x < box.second.x && mid.z > box.first.z && mid.z < box.second.z;
+                    });
+                    const ImU32 color = overGround ? (c & ~IM_COL32_A_MASK) | (((c >> IM_COL32_A_SHIFT) / 4) << IM_COL32_A_SHIFT) : c;
+                    if (project(a, ax, ay) && project(b, bx, by)) dl->AddLine({ax, ay}, {bx, by}, color, 1.0f);
                 }
             }
         }
@@ -1053,7 +1070,9 @@ void App::drawOverlay() {
         if (selected) {
             Vec3 lo, hi;
             if (entityBounds(e, lo, hi)) {
-                if (e.is(kKindTerrain)) boxLines({w.position, {}, w.scale}, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, selectedColor, 1.5f);
+                if (e.is(kKindTerrain))
+                    boxLines({w.position, {}, w.scale}, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, groundBrush ? IM_COL32(255, 200, 60, 60) : selectedColor,
+                             groundBrush ? 1.0f : 1.5f);
                 else boxLines(w, lo, hi, selectedColor, 1.5f);
             }
         }

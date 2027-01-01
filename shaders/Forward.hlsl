@@ -17,6 +17,13 @@
 #ifndef MK_BLEND
 #define MK_BLEND 0 // 1: PSMain for the see-through part of lit kMaterialBlend materials (premultiplied, after everything solid)
 #endif
+#ifndef MK_MTOON
+#define MK_MTOON 1 // 0: PSMain without the kMaterialToon look, for meshes that have no such material (Renderer.cpp GpuMesh::toon). Its code costs every pixel time, also where it never runs
+#endif
+#ifndef MK_PLAIN
+#define MK_PLAIN 0 // 1: PSMain for the common case, without what !kPlain guards below: the frame uses none of it (Renderer.cpp plainFrame) and neither does the mesh (GpuMesh::plain)
+#endif
+static const bool kPlain = MK_PLAIN != 0;
 #ifndef DEBUG_VIEWS
 #define DEBUG_VIEWS 0 // 1: the view modes that exist only in builds with the debug UI (g_ForwardDebugPS)
 #endif
@@ -853,7 +860,7 @@ float giVisibility(uint buffer, uint probe, float3 toPoint, float margin)
 float3 giAmbient(FrameConstants f, float3 worldPos, float3 n, out float weight)
 {
     weight = 0.0;
-    if (f.giGrid.x == 0u)
+    if (kPlain || f.giGrid.x == 0u)
         return 0.0;
     float3 dims = float3(f.giGrid.yzw);
     float3 g = (worldPos - f.giOrigin.xyz) / f.giSpacing.xyz - 0.5; // probe centers sit at integer coordinates
@@ -921,7 +928,7 @@ float probeWeight(FrameConstants f, uint i, out uint cube)
 bool hasReflection(FrameConstants f, uint probe)
 {
     if (f.env.w != 0) return true;
-    if (f.probes.x == 0) return probe != 0;
+    if (kPlain || f.probes.x == 0) return probe != 0;
     uint cube;
     for (uint i = 0; i < f.probes.y; ++i)
         if (probeWeight(f, i, cube) > 0.0) return true;
@@ -937,7 +944,7 @@ float3 probeReflection(float3 r, float roughness, uint probe)
 
 float3 skyReflection(FrameConstants f, float3 r, float roughness)
 {
-    if (f.env.w == 2) // procedural sky: sharp where smooth, toward the light on a surface facing that way where rough (the sun's highlight is the sun light's)
+    if (!kPlain && f.env.w == 2) // procedural sky: sharp where smooth, toward the light on a surface facing that way where rough (the sun's highlight is the sun light's)
         return lerp(skyRadiance(f, r), evalSh(f, r), saturate(roughness * 1.5));
     float mips = float(max(f.env.z, 1u) - 1);
     return mkSampleCubeLevel(f.env.y, g_linearClamp, envDirection(f, r), roughness * mips).rgb * f.envParams.x;
@@ -945,7 +952,7 @@ float3 skyReflection(FrameConstants f, float3 r, float roughness)
 
 float3 reflection(FrameConstants f, float3 r, float roughness, uint probe)
 {
-    if (f.probes.x != 0) // every probe the surface is in, by weight; what they leave is the sky's
+    if (!kPlain && f.probes.x != 0) // every probe the surface is in, by weight; what they leave is the sky's
     {
         float3 sum = 0.0;
         float total = 0.0;
@@ -972,7 +979,7 @@ float localShadow(FrameConstants f, ByteAddressBuffer b, uint slot, float3 light
 #if MKRHI_WEBGPU
     return 1.0;
 #else
-    if (f.lights.w == 0)
+    if (kPlain || f.lights.w == 0)
         return 1.0;
     float3 toP = worldPos - lightPos;
     if (isPointLight)
@@ -1205,7 +1212,7 @@ float3 shadeLight(FrameConstants f, ByteAddressBuffer b, uint index, float3 worl
     float3 color = 0.0;
     uint o = f.lights.x + index * 64;
     float2 area = asfloat(b.Load2(o + 56));
-    if (area.x > 0.0)
+    if (!kPlain && area.x > 0.0)
         return shadeAreaLight(f, b, o, area, worldPos, n, v, diffuseColor, f0, roughness);
     float4 pr = loadFloat4(b, o);
     float3 radiance = loadFloat3(b, o + 16);
@@ -1283,7 +1290,7 @@ float3 pointLights(FrameConstants f, uint2 lights, float2 fragXY, float3 worldPo
 {
     ByteAddressBuffer b = mkBuffer(pc.ring);
     float3 color = 0.0;
-    if (f.cluster.x != 0u)
+    if (!kPlain && f.cluster.x != 0u)
     {
         uint base = clusterListBase(f, fragXY, worldPos);
         uint count = min(mkBufferLoad(f.cluster.x - 1u, base), f.cluster2.y);
@@ -1309,7 +1316,7 @@ float cascadeShadow(FrameConstants f, uint c, float3 worldPos, float3 n, out flo
 {
     penumbra = 0.0;
     float texelWorld = c == 0 ? f.shadowSplits.z : c == 1 ? f.shadowSplits.w : c == 2 ? f.shadowFar.z : f.shadowFar.w;
-    bool smoothed = f.shadowFilter.y > 0.0;
+    bool smoothed = !kPlain && f.shadowFilter.y > 0.0;
     float3 p = worldPos + n * (texelWorld * (smoothed && asfloat(f.shadow.w) <= 0.0 ? 2.0 : 1.5));
     float4 clip = mul(float4(p, 1.0), f.shadowViewProj[c]);
     float2 uv = clip.xy * float2(0.5, -0.5) + 0.5;
@@ -1321,7 +1328,7 @@ float cascadeShadow(FrameConstants f, uint c, float3 worldPos, float3 n, out flo
     float2 texel = ((uv + float2(float(c & 1u), float(c >> 1u))) * size) - 0.5; // atlas pixels (relative to texel center)
     float receiver = clip.z + 0.0002;
     float tanSun = asfloat(f.shadow.w);
-    if (tanSun > 0.0)
+    if (!kPlain && tanSun > 0.0)
     {
         // Soft edges (PCSS): blocker search, penumbra radius = blocker distance * tan(sun radius), then a rotated disk of bilinear taps. The ortho depth is linear:
         // one unit of depth is (zFar - zNear) meters, the length of the matrix's z column inverted
@@ -1489,7 +1496,7 @@ float sunShadow(FrameConstants f, float3 worldPos, float3 n)
         return 1.0;
     float fade = saturate((f.shadowSplits.y - viewDepth) / (f.shadowSplits.y * 0.1)); // fades over the last 10%
 #ifndef MKRHI_BACKEND_WEBGPU
-    if (asuint(f.shadowFilter.w) != 0u)
+    if (!kPlain && asuint(f.shadowFilter.w) != 0u)
     {
         float penumbra = 0.0, soft = 0.0, wide = 1.0;
         if (asfloat(f.shadow.w) > 0.0) // soft edges: the cascades know how far away the blocker is, and draw the wide ones
@@ -1501,7 +1508,7 @@ float sunShadow(FrameConstants f, float3 worldPos, float3 n)
 #endif
     uint c = cascadeFor(f, viewDepth);
     float lit = cascadeShadow(f, c, worldPos, n);
-    if (f.shadowFilter.x > 0.0 && c + 1 < f.shadow.y) // crossfade into the next cascade over the end of this one
+    if (!kPlain && f.shadowFilter.x > 0.0 && c + 1 < f.shadow.y) // crossfade into the next cascade over the end of this one
     {
         float end = cascadeEnd(f, c);
         float band = (end - (c == 0 ? 0.0 : cascadeEnd(f, c - 1))) * f.shadowFilter.x;
@@ -1746,7 +1753,7 @@ TerrainSurface terrainSurface(FrameConstants frame, Material mat, VSOutput input
 // Height fog: density d·exp(-f·(y − base)) integrated from the camera to the point (closed form). Returns optical depth
 float heightFogDepth(FrameConstants f, float3 worldPos)
 {
-    if (f.heightFog.x <= 0.0)
+    if (kPlain || f.heightFog.x <= 0.0)
         return 0.0;
     float3 ray = worldPos - f.cameraPos.xyz;
     float dist = length(ray);
@@ -1763,7 +1770,7 @@ float fogTransmittance(FrameConstants f, float3 worldPos)
     float dist = distance(worldPos, f.cameraPos.xyz);
     float heightPart = heightFogDepth(f, worldPos);
     float clear = exp(-dist * f.fogColor.a - heightPart);
-    if (f.heightFog.x > 0.0)
+    if (!kPlain && f.heightFog.x > 0.0)
         clear = max(clear, 1.0 - f.heightFog.w);
     return clear;
 }
@@ -2015,9 +2022,10 @@ void waterSurroundings(inout FrameConstants frame, float3 p, inout float3 albedo
 float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
 {
     FrameConstants frame = loadFrame();
+    const uint debugView = kPlain ? 0u : pc.debugView;
     g_probePoint = input.worldPos;
     if (frame.probes.z != 0) g_mkGradScale = asfloat(frame.probes.z);
-    if (frame.waterPlane.y > 0.0 && input.worldPos.y < frame.waterPlane.x - 0.03) // the mirrored pass: only what is above the surface
+    if (!kPlain && frame.waterPlane.y > 0.0 && input.worldPos.y < frame.waterPlane.x - 0.03) // the mirrored pass: only what is above the surface
         discard;
     Material mat = loadMaterial(frame, input.material);
     // Meshes with a double-sided material are drawn without culling: other materials of the mesh still drop their back faces
@@ -2029,10 +2037,10 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     if (input.material != pc.surface || isMagic(mat))
         discard;
 #else
-    if (pc.debugView == 0u && (mat.features >> 16) != pc.surface)
+    if (debugView == 0u && (mat.features >> 16) != pc.surface)
         discard;
 #endif
-    const bool terrain = (mat.features & kMaterialTerrain) != 0;
+    const bool terrain = !kPlain && (mat.features & kMaterialTerrain) != 0;
     float4 base = float4(1, 1, 1, 1);
     float edge = 0.0, alpha = 1.0;
     float3 n = normalize(input.normal);
@@ -2057,7 +2065,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         if (alpha >= kSolidAlpha || alpha < 0.002)
             discard;
 #else
-        if (pc.debugView == 0u && belowBlend(mat, base.a, input.splat.a, kSolidAlpha))
+        if (!kPlain && debugView == 0u && belowBlend(mat, base.a, input.splat.a, kSolidAlpha))
             discard;
 #endif
         edge = dissolveEdge(mat, input);
@@ -2106,24 +2114,24 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         albedo *= lerp(1.0, 0.85, checker);
     }
 
-    if (pc.debugView == 0u && frame.water.w != 0u)
+    if (!kPlain && debugView == 0u && frame.water.w != 0u)
         waterSurroundings(frame, input.worldPos, albedo, roughness);
 
     float3 l = frame.sunDir.xyz;
     float halfLambert = dot(n, l) * 0.5 + 0.5;
 
     // Editor view modes (no fog/flash)
-    if (pc.debugView == 2)
+    if (debugView == 2)
         return float4(n * 0.5 + 0.5, 1.0);
-    if (pc.debugView == 4) // additive blend (linear color): one layer is dark brown, over ten layers bright orange
+    if (debugView == 4) // additive blend (linear color): one layer is dark brown, over ten layers bright orange
         return float4(0.02, 0.008, 0.002, 1.0);
-    if (pc.debugView == 3)
+    if (debugView == 3)
     {
         uint lod = (input.flags >> 8) & 3u;
         float3 tint = lod == 0 ? float3(0.2, 0.8, 0.25) : (lod == 1 ? float3(0.95, 0.8, 0.15) : float3(0.95, 0.25, 0.2));
         return float4(tint * (0.35 + 0.65 * halfLambert), 1.0);
     }
-    if (pc.debugView == 5) // material features: outline red, wind green, rim blue, dissolve yellow (summed when combined)
+    if (debugView == 5) // material features: outline red, wind green, rim blue, dissolve yellow (summed when combined)
     {
         uint f = mat.features;
         float3 tint = float3((f & kMaterialOutline) ? 0.9 : 0.0, (f & kMaterialWind) ? 0.8 : 0.0, (f & kMaterialRim) ? 0.9 : 0.0);
@@ -2134,17 +2142,17 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         return float4(saturate(tint) * (0.35 + 0.65 * halfLambert), 1.0);
     }
 #if DEBUG_VIEWS
-    if (pc.debugView >= 6 && pc.debugView <= 9) // base color, roughness, metallic, emissive: the surface values before lighting
+    if (debugView >= 6 && debugView <= 9) // base color, roughness, metallic, emissive: the surface values before lighting
     {
-        if (pc.debugView == 6)
+        if (debugView == 6)
             return float4(albedo, 1.0);
-        if (pc.debugView == 7)
+        if (debugView == 7)
             return float4(roughness.xxx, 1.0);
-        if (pc.debugView == 8)
+        if (debugView == 8)
             return float4(metallic.xxx, 1.0);
         return float4(emissive, 1.0);
     }
-    if (pc.debugView == 13) // shadow cascades: 0 green, 1 yellow, 2 orange, 3 blue, none gray
+    if (debugView == 13) // shadow cascades: 0 green, 1 yellow, 2 orange, 3 blue, none gray
     {
         uint c = shadowCascadeAt(frame, input.worldPos);
         float3 tint = c == 0 ? float3(0.2, 0.8, 0.25) : (c == 1 ? float3(0.95, 0.8, 0.15) : float3(0.5, 0.5, 0.5));
@@ -2152,7 +2160,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
             tint = c == 2 ? float3(0.95, 0.45, 0.15) : float3(0.25, 0.45, 0.95);
         return float4(tint * (0.35 + 0.65 * halfLambert), 1.0);
     }
-    if (pc.debugView == 16) // Forward+ light clusters: lights in this pixel's cluster, blue (1) to red (all kept), magenta where lights were dropped, gray = off
+    if (debugView == 16) // Forward+ light clusters: lights in this pixel's cluster, blue (1) to red (all kept), magenta where lights were dropped, gray = off
     {
         float3 tint = float3(0.35, 0.35, 0.35);
         if (frame.cluster.x != 0u)
@@ -2163,12 +2171,12 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         }
         return float4(tint * (0.35 + 0.65 * halfLambert), 1.0);
     }
-    if (pc.debugView == 14 || pc.debugView == 15) // mip level and texel density of the base color texture (dark gray: no texture)
+    if (debugView == 14 || debugView == 15) // mip level and texel density of the base color texture (dark gray: no texture)
     {
         float3 tint = float3(0.25, 0.25, 0.25);
         if (mat.textures.x != kNoTexture)
         {
-            if (pc.debugView == 14)
+            if (debugView == 14)
                 tint = heatRamp(mkLod2D(mat.textures.x, g_linearWrap, input.uv) / 5.0);
             else
             {
@@ -2192,12 +2200,14 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float3 geometric = normalize(input.normal);
     float shadow = lerp(1.0, sunShadow(frame, input.worldPos, geometric), saturate(dot(geometric, l) * 4.0));
     float3 color, diffuse = albedo * (1.0 - metallic), f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+#if MK_MTOON
     if (mat.features & kMaterialToon)
     {
         diffuse = albedo;
         color = toonShade(frame, input, albedo, n, ambient, shadow) + emissive;
     }
     else
+#endif
     {
 #endif
 
@@ -2216,7 +2226,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float3 sunDiffuse = diffuse * (frame.sunColor.rgb * (halfLambert * halfLambert * shadow));
     float3 sunSpecular = specular * frame.sunColor.rgb * shadow;
     float3 ambientDiffuse = diffuse * ambient;
-    g_physical = frame.water2.y != 0u;
+    g_physical = !kPlain && frame.water2.y != 0u;
     if (g_physical)
     {
         // Specular antialiasing (Tokuyoshi and Kaplanyan 2019): normals that change within a pixel widen the highlight instead of sparkling
@@ -2252,11 +2262,11 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
         }
     }
 #if DEBUG_VIEWS
-    if (pc.debugView == 10) // sun only: diffuse and specular with the shadow
+    if (debugView == 10) // sun only: diffuse and specular with the shadow
         return float4(sunDiffuse + sunSpecular, 1.0);
-    if (pc.debugView == 11) // ambient only
+    if (debugView == 11) // ambient only
         return float4(ambientDiffuse, 1.0);
-    if (pc.debugView == 12) // reflections only
+    if (debugView == 12) // reflections only
         return float4(ambientSpecular, 1.0);
 #endif
     color = sunDiffuse + ambientDiffuse + sunSpecular +
@@ -2285,7 +2295,7 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     color += addLights(frame, input, diffuse, n, v, f0, roughness, shadow);
     if (!terrain && (mat.features & kMaterialUnlit))
         color = albedo + emissive;
-    if (mat.features & kMaterialSubsurface)
+    if (!kPlain && (mat.features & kMaterialSubsurface))
         color += subsurfaceLight(mat, diffuse, frame.sunColor.rgb, n, l, shadow);
 #endif
     if (mat.features & kMaterialRim)

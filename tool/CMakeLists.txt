@@ -29,6 +29,8 @@ add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp A
 target_sources(MkRender PRIVATE Measure.h Measure.cpp AppCapture.cpp)
 # Copies of a model or prefab along a path
 target_sources(MkRender PRIVATE PathPlace.h PathPlace.cpp AppPath.cpp)
+# Scenes placed in scenes
+target_sources(MkRender PRIVATE SubScene.h SubScene.cpp AppSubScene.cpp)
 target_sources(MkRender PRIVATE AppLookDev.cpp)
 # Material Library
 target_sources(MkRender PRIVATE MaterialLibrary.h MaterialLibrary.cpp AppMaterials.cpp MaterialFile.h MaterialFile.cpp AppMaterialInstance.cpp)
@@ -162,7 +164,7 @@ if(MKRENDER_BUILD_TESTS)
     add_test(NAME mkrender_assettrash_test COMMAND mkrender_assettrash_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # Prefab instances that follow their prefab, overrides, nested prefabs, variants, and what --write checks (tests/PrefabTest.cpp)
-    add_executable(mkrender_prefab_test ../tests/PrefabTest.cpp Prefab.cpp SceneEdit.cpp SceneFile.cpp WriteCheck.cpp)
+    add_executable(mkrender_prefab_test ../tests/PrefabTest.cpp Prefab.cpp SubScene.cpp SceneEdit.cpp SceneFile.cpp WriteCheck.cpp)
     target_include_directories(mkrender_prefab_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(mkrender_prefab_test PRIVATE mkrender mkcontract mkkit)
     if(MSVC)
@@ -260,7 +262,7 @@ if(MKRENDER_BUILD_TESTS)
     add_test(NAME mkrender_projectlook_test COMMAND mkrender_projectlook_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # Broken files into every reader (mkcontract/Fuzz.h: --fuzz-seconds 600 for a longer run)
-    add_executable(mkrender_fuzz ../tests/FuzzTests.cpp SceneFile.cpp Prefab.cpp SceneEdit.cpp MatGraph.cpp ComposeFile.cpp Model.cpp Anim.cpp ViewTools.cpp ProjectLook.cpp ModelLod.cpp ImportSettings.cpp)
+    add_executable(mkrender_fuzz ../tests/FuzzTests.cpp SceneFile.cpp Prefab.cpp SubScene.cpp SceneEdit.cpp MatGraph.cpp ComposeFile.cpp Model.cpp Anim.cpp ViewTools.cpp ProjectLook.cpp ModelLod.cpp ImportSettings.cpp)
     target_include_directories(mkrender_fuzz PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_include_directories(mkrender_fuzz SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cgltf ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/stb)
     target_link_libraries(mkrender_fuzz PRIVATE mkrender mkrender_meshopt mkterrain mkbake mkcontract mkkit)

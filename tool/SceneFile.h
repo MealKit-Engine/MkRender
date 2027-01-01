@@ -31,6 +31,7 @@ inline constexpr const char* kKindTerrain = "terrain";
 inline constexpr const char* kKindSprite = "sprite";
 inline constexpr const char* kKindDecal = "decal"; // picture projected onto surfaces inside its box, along its y axis (engine scene::DecalFields, Lights.h)
 inline constexpr const char* kKindTilemap = "tilemap";
+inline constexpr const char* kKindGroup = "group"; // holds other objects, nothing of its own; also stands for a placed scene (engine scene::kTypeGroup, SubScene.h)
 inline constexpr const char* kKindPath = "path"; // ordered points an AI patrols (engine scene::PathFields: closed, points "x y z; x y z" in the object's own space)
 
 using TextFields = std::vector<std::pair<std::string, std::string>>; // (path, value text) in file order
@@ -123,6 +124,8 @@ std::vector<std::pair<std::string, std::string>> entityLines(const Entity& e);
 std::vector<std::pair<std::string, std::string>> environmentLines(const Environment& env);
 bool readScene(const std::string& text, Scene& out, std::string& error, std::vector<std::string>* warnings);
 bool loadScene(const std::string& path, Scene& out, std::string& error, std::vector<std::string>* warnings);
+// Written next to the file, then moved over it: no half-written file if the disk fills up
+bool replaceFile(const std::string& path, const std::string& text, std::string& error);
 bool saveScene(const std::string& path, const Scene& scene, std::string& error);
 
 // Prefabs (assets/prefabs/*.prefab, "@format prefab 2": entity blocks only), like the engine's scene::savePrefab/placePrefab:
@@ -175,6 +178,8 @@ const KindField* findKindField(const std::string& kind, const std::string& path)
 // Reads an "object-kinds 1" file and uses its kinds (false: kinds unchanged). resetKinds goes back to the built-in list
 bool loadKinds(const std::string& path, std::string& error);
 void resetKinds();
+// The project's kinds come from an engine from before `group` objects (it draws a box for one): adds the kind to the list, true
+bool addGroupKind();
 // Tilemap objects (engine scene::TilemapFields, same text format): cells are tokens row by row from the top, "." empty
 struct TileGrid {
     int width = 16, height = 9;

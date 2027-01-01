@@ -1,6 +1,7 @@
 // tool/Prefab.h: prefab instances that follow their prefab, overrides, nested prefabs and variants. No window, no GPU.
 #include "Prefab.h"
 #include "SceneEdit.h"
+#include "SubScene.h"
 #include "WriteCheck.h"
 
 #include <mkcontract/Files.h>
@@ -263,6 +264,108 @@ void testCopies() {
     CHECK(readScene(text, back, error, &warnings) && !back.entities[0].prefab && warnings.size() == 1);
 }
 
+// Scenes made of smaller scenes (SubScene.h): a room with a lamp, a house with two rooms, a town with a house
+void testPlacedScenes() {
+    makeLamp();
+    const std::string room = "scenes/room.scene", house = "scenes/house.scene", town = "scenes/town.scene", lampFile = "prefabs/lamp.prefab";
+    Scene r;
+    r.environment.fogDensity = 0.5f;
+    Entity& floor = r.add("solid", "Floor");
+    floor.position = {1, 0, 0};
+    floor.folder = "Ground";
+    place(r, lampFile, {0, 0, 3});
+    g_files[room] = writeScene(r);
+    PrefabLibrary lib = library();
+    const Scene* source = lib.get(room);
+    CHECK(source && source->entities.size() == 5 && source->entities[0].id == kSceneItem && source->entities[0].name == "room" && source->entities[0].is(kKindGroup));
+    CHECK(source && source->entities[1].parent == kSceneItem && sourceText(room, *source) == g_files[room]); // the group never reaches the file
+    CHECK(lib.variantOf(room).empty() && !lib.stale(room));
+
+    Scene h;
+    h.add("solid", "Roof");
+    const std::vector<u32> west = place(h, room, {10, 0, 0}), east = place(h, room, {0, 0, 20}, {0, 1, 0, 0}); // turned round
+    CHECK(west.size() == 1 && h.entities.size() == 11 && isPlacedScene(*h.find(west[0])) && h.entities[2].folder.empty() && roundTrips(h));
+    CHECK(isNear(worldTransform(h, h.entities[2]).position, {11, 0, 0}) && isNear(worldTransform(h, h.entities[7]).position, {-1, 0, 20}));
+    CHECK(placedSceneOf(h, h.entities[5].id) == west[0] && placedSceneOf(h, east[0]) == east[0] && placedSceneOf(h, h.entities[0].id) == 0);
+    CHECK(updateScene(h, lib) == 0 && checkLinks(h, lib).empty());
+    Vec3 lo, hi;
+    CHECK(boundsUnder(h, west[0], lo, hi) && isNear(lo, {10 - 0.5f, -0.5f, -0.5f}) && hi.x == 11.5f && !boundsUnder(h, h.entities[0].id, lo, hi));
+    // Own to the placed scene: where it stands, its name and size. Own to one object in it: what is marked
+    h.find(west[0])->name = "West room";
+    h.find(west[0])->scale = {2, 2, 2};
+    h.entities[7].color = 0xFF0000FF;
+    h.entities[7].overrides = {"color"};
+    CHECK(updateScene(h, lib) == 0 && checkLinks(h, lib).empty());
+    g_files[house] = writeScene(h);
+    Scene t;
+    place(t, house, {100, 0, 0});
+    CHECK(t.entities.size() == 12 && t.entities[2].prefab.file == house && placedSceneOf(t, t.entities[5].id) == t.entities[0].id);
+    g_files[town] = writeScene(t);
+
+    // The room is changed on its own: a top object moves, one comes, the lamp goes
+    Scene changed;
+    std::string error;
+    CHECK(readScene(g_files[room], changed, error, nullptr));
+    changed.entities[0].position = {3, 0, 0};
+    changed.entities[0].color = 0xFF00FF00;
+    changed.entities.resize(1);
+    changed.add("decoration", "Rug").position = {0, 0, 1};
+    g_files[room] = writeScene(changed);
+    const auto read = [](const std::string& file, std::string& text) { return g_files.count(file) && (text = g_files[file], true); };
+    const auto write = [](const std::string& file, const std::string& text) { return g_files[file] = text, true; };
+    g_files["scenes/other.scene"] = writeScene(Scene{});
+    std::vector<std::string> problems;
+    CHECK((updateHolders(room, {"scenes/other.scene", town, house, room, lampFile}, read, write, &problems) == std::vector<std::string>{house, town}) && problems.empty());
+    CHECK(updateHolders(room, {town, house, room}, read, write, &problems).empty()); // nothing left to do
+    lib = library();
+    CHECK(readScene(g_files[house], h, error, nullptr) && h.entities.size() == 7 && checkLinks(h, lib).empty() && h.find(west[0])->name == "West room");
+    CHECK(isNear(worldTransform(h, h.entities[2]).position, {16, 0, 0}) && h.entities[2].color == 0xFF00FF00 && h.entities[4].color == 0xFF0000FF); // twice the size; its own red
+    CHECK(isNear(h.entities[4].position, {3, 0, 0}) && h.entities[5].name == "Rug" && h.entities[5].parent == west[0]);
+    CHECK(readScene(g_files[town], t, error, nullptr) && t.entities.size() == 8 && checkLinks(t, lib).empty() && !lib.stale(town));
+
+    // Changed in the house and applied to the room, whose environment stays; an object deleted there stays away
+    Scene file = *lib.get(room);
+    h.entities[2].position = {5, 0, 0};
+    h.entities[2].overrides = {"position"};
+    Entity& vase = h.add("decoration", "Vase");
+    vase.parent = west[0];
+    applyInstance(h, *h.find(west[0]), file, lib);
+    Scene applied;
+    CHECK(readScene(sourceText(room, file), applied, error, nullptr) && applied.entities.size() == 3 && applied.entities[0].position.x == 5 && applied.entities[2].name == "Vase" &&
+          applied.entities[2].parent == 0 && applied.environment.fogDensity == 0.5f);
+    const Entity rug = h.entities[5];
+    std::erase_if(h.entities, [&](const Entity& e) { return e.id == rug.id; });
+    const auto marks = removedMarks(h, {rug}, lib);
+    CHECK(marks.size() == 1 && marks[0].first == west[0]);
+
+    // A scene can't come to hold itself, and one that does changes nothing
+    lib = library();
+    CHECK(holdsFile(lib, town, room) && holdsFile(lib, room, room) && !holdsFile(lib, room, town));
+    place(changed, town, {0, 0, 0});
+    g_files[room] = writeScene(changed);
+    lib = library();
+    Scene again;
+    CHECK(readScene(g_files[house], again, error, nullptr));
+    problems.clear();
+    CHECK(lib.holdsItself(house) && updateScene(again, lib, &problems) == 0 && !problems.empty() && writeScene(again) == g_files[house]);
+    problems.clear();
+    CHECK(updateHolders(room, {town, house, room}, read, write, &problems).empty() && !problems.empty());
+
+    // A holder with lines the reader doesn't know is left alone
+    g_files[room] = writeScene(Scene{});
+    g_files[house] += "\nnewer line\n";
+    problems.clear();
+    CHECK(updateHolders(room, {house}, read, write, &problems).empty() && problems.size() == 1);
+    // The group's number can't be an object's
+    Scene clash;
+    clash.entities.emplace_back().id = kSceneItem;
+    g_files[room] = writeScene(clash);
+    lib = library();
+    CHECK(!lib.get(room));
+    // A project whose engine has no groups yet still shows them
+    CHECK(!addGroupKind() && findKind(kKindGroup)->marker);
+}
+
 // What --write says about a scene's or prefab's new text
 void testWriteFindings() {
     const std::string project = "write_check_project", scene = "scenes/a.scene", lamp = "prefabs/lamp.prefab";
@@ -318,6 +421,7 @@ int main() {
     testOverrides();
     testNested();
     testCopies();
+    testPlacedScenes();
     testWriteFindings();
     std::printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
     return g_failures ? 1 : 0;

@@ -13,14 +13,14 @@
 //
 // A prefab file is made of the same entity blocks, links included, which gives the rest: a prefab that holds an instance of another one is
 // a nested prefab, and a prefab that is nothing but an instance of another one, with its overrides, is a variant of it. The scene's objects
-// name only the outermost file. No window, no GPU.
+// name only the outermost file. A .scene placed in another scene is an instance too (SubScene.h). No window, no GPU.
 namespace mkrender::tool {
 
 // The name of a value in "override" lines for a line key of SceneFile.h entityLines ("position", "field range" -> "field:range"), and back
 std::string overrideName(const std::string& lineKey);
 std::string overrideKey(const std::string& name);
 
-// Reads prefab files with everything they hold brought up to date (nested ones first), and keeps them
+// Reads prefab files (and placed scenes, with a group over their top objects) with everything they hold brought up to date (nested ones first), and keeps them
 class PrefabLibrary {
 public:
     using Read = std::function<bool(const std::string& file, std::string& text)>;
@@ -32,12 +32,14 @@ public:
     bool stale(const std::string& file);       // the file on disk is behind the prefabs it holds: its text should be written again
     std::vector<std::string> uses(const std::string& file); // the files its own objects are linked to
     std::string variantOf(const std::string& file);         // the prefab it is a variant of, "" if it isn't one
+    bool holdsItself(const std::string& file); // or holds one that does: nothing is brought up to date from it, it would grow for ever
+    bool dropsLines(const std::string& file);  // the reader left lines of it out: writing it would lose them
     void clear() { m_entries.clear(); }
 
 private:
     struct Entry {
         Scene scene;
-        bool ok = false, reading = false, stale = false;
+        bool ok = false, reading = false, stale = false, loops = false, drops = false;
         std::string error;
     };
     Entry& entry(const std::string& file);

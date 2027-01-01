@@ -1,6 +1,7 @@
 // MkRender window: objects linked to a prefab (Prefab.h). Placing links them, a changed prefab file changes them, the inspector shows what an
 // object has of its own and gives it to the prefab or takes it back.
 #include "AppShared.h"
+#include "SubScene.h"
 
 namespace mkrender::tool {
 
@@ -30,7 +31,7 @@ void App::pollPrefabs() {
         else changed |= known->second != time;
     }
     m_prefabTimes = std::move(times);
-    if (changed) m_prefabs.clear();
+    if (changed || added) m_prefabs.clear(); // added: it may have been read for the scene that was open before
     if (changed || added) updateInstances();
 }
 
@@ -82,6 +83,10 @@ bool App::writePrefabFile(const std::string& file, const std::string& text) {
         return static_cast<bool>(out);
     };
     if (!write(file, text)) return false;
+    if (isSceneFile(file)) {
+        updateSceneHolders(file);
+        return true;
+    }
     m_prefabs.clear();
     for (const std::string& other : m_assets.files(".prefab")) // those that hold it: the game reads their own text
         if (other != file && m_prefabs.stale(other))
@@ -140,7 +145,7 @@ void App::applyToPrefab(u32 id, const std::string& name) {
     Scene next = m_scene, prefab = *now;
     if (name.empty()) applyInstance(next, *next.find(id), prefab, m_prefabs);
     else if (!applyOverride(next, id, name, prefab, m_prefabs)) return;
-    if (!writePrefabFile(file, writePrefab(prefab.entities))) return;
+    if (!writePrefabFile(file, sourceText(file, prefab))) return;
     m_edit.become(next);
     updateInstances(); // the other instances (closes the step)
     say(trn("Applied to %s"), file.c_str());
@@ -218,12 +223,16 @@ void App::prefabMenuItems(const Entity& e) {
     if (!e.prefab) return;
     ImGui::Separator();
     if (menuItem(kIconLinked, tr("Select the whole instance"))) selectInstance();
-    if (menuItem(kIconUnlink, tr("Unpack prefab"))) unpackSelected();
+    const bool scene = isSceneFile(e.prefab.file);
+    if (scene && menuItem(kIconOpenFile, tr("Open the placed scene"))) openPlacedScene(e.prefab.file);
+    if (menuItem(kIconUnlink, scene ? tr("Unpack scene") : tr("Unpack prefab"))) unpackSelected();
 }
 
 void App::drawPrefabInspector(const Entity& e) {
     if (!e.prefab) return;
-    if (!inspectorSection("prefab", tr("Prefab"))) return;
+    const bool scene = isSceneFile(e.prefab.file);
+    const char* const unpack = scene ? tr("Unpack scene") : tr("Unpack prefab");
+    if (!inspectorSection("prefab", scene ? tr("Placed scene") : tr("Prefab"))) return;
     row(tr("File"));
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(e.prefab.file.c_str());
@@ -231,9 +240,14 @@ void App::drawPrefabInspector(const Entity& e) {
     const Scene* prefab = m_prefabs.get(e.prefab.file);
     if (!prefab) {
         ImGui::TextColored(mkkit::danger(), "%s", trf("Cannot read it: %s", m_prefabs.error(e.prefab.file).c_str()).c_str());
-        if (actionButton(kIconUnlink, tr("Unpack prefab"))) unpackSelected();
+        if (actionButton(kIconUnlink, unpack)) unpackSelected();
         return;
     }
+    if (scene && actionButton(kIconOpenFile, tr("Open the placed scene"))) {
+        openPlacedScene(e.prefab.file);
+        return;
+    }
+    if (scene) ImGui::SetItemTooltip("%s", tr("Change it on its own. When you save it, every scene that holds it follows"));
     const std::vector<u32> members = instanceOf(m_scene, e);
     size_t total = addedTo(m_scene, e).size();
     for (const u32 id : members) total += m_scene.find(id)->overrides.size();
@@ -241,27 +255,33 @@ void App::drawPrefabInspector(const Entity& e) {
     enum class Do { Nothing, Apply, Revert } what = Do::Nothing;
     std::string name;
     if (e.overrides.empty()) {
-        ImGui::TextDisabled("%s", total ? trf("This object is as in the prefab; the instance has %d change(s)", static_cast<int>(total)).c_str() : tr("As in the prefab"));
+        if (scene) ImGui::TextDisabled("%s", total ? trf("This object is as in its scene; %d change(s) elsewhere in the placed scene", static_cast<int>(total)).c_str() : tr("As in its scene"));
+        else ImGui::TextDisabled("%s", total ? trf("This object is as in the prefab; the instance has %d change(s)", static_cast<int>(total)).c_str() : tr("As in the prefab"));
     }
     for (const std::string& each : e.overrides) {
         ImGui::PushID(each.c_str());
         row(overrideLabel(e, each).c_str());
-        if (iconButton(kIconUp, tr("Apply to the prefab"), tr("Every instance gets the value. The prefab file is written at once, undo doesn't change it back"))) what = Do::Apply, name = each;
+        if (iconButton(kIconUp, scene ? tr("Apply to the placed scene") : tr("Apply to the prefab"),
+                       scene ? tr("Every scene that holds it gets the value. The scene file is written at once, undo doesn't change it back")
+                             : tr("Every instance gets the value. The prefab file is written at once, undo doesn't change it back")))
+            what = Do::Apply, name = each;
         ImGui::SameLine();
-        if (iconButton(kIconDiscard, tr("Revert to the prefab's value"))) what = Do::Revert, name = each;
+        if (iconButton(kIconDiscard, scene ? tr("Revert to the scene's value") : tr("Revert to the prefab's value"))) what = Do::Revert, name = each;
         ImGui::PopID();
     }
     ImGui::BeginDisabled(total == 0);
     if (ImGui::Button(tr("Apply all"))) what = Do::Apply, name.clear();
-    ImGui::SetItemTooltip("%s", tr("Everything changed or added in this instance goes into the prefab. The file is written at once, undo doesn't change it back"));
+    ImGui::SetItemTooltip("%s", scene ? tr("Everything changed or added here goes into the scene file. It is written at once, undo doesn't change it back")
+                                      : tr("Everything changed or added in this instance goes into the prefab. The file is written at once, undo doesn't change it back"));
     ImGui::SameLine();
     if (ImGui::Button(tr("Revert all"))) what = Do::Revert, name.clear();
-    ImGui::SetItemTooltip("%s", tr("Every changed value of the instance goes back to the prefab's; objects added under it stay"));
+    ImGui::SetItemTooltip("%s", scene ? tr("Every value changed here goes back to the scene file's; objects added here stay")
+                                      : tr("Every changed value of the instance goes back to the prefab's; objects added under it stay"));
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (iconButton(kIconLinked, tr("Select the whole instance"))) selectInstance();
     ImGui::SameLine();
-    if (iconButton(kIconUnlink, tr("Unpack prefab"), tr("The objects stay as they are and no longer follow the prefab"))) unpackSelected();
+    if (iconButton(kIconUnlink, unpack, scene ? tr("The objects stay as they are and no longer follow the scene file") : tr("The objects stay as they are and no longer follow the prefab"))) unpackSelected();
     const u32 id = e.id;
     if (what == Do::Apply) applyToPrefab(id, name);
     if (what == Do::Revert) revertToPrefab(id, name);

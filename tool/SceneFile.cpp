@@ -452,6 +452,8 @@ std::vector<u32> placePrefab(Scene& scene, const Scene& prefab, const Transform&
         for (size_t i = 0; i < placed.size(); ++i) {
             placed[i].prefab = {placed.front().id, prefab.entities[i].id, file};
             placed[i].overrides.clear();
+            placed[i].folder.clear(); // where it is in the other file's lists
+            placed[i].layer.clear();
         }
     }
     for (Entity& e : placed) scene.entities.push_back(std::move(e));
@@ -593,9 +595,9 @@ bool loadScene(const std::string& path, Scene& out, std::string& error, std::vec
     return readScene(text, out, error, warnings);
 }
 
-bool saveScene(const std::string& path, const Scene& scene, std::string& error) {
-    const std::string text = writeScene(scene);
-    // Written next to the file, then moved over it (no half-written scene if the disk fills up)
+bool saveScene(const std::string& path, const Scene& scene, std::string& error) { return replaceFile(path, writeScene(scene), error); }
+
+bool replaceFile(const std::string& path, const std::string& text, std::string& error) {
     const std::filesystem::path target = pathOf(path);
     std::filesystem::path temp = target;
     temp += ".tmp";
@@ -681,7 +683,7 @@ std::vector<KindInfo> builtinKindList() {
             k(kKindTilemap, "Tilemap", false, false, false),       k(kKindPath, "Path", true, false, false),
             water,                                                postArea,
             k(kKindOccluder, "Occluder", false, true, true),      giVolume,
-            decal};
+            decal,                                                k(kKindGroup, "Group", true, false, false)};
 }
 
 std::vector<KindInfo>& kindList() {
@@ -702,6 +704,12 @@ std::string trimmed(const std::string& s) {
 const std::vector<KindInfo>& kinds() { return kindList(); }
 
 void resetKinds() { kindList() = builtinKindList(); }
+
+bool addGroupKind() {
+    if (findKind(kKindGroup)) return false;
+    kindList().push_back(builtinKindList().back());
+    return true;
+}
 
 const KindInfo* findKind(const std::string& name) {
     for (const KindInfo& k : kindList())

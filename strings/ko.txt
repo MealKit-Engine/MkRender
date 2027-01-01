@@ -106,6 +106,7 @@ File = 파일
 New scene = 새 씬
 Open project... = 프로젝트 열기...
 Open scene... = 씬 열기...
+Open scene = 씬 열기
 Recent scenes = 최근 씬
 Project scenes = 프로젝트 씬
 Save = 저장
@@ -392,7 +393,28 @@ Prefabs = 프리팹
 Images = 이미지
 Placed as sprites = 스프라이트로 놓여요
 Scenes = 씬
-Double-click opens = 더블클릭하면 열어요
+Double-click opens. Drag into the view to place a scene in this one: it stays linked and follows its file = 더블클릭하면 열어요. 화면으로 끌면 이 씬 안에 그 씬을 놓아요. 연결된 채로 그 파일을 따라가요
+
+# Scenes in scenes
+Placed scene = 놓은 씬
+Placed scene %s (%u objects) = 씬 %s 배치했어요 (오브젝트 %u개)
+Place at the origin (both scenes line up) = 원점에 놓기 (두 씬의 위치가 맞아요)
+Open the placed scene = 놓은 씬 열기
+Change it on its own. When you save it, every scene that holds it follows = 그 씬만 따로 고쳐요. 저장하면 이 씬이 들어 있는 모든 씬이 따라 바뀌어요
+Unpack scene = 씬 풀기
+This object is as in its scene; %d change(s) elsewhere in the placed scene = 이 오브젝트는 원래 씬 그대로이고, 놓은 씬의 다른 곳에 변경 %d개가 있어요
+As in its scene = 원래 씬 그대로
+Apply to the placed scene = 놓은 씬에 적용
+Every scene that holds it gets the value. The scene file is written at once, undo doesn't change it back = 이 씬이 들어 있는 모든 씬이 이 값을 받아요. 씬 파일은 바로 저장되며 실행 취소로 되돌아가지 않아요
+Revert to the scene's value = 원래 씬 값으로 되돌리기
+Everything changed or added here goes into the scene file. It is written at once, undo doesn't change it back = 여기서 바꾸거나 추가한 것을 모두 씬 파일에 넣어요. 바로 저장되며 실행 취소로 되돌아가지 않아요
+Every value changed here goes back to the scene file's; objects added here stay = 여기서 바꾼 값을 모두 씬 파일 값으로 되돌려요. 추가한 오브젝트는 남아요
+The objects stay as they are and no longer follow the scene file = 오브젝트는 그대로 두고 더 이상 씬 파일을 따르지 않게 해요
+A scene can't be placed in itself = 씬을 자기 안에 놓을 수는 없어요
+%s already has this scene in it, so it can't be placed here = %s 안에 이미 이 씬이 들어 있어서 여기에 놓을 수 없어요
+%s changed in %d file(s) that hold it = %s 변경을 그 씬이 들어 있는 파일 %d개에 반영했어요
+This project's engine doesn't know groups yet and draws a box here: update the engine, then build the game = 이 프로젝트의 엔진은 아직 그룹을 몰라서 여기에 상자를 그려요. 엔진을 업데이트한 뒤 게임을 빌드하세요
+
 Hierarchy = 계층
 Inspector = 인스펙터
 Environment = 환경

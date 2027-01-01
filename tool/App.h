@@ -382,6 +382,14 @@ private:
     void placeAsset(const std::string& path, Vec3 at);
     void findUses(const std::string& path);
     void savePrefab(const std::string& name);
+
+    // ---- Scenes placed in the scene (AppSubScene.cpp, SubScene.h)
+    bool canPlaceScene(const std::string& file);       // false with a notice: one of them would hold itself
+    void openPlacedScene(const std::string& file);     // to change it on its own
+    void updateSceneHolders(const std::string& file);  // the file was written: the scenes and prefabs that hold it follow
+    u32 pickWhole(u32 hit) const;                      // a click in the view takes a placed scene first, and inside the one selected its object
+    bool frameGroup(u32 id);                           // false: there is nothing under it
+    bool m_noGroupKind = false;                        // the project's engine is from before `group` objects
     bool groundPoint(f32 mouseX, f32 mouseY, Vec3& out); // under the mouse: an object's surface or the y = 0 floor
     // Image, grid and cell a sprite object shows: its own fields, or its flipbook clip's frame at the view time (a clip replaces them)
     struct SpriteSheet {

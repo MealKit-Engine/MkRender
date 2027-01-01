@@ -101,7 +101,7 @@ void App::viewportInput() {
                 if (project(worldTransform(m_scene, e).position, x, y) && x >= x0 && x <= x1 && y >= y0 && y <= y1 && !isSelected(e.id)) clickSelect(e.id, true);
             }
         } else if (std::hypot(mouse.x - m_clickX, mouse.y - m_clickY) < 5.0f && !io.KeyAlt) {
-            clickSelect(pick(mouse.x, mouse.y), toggle);
+            clickSelect(pickWhole(pick(mouse.x, mouse.y)), toggle);
         }
     }
     // A right click without orbiting or flying opens the view's menu (drawViewportMenu)
@@ -117,7 +117,7 @@ void App::viewportInput() {
     }
     if (m_rightCandidate && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
         m_rightCandidate = false;
-        const u32 hit = pick(mouse.x, mouse.y);
+        const u32 hit = pickWhole(pick(mouse.x, mouse.y));
         if (hit && !isSelected(hit)) clickSelect(hit, false);
         if (!groundPoint(mouse.x, mouse.y, m_menuPoint)) m_menuPoint = m_pivot;
         ImGui::OpenPopup("##viewctx");
@@ -793,6 +793,7 @@ const char* App::entityIcon(const Entity& e) const {
     if (e.is(kKindProbe)) return kIconProbe;
     if (e.is(kKindSprite) || e.is(kKindDecal)) return kIconImage;
     if (isArea(e)) return kIconArea;
+    if (e.is(kKindGroup)) return kIconFolder;
     if (isMarker(e)) return kIconPin;
     if (!e.model.empty()) return kIconModel;
     if (e.is(kKindSolid) || e.is(kKindDecoration) || e.is(kKindTerrain) || e.is(kKindScatter)) return kIconBox;
@@ -834,6 +835,7 @@ void App::updateBadges() {
             }
         }
         if (m_kindsLoaded && !findKind(e.kind)) add(false, trf("Unknown kind %s: not in the project's object kinds", e.kind.c_str()));
+        if (m_noGroupKind && e.is(kKindGroup)) add(false, tr("This project's engine doesn't know groups yet and draws a box here: update the engine, then build the game"));
         if (e.is(kKindProbe) && e.field("bake").empty()) add(false, tr("Reflection probe not baked"));
     }
 }

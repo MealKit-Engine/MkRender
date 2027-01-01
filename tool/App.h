@@ -877,6 +877,14 @@ private:
     // thumbnails, look dev, probe bakes and the grading capture always draw lit. A pill at the viewport's top left picks one
     DebugView m_debugView = DebugView::None;
     void drawViewMode();
+    // The toolbar beside the view mode pill and the Play buttons (AppToolbar.cpp)
+    void drawViewTools();
+    void drawPlayButtons();
+    void playPressed(); // plays in the running editor, or starts MkEditor on the project and plays when it is ready
+    void stopPressed();
+    void checkPlayStart();
+    f64 m_playStart = -1.0; // when Play started an editor; -1: none is awaited
+    f32 m_toolsRight = 0.0f;
     bool viewModeItems(); // the seven choices, as menu items (View menu and the pill); true when one was picked
     std::vector<PointLight> m_lights;
     std::vector<GiVolume> m_giVolumes;

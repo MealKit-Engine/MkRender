@@ -229,7 +229,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Material Graph"), .enabled = project, .run = [this] { m_showMatGraph = !m_showMatGraph; }, .section = trn("View")},
         {.name = trn("Save material graph"), .enabled = [this] { return m_showMatGraph && m_matGraph.hasGraph(); },
          .run = [this] { m_matGraph.save(); }, .section = trn("View")},
-        {.name = trn("Play in editor"), .chord = ImGuiKey_F5, .enabled = canPlay, .run = [this] { linkPlay(false); }, .section = trn("Editor")},
+        {.name = trn("Play in editor"), .chord = ImGuiKey_F5, .enabled = [this] { return !m_project.empty() && !(m_linkFound && m_linkMode == "play"); }, .run = [this] { playPressed(); }, .section = trn("Editor")},
         {.name = trn("Play from here"), .chord = ImGuiMod_Shift | ImGuiKey_F5, .enabled = canPlay, .run = [this] { linkPlay(true); },
          .section = trn("Editor")},
         {.name = trn("Stop"), .chord = ImGuiKey_F5, .enabled = [this] { return m_linkFound && m_linkMode == "play"; }, .run = [this] { linkStop(); },
@@ -970,6 +970,7 @@ void App::drawViewMode() {
                           {.iconFont = iconFont, .detail = tr("Move, rotate and scale in steps while dragging. Hold Ctrl for the opposite"), .active = !iconFont && m_alwaysSnap}))
         m_shell.commands.run("Always snap");
     ImGui::PopStyleVar();
+    drawViewTools();
     if (ImGui::BeginPopup("##viewModes")) {
         viewModeItems();
         ImGui::Separator();

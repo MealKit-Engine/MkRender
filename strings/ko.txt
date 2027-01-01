@@ -1073,3 +1073,18 @@ Replacing can't be undone here. = 바꾸면 여기서 되돌릴 수 없어요.
 Keep both = 둘 다 두기
 Replace = 바꾸기
 Skip = 건너뛰기
+
+# View toolbar and Play
+World axes = 월드 축
+Click to switch = 눌러서 바꿔요
+Snap step (drag or double-click to change) = 스냅 간격 (끌거나 두 번 눌러 바꿔요)
+Plays the saved scene in MkEditor (F5) = 저장한 씬을 MkEditor에서 플레이해요 (F5)
+Starts MkEditor on this project, then plays (F5) = 이 프로젝트로 MkEditor를 켠 뒤 플레이해요 (F5)
+Don't play when MkEditor is ready = MkEditor가 준비돼도 플레이하지 않아요
+Stops the play in MkEditor (F5) = MkEditor의 플레이를 멈춰요 (F5)
+MkEditor is loading the game... = MkEditor가 게임을 불러오는 중...
+Starting MkEditor... = MkEditor를 켜는 중...
+MkEditor has no game code loaded: build the game there = MkEditor에 게임 코드가 없어요. 거기서 게임을 빌드하세요
+Cannot play: the project's engine was not found (the engine line in mealkit.project) = 플레이할 수 없어요. 프로젝트의 엔진을 찾지 못했어요 (mealkit.project의 engine 줄)
+Cannot play: MkEditor is not built in %s (build the engine first) = 플레이할 수 없어요. %s에 MkEditor가 빌드돼 있지 않아요 (먼저 엔진을 빌드하세요)
+MkEditor did not answer: see its window = MkEditor가 응답하지 않아요. 그 창을 확인하세요

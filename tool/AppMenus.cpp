@@ -9,25 +9,36 @@ void App::layoutDocks(unsigned dockspace) {
     m_shell.dock.reset(); // a maximized panel goes back into the new layout
     m_shell.dock.openAll();
     m_shell.dock.close("Side Views"); // draws the scene again: only for who asks for it (View > Panels)
+    m_shell.dock.close("Stats");      // numbers for tuning, not for building a level
+    m_frontTabs = 3;
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, static_cast<ImGuiDockNodeFlags>(ImGuiDockNodeFlags_DockSpace) | ImGuiDockNodeFlags_PassthruCentralNode);
     ImGui::DockBuilderSetNodeSize(dockspace, vp->WorkSize);
     ImGuiID rest = dockspace;
-    ImGuiID left = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Left, 0.2f, nullptr, &rest);
+    const ImGuiID left = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Left, 0.2f, nullptr, &rest);
     const ImGuiID right = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.27f, nullptr, &rest);
-    const ImGuiID leftBottom = ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.3f, nullptr, &left);
+    // Assets and the log in a wide strip under the view
+    const ImGuiID bottom = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Down, 0.28f, nullptr, &rest);
     ImGui::DockBuilderDockWindow("###Hierarchy", left);
     ImGui::DockBuilderDockWindow("###Layers", left);
     ImGui::DockBuilderDockWindow("###History", left);
-    ImGui::DockBuilderDockWindow("###Stats", leftBottom);
-    ImGui::DockBuilderDockWindow("###Assets", leftBottom);
-    ImGui::DockBuilderDockWindow("###Side Views", leftBottom);
+    ImGui::DockBuilderDockWindow("###Side Views", left);
+    ImGui::DockBuilderDockWindow("###Assets", bottom);
+    ImGui::DockBuilderDockWindow("###Log", bottom);
+    ImGui::DockBuilderDockWindow("###Stats", bottom);
     ImGui::DockBuilderDockWindow("###Inspector", right);
     ImGui::DockBuilderDockWindow("###Environment", right);
     ImGui::DockBuilderDockWindow("###Lights", right);
     ImGui::DockBuilderDockWindow("###Composition", right);
     ImGui::DockBuilderDockWindow("###Look Dev", right);
     ImGui::DockBuilderFinish(dockspace);
+}
+
+void App::pickFrontTabs() {
+    if (m_frontTabs == 0 || --m_frontTabs != 0) return;
+    for (const char* name : {"###Hierarchy", "###Assets"})
+        if (const ImGuiWindow* w = ImGui::FindWindowByName(name); w && w->DockNode && w->DockNode->TabBar) w->DockNode->TabBar->NextSelectedTabId = w->TabId;
+    ImGui::SetWindowFocus("###Inspector"); // the focused window's tab is the selected one
 }
 
 // ---------------------------------------------------------------- Menu and dialogs
@@ -60,6 +71,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Save"), .chord = kSave, .run = [this] { materialKeys() ? static_cast<void>(saveMaterialInstance()) : graphKeys() ? m_matGraph.save() : static_cast<void>(save()); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Save as..."), .run = [this] { saveAs(); }, .section = trn("File")},
         {.name = trn("Reload from disk"), .enabled = [this] { return !m_path.empty(); }, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
+        {.name = trn("Import assets..."), .enabled = [this] { return !m_assets.assetsDir().empty(); }, .run = [this] { openImportDialog(); }, .section = trn("File")},
         {.name = trn("Reload models"),
          .run = [this] {
              m_assets.reloadAll();
@@ -75,6 +87,8 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return materialKeys() ? !m_matRedo.empty() : graphKeys() ? m_matGraph.canStep(false) : m_edit.canStep(false); },
          .run = [this] { materialKeys() ? stepMaterial(false) : graphKeys() ? m_matGraph.step(false) : undo(true); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
+        {.name = trn("Rename"), .chord = ImGuiKey_F2, .enabled = selected, .run = [this] { startRename(m_selected); }, .section = trn("Edit")},
+        {.name = trn("Group into a folder"), .chord = ImGuiMod_Ctrl | ImGuiKey_G, .enabled = selected, .run = [this] { groupSelected(); }, .section = trn("Edit")},
         {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelected(); }, .section = trn("Edit")},
         {.name = trn("Cut"), .chord = ImGuiMod_Ctrl | ImGuiKey_X, .enabled = selected, .run = [this] { copySelected(true); }, .section = trn("Edit")},
         {.name = trn("Copy"), .chord = ImGuiMod_Ctrl | ImGuiKey_C, .enabled = selected, .run = [this] { copySelected(false); }, .section = trn("Edit")},
@@ -213,6 +227,7 @@ void App::buildCommands(const std::string& userDir) {
         window(trn("Lights")),
         window(trn("Assets")),
         window(trn("Stats")),
+        window(trn("Log")),
         window(trn("Look Dev")),
         window(trn("Layers")),
         window(trn("Side Views")),
@@ -228,7 +243,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Material Graph"), .enabled = project, .run = [this] { m_showMatGraph = !m_showMatGraph; }, .section = trn("View")},
         {.name = trn("Save material graph"), .enabled = [this] { return m_showMatGraph && m_matGraph.hasGraph(); },
          .run = [this] { m_matGraph.save(); }, .section = trn("View")},
-        {.name = trn("Play in editor"), .chord = ImGuiKey_F5, .enabled = canPlay, .run = [this] { linkPlay(false); }, .section = trn("Editor")},
+        {.name = trn("Play in editor"), .chord = ImGuiKey_F5, .enabled = [this] { return !m_project.empty() && !(m_linkFound && m_linkMode == "play"); }, .run = [this] { playPressed(); }, .section = trn("Editor")},
         {.name = trn("Play from here"), .chord = ImGuiMod_Shift | ImGuiKey_F5, .enabled = canPlay, .run = [this] { linkPlay(true); },
          .section = trn("Editor")},
         {.name = trn("Stop"), .chord = ImGuiKey_F5, .enabled = [this] { return m_linkFound && m_linkMode == "play"; }, .run = [this] { linkStop(); },
@@ -340,7 +355,7 @@ void App::drawStatusBar() {
     const Entity* e = m_selection.size() <= 1 ? m_scene.find(m_selected) : nullptr;
     const std::string selected = m_selection.size() > 1 ? trf("%d selected", static_cast<int>(m_selection.size())) : e ? e->name : std::string();
     const int problems = static_cast<int>(m_warnings.size() + m_modelProblems.size());
-    mkkit::StatusItem bad = mkkit::problemsStatus(problems, [this] { m_shell.dock.show("Stats"); });
+    mkkit::StatusItem bad = mkkit::problemsStatus(problems, [this] { m_shell.dock.show("Log"); });
     bad.tooltip = tr("Scene lines and models that can't be read. Click for the log.");
     std::string scene = m_path.empty() ? std::string(tr("The new scene")) : m_assets.assetsDir().empty() ? m_path : "assets/" + m_assets.relative(m_path);
     mkkit::StatusItem baking;
@@ -389,6 +404,7 @@ void App::drawMenu() {
                 }
                 ImGui::SetItemTooltip(tr("Replace the scene and the painted files with the last autosave (build/editor/autosave). Undo brings back the scene only"));
             }
+            c.menuItem("Import assets...");
             c.menuItem("Reload models");
             ImGui::Separator();
             c.menuItem("Save screenshot (3D only)");
@@ -409,6 +425,8 @@ void App::drawMenu() {
             c.menuItem("Copy");
             c.menuItem("Paste");
             ImGui::SetItemTooltip("%s", tr("Objects are copied as text: they can be pasted into another scene or another MkRender window"));
+            c.menuItem("Rename");
+            c.menuItem("Group into a folder");
             c.menuItem("Duplicate");
             c.menuItem("Delete");
             c.menuItem("Select all");
@@ -541,7 +559,7 @@ void App::drawMenu() {
             c.menuItem("Play animations", m_playAnims);
             ImGui::SetItemTooltip(tr("Skinned models loop the clip of their anim field (off: the clip's first frame plus its offset)"));
             if (ImGui::BeginMenu(c.label("Panels"))) {
-                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Lights", "Composition", "Assets", "Stats", "Look Dev", "Layers", "Side Views", "History"});
+                m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Lights", "Composition", "Assets", "Log", "Stats", "Look Dev", "Layers", "Side Views", "History"});
                 ImGui::EndMenu();
             }
             c.menuItem("Maximize Panel", m_shell.dock.maximized());
@@ -768,6 +786,7 @@ void App::drawTreeNode(const Entity& e) {
         m_selected = e.id;
         frameSelected();
     }
+    const ImVec2 rowMinAt = ImGui::GetItemRectMin(), rowMaxAt = ImGui::GetItemRectMax(); // for the rename field
     const auto badge = m_badges.find(e.id);
     if (ImGui::IsItemVisible()) {
         ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -795,7 +814,8 @@ void App::drawTreeNode(const Entity& e) {
             draw->AddText({x, rowMin.y}, ImGui::ColorConvertFloat4ToU32({c[0], c[1], c[2], 1.0f}), glyph);
             x += ImGui::GetFontSize() + ImGui::GetStyle().ItemInnerSpacing.x * 0.5f;
         }
-        text(e.name.empty() ? "(unnamed)" : e.name.c_str(), ImGui::GetColorU32(ImGuiCol_Text));
+        if (m_renaming != e.id) text(e.name.empty() ? "(unnamed)" : e.name.c_str(), ImGui::GetColorU32(ImGuiCol_Text));
+        else x = rowMax.x; // the field stands there
         // "!": a problem (red) or a warning (orange), the text on hover of the row
         if (badge != m_badges.end()) text("!", ImGui::ColorConvertFloat4ToU32(badge->second.error ? mkkit::danger() : mkkit::warning()));
         const KindInfo* kindInfo = findKind(e.kind);
@@ -818,7 +838,7 @@ void App::drawTreeNode(const Entity& e) {
         ImGui::EndDragDropSource();
     }
     if (ImGui::BeginDragDropTarget()) {
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragEntity)) reparent(*static_cast<const u32*>(p->Data), e.id);
+        acceptRowDrop(e.id);
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragMaterial))
             dropMaterial(std::string(static_cast<const char*>(p->Data), static_cast<size_t>(p->DataSize)), e.id);
         ImGui::EndDragDropTarget();
@@ -852,6 +872,8 @@ void App::drawTreeNode(const Entity& e) {
             ImGui::EndMenu();
         }
         ImGui::Separator();
+        if (ImGui::MenuItem(tr("Rename"), keysOf("Rename").c_str())) startRename(e.id);
+        if (ImGui::MenuItem(tr("Group into a folder"), keysOf("Group into a folder").c_str())) groupSelected();
         if (menuItem(kIconCut, tr("Cut"), keysOf("Cut").c_str())) copySelected(true);
         if (menuItem(kIconCopy, tr("Copy"), keysOf("Copy").c_str())) copySelected(false);
         if (menuItem(kIconPaste, tr("Paste"), keysOf("Paste").c_str())) paste();
@@ -863,6 +885,10 @@ void App::drawTreeNode(const Entity& e) {
         ImGui::EndPopup();
     }
     const u32 id = e.id; // e may move when the list changes below
+    if (m_renaming == id) {
+        const f32 x = rowMinAt.x + ImGui::GetTreeNodeToLabelSpacing() + (glyph ? ImGui::GetFontSize() + ImGui::GetStyle().ItemInnerSpacing.x * 0.5f : 0.0f);
+        if (renameField({x, rowMinAt.y}, rowMaxAt.x)) finishRename(id);
+    }
     if (open && hasChildren) {
         for (size_t i = 0; i < m_scene.entities.size(); ++i)
             if (m_scene.entities[i].parent == id) drawTreeNode(m_scene.entities[i]);
@@ -968,6 +994,7 @@ void App::drawViewMode() {
                           {.iconFont = iconFont, .detail = tr("Move, rotate and scale in steps while dragging. Hold Ctrl for the opposite"), .active = !iconFont && m_alwaysSnap}))
         m_shell.commands.run("Always snap");
     ImGui::PopStyleVar();
+    drawViewTools();
     if (ImGui::BeginPopup("##viewModes")) {
         viewModeItems();
         ImGui::Separator();

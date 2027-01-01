@@ -1,5 +1,8 @@
-// MkRender window: the navigation mesh in the view and [View] > Bake navmesh, which runs the game's own headless program.
+// MkRender window: the navigation mesh in the view and [View] > Bake navmesh, which runs the game's own headless program, or the engine's
+// mealkit_navbake while the game isn't built.
 #include "AppShared.h"
+
+#include <mkcontract/Project.h>
 
 namespace mkrender::tool {
 
@@ -16,17 +19,24 @@ void App::bakeNavMesh() {
         say(trn("Save the scene first: the navigation mesh is baked from the saved files"));
         return;
     }
-    const std::string program = headlessProgram(m_project, m_info.name);
-    if (program.empty()) {
-        say(trn("No %s_headless to bake with: build the project's Release first (MkEditor does with [Scene] > Bake Navigation Mesh)"),
-            m_info.name.c_str());
-        return;
+    std::string program = headlessProgram(m_project, m_info.name);
+    m_navByGame = !program.empty();
+    if (!m_navByGame) { // the engine's own program makes the collision every new project has, from the scene alone
+        const std::string engine = mkcontract::projectEngine(m_info);
+        program = engineNavBaker(engine);
+        if (program.empty()) {
+            if (engine.empty()) say(trn("Can't bake: the project's engine folder is missing (the engine line of mealkit.project)"));
+            else say(trn("Can't bake: this project's engine has no mealkit_navbake yet. Update the engine, or build the game's Release"));
+            return;
+        }
     }
     const std::string scene = "assets/" + relative;
-    // --project: the program otherwise takes the folder it was built from, which need not be the one open here
-    const char* args[] = {program.c_str(), "--project", m_project.c_str(), "--bake-navmesh", "--scene", scene.c_str(), nullptr};
+    // --project: the game's program otherwise takes the folder it was built from, which need not be the one open here
+    std::vector<const char*> args = {program.c_str(), "--project", m_project.c_str(), "--scene", scene.c_str()};
+    if (m_navByGame) args.push_back("--bake-navmesh");
+    args.push_back(nullptr);
     const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(args));
+    SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, const_cast<char**>(args.data()));
     SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, m_project.c_str());
     SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
     SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
@@ -50,7 +60,11 @@ void App::pollNavBake() {
     m_navProcess = nullptr;
     const NavBakeResult result = navBakeResult(m_navOutput, code);
     if (result.ok) {
-        say(trn("Navigation mesh baked: %u polygons"), result.polygons);
+        if (!m_navByGame) // before the result, which the log then ends with
+            log("Baked from the scene's solid objects, tilemaps and terrains. For walls the game's code adds, build its Release and bake again.");
+        if (m_navByGame) say(trn("Navigation mesh baked: %u polygons"), result.polygons);
+        else if (result.without.empty()) say(trn("Navigation mesh baked: %u polygons, from the scene without the game's code"), result.polygons);
+        else say(trn("Navigation mesh baked: %u polygons. Missing, if the game's code makes them solid: %s"), result.polygons, result.without.c_str());
         m_showNavMesh = true; // shows what was baked
     } else {
         log(m_navOutput);

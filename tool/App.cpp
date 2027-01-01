@@ -1,5 +1,6 @@
 // MkRender window: setup, scene files, undo, selection, view state, preferences, camera, picking, terrain brush.
 #include "AppShared.h"
+#include "AssetImport.h"
 #include "AssetOps.h"
 #include <stb_image.h>
 
@@ -211,6 +212,7 @@ bool App::loadScenePath(const std::string& path) {
     m_externalChange = false;
     m_warnings = warnings;
     m_selected = 0;
+    m_selection.clear(); // else the same numbers stay selected in another scene
     m_pinned.clear();
     m_selectionHistory.clear();
     m_autosaveAt = m_time + m_autosaveMinutes * 60.0;
@@ -276,6 +278,7 @@ bool App::save() {
     addRecent(m_path);
     saveViewState();
     say(trn("Saved %s"), m_path.c_str());
+    if (!m_assets.assetsDir().empty()) updateSceneHolders(m_assets.relative(m_path));
     return true;
 }
 
@@ -331,6 +334,7 @@ void App::reloadKinds() {
     std::string error;
     if (m_kindsTime != std::filesystem::file_time_type{} && loadKinds(path, error)) {
         m_kindsLoaded = true;
+        m_noGroupKind = addGroupKind();
         size_t game = 0;
         for (const KindInfo& k : kinds()) game += k.game ? 1 : 0;
         say(trn("Object kinds: %u (%u from the game) from %s"), static_cast<unsigned>(kinds().size()), static_cast<unsigned>(game), path.c_str());
@@ -338,7 +342,7 @@ void App::reloadKinds() {
     }
     if (!error.empty()) say(trn("Object kinds: %s"), error.c_str());
     resetKinds();
-    m_kindsLoaded = false;
+    m_kindsLoaded = m_noGroupKind = false;
 }
 
 void App::checkExternalChange() {
@@ -375,18 +379,25 @@ void App::openPending() {
     if (!path.empty()) guarded(Pending::OpenPath, path); // "project:<folder>" or a file
 }
 
-// A file from the file manager or another tool: an asset of this project goes into the scene where it was let go, anything else is opened
+// A file from the file manager or another tool: an asset of this project goes into the scene where it was let go, one from elsewhere
+// is imported, anything else is opened
 void App::dropFile(const std::string& file, f32 x, f32 y) {
     const std::string path = utf8Of(pathOf(file).lexically_normal()), dir = m_assets.assetsDir().empty() ? std::string() : mkcontract::normalizeDirectory(m_assets.assetsDir());
     std::string asset = !dir.empty() && path.size() > dir.size() + 1 && mkcontract::sameDirectory(path.substr(0, dir.size()), dir) ? path.substr(dir.size() + 1) : std::string();
     std::replace(asset.begin(), asset.end(), '\\', '/');
-    if (asset.empty() || showStart() || !mkkit::hasExtension(asset, {".glb", ".prefab", ".png"})) {
-        setPending(file);
-        return;
-    }
+    const bool overView = x >= m_uiX && x < m_uiX + m_uiW && y >= m_uiY && y < m_uiY + m_uiH;
     Vec3 at = m_pivot;
     groundPoint(x, y, at);
-    placeAsset(asset, at);
+    if (!asset.empty() && !showStart() && mkkit::hasExtension(asset, {".glb", ".gltf", ".prefab", ".png"})) {
+        placeAsset(asset, at);
+        return;
+    }
+    // From elsewhere into an open project: copied in as an asset (over the view it is placed too). To only look at a model: File > Open scene
+    if (asset.empty() && !showStart() && !dir.empty() && assetimport::importable(path)) {
+        queueImport(path, assetFolderAt(x, y), overView ? &at : nullptr);
+        return;
+    }
+    setPending(file);
 }
 
 // Runs now when nothing is edited, else drawSaveDialog asks first
@@ -951,7 +962,7 @@ void App::select(u32 id) {
 
 void App::frameSelected() {
     const Entity* e = m_scene.find(m_selected);
-    if (!e) return;
+    if (!e || (e->is(kKindGroup) && frameGroup(e->id))) return;
     const Transform t = worldTransform(m_scene, *e);
     Vec3 lo, hi;
     const bool shape = entityBounds(*e, lo, hi);
@@ -1357,6 +1368,11 @@ bool App::brushInput(bool free) {
         m_brushStroke = false;
         return false;
     }
+    if (!m_brushStroke && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        m_brushOn = false;
+        return false;
+    }
     Entity& e = *m_scene.find(m_selected);
     ImGuiIO& io = ImGui::GetIO();
     Vec3 eye, dir;
@@ -1554,6 +1570,55 @@ bool App::brushInput(bool free) {
     return m_brushStroke || m_brushHit;
 }
 
+// The terrain's layers as pictures of their materials, with the materials' names; a click picks the one to paint
+void App::drawLayerSwatches(const std::string& model, int count) {
+    const ModelEntry* m = model.empty() ? nullptr : &m_assets.model(model);
+    const f32 side = ImGui::GetFontSize() * 4.0f, line = ImGui::GetTextLineHeight();
+    for (int i = 0; i < count; ++i) {
+        const size_t n = static_cast<size_t>(i);
+        const std::string name = m && n < m->materialNames.size() ? m->materialNames[n] : std::string();
+        const std::string label = name.empty() ? trf("Layer %d", i + 1) : name;
+        if (i) form::sameLineIfFits(side);
+        ImGui::PushID(i);
+        const ImVec2 at = ImGui::GetCursorScreenPos(), end{at.x + side, at.y + side};
+        if (ImGui::Selectable("##layer", m_paintLayer == i, 0, {side, side + line})) m_paintLayer = i;
+        ImGui::SetItemTooltip("%s", trf("Layer %d: %s", i + 1, name.empty() ? "-" : name.c_str()).c_str());
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const u64 picture = name.empty() ? 0 : thumbnail(model + "#" + name);
+        const ImVec2 lo{at.x + 3.0f, at.y + 3.0f}, hi{end.x - 3.0f, end.y - 3.0f};
+        if (picture) {
+            draw->AddImage(ImTextureRef(static_cast<ImTextureID>(picture)), lo, hi);
+        } else { // until it is drawn, or without a name: the material's color
+            f32 c[3] = {0.5f, 0.5f, 0.5f};
+            if (m && n < m->materialData.size())
+                for (int k = 0; k < 3; ++k) c[k] = std::pow(std::clamp(m->materialData[n].baseColor[k], 0.0f, 1.0f), 1.0f / 2.2f);
+            draw->AddRectFilled(lo, hi, ImGui::ColorConvertFloat4ToU32({c[0], c[1], c[2], 1.0f}), 4.0f);
+        }
+        if (m_paintLayer == i) draw->AddRect(at, {end.x, end.y}, ImGui::GetColorU32(mkkit::accent()), 4.0f, 0, 2.0f);
+        draw->PushClipRect({at.x, end.y}, {end.x, end.y + line}, true);
+        draw->AddText({at.x + 2.0f, end.y}, ImGui::GetColorU32(ImGuiCol_Text), label.c_str());
+        draw->PopClipRect();
+        ImGui::PopID();
+    }
+}
+
+// A tool of the brush: its icon with its short name under it
+bool App::toolTile(const char* glyph, const char* name, const char* label, const char* about, f32 width, bool on) {
+    const f32 line = ImGui::GetTextLineHeight(), pad = ImGui::GetStyle().FramePadding.y;
+    const ImVec2 at = ImGui::GetCursorScreenPos(), size{width, line * (iconFont ? 2.0f : 1.0f) + pad * 3.0f};
+    ImGui::PushID(name);
+    ImGui::PushStyleColor(ImGuiCol_Button, on ? ImGui::ColorConvertU32ToFloat4(ImGui::GetColorU32(ImGuiCol_Header)) : ImVec4(0, 0, 0, 0));
+    const bool clicked = ImGui::Button("##tool", size);
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+    ImGui::SetItemTooltip("%s\n%s", name, about);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImU32 color = ImGui::GetColorU32(on ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+    if (iconFont) draw->AddText({at.x + (width - ImGui::CalcTextSize(glyph).x) * 0.5f, at.y + pad}, color, glyph);
+    draw->AddText({at.x + (width - ImGui::CalcTextSize(label).x) * 0.5f, at.y + size.y - line - pad}, color, label);
+    return clicked;
+}
+
 void App::drawBrushInspector(Entity& e) {
     const bool terrain = e.is(kKindTerrain);
     form::section(terrain ? tr("Terrain brush") : tr("Scatter brush"));
@@ -1584,13 +1649,7 @@ void App::drawBrushInspector(Entity& e) {
     } else {
         ImGui::TextDisabled(tr("%zu instances"), m_assets.scatter(path).items.size());
     }
-    checkbox(tr("Brush (B)"), &m_brushOn);
-    ImGui::SetItemTooltip("%s", terrain ? (m_brush == kBrushPaintLayer ? tr("Left drag paints the layer (Shift paints layer 1 back); slopes and low ground add rock and wet mud by themselves")
-                                           : m_brush == kBrushHole ? tr("Left drag cuts a hole (Shift fills it); Ctrl+Z undoes a stroke")
-                                                                      : tr("Left drag paints; Flatten keeps the height under the stroke start; Ctrl+Z undoes a stroke"))
-                                        : tr("Left drag paints onto terrain and floors (Shift erases); density and sizes are fields below"));
     if (!terrain) {
-        ImGui::SameLine();
         if (iconButton(kIconDelete, tr("Clear instances"), tr("Removes every instance of this file; Ctrl+Z brings them back")) && !m_assets.scatter(path).items.empty()) {
             if (m_edit.session()) {
                 sendBrushBase(path, 't');
@@ -1606,26 +1665,49 @@ void App::drawBrushInspector(Entity& e) {
             }
         }
     }
-    ImGui::BeginDisabled(!m_brushOn);
-    const auto radioWidth = [](const char* name) { return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(name).x; };
+    // A click on a tool paints with it; a second click or Esc puts it down (B picks the last one up again)
+    const auto hint = terrain ? (m_brush == kBrushPaintLayer ? tr("Left drag paints the layer (Shift paints layer 1 back); slopes and low ground add rock and wet mud by themselves")
+                                 : m_brush == kBrushHole     ? tr("Left drag cuts a hole (Shift fills it); Ctrl+Z undoes a stroke")
+                                                             : tr("Left drag paints; Flatten keeps the height under the stroke start; Ctrl+Z undoes a stroke"))
+                              : tr("Left drag paints onto terrain and floors (Shift erases); density and sizes are fields below");
     if (terrain) {
-        const struct { const char *glyph, *name, *about; } brushes[] = {
-            {kIconUp, tr("Raise"), tr("Lifts the ground under the brush")},
-            {kIconDown, tr("Lower"), tr("Digs into the ground")},
-            {kIconFlatten, tr("Flatten"), tr("Levels the ground to the height where the stroke starts")},
-            {kIconSmooth, tr("Smooth"), tr("Evens out steps and spikes")},
-            {kIconNoise, tr("Noise"), tr("Adds small random bumps")},
-            {kIconPaint, tr("Paint layer"), tr("Paints one of the material layers; Shift paints layer 1 back")},
-            {kIconErode, tr("Erode"), tr("Rain wears slopes into gullies and leaves the soil lower down")},
-            {kIconStamp, tr("Stamp"), tr("A click adds a whole shape; Shift turns it upside down")},
-            {kIconHole, tr("Hole"), tr("Cuts a hole through the ground, for caves and tunnels; Shift fills it again")}};
+        const struct { const char *glyph, *name, *label, *about; } brushes[] = {
+            {kIconUp, tr("Raise"), tr("Raise"), tr("Lifts the ground under the brush")},
+            {kIconDown, tr("Lower"), tr("Lower"), tr("Digs into the ground")},
+            {kIconFlatten, tr("Flatten"), tr("Flatten"), tr("Levels the ground to the height where the stroke starts")},
+            {kIconSmooth, tr("Smooth"), tr("Smooth"), tr("Evens out steps and spikes")},
+            {kIconNoise, tr("Noise"), tr("Noise"), tr("Adds small random bumps")},
+            {kIconPaint, tr("Paint layer"), tr("Paint"), tr("Paints one of the material layers; Shift paints layer 1 back")},
+            {kIconErode, tr("Erode"), tr("Erode"), tr("Rain wears slopes into gullies and leaves the soil lower down")},
+            {kIconStamp, tr("Stamp"), tr("Stamp"), tr("A click adds a whole shape; Shift turns it upside down")},
+            {kIconHole, tr("Hole"), tr("Hole"), tr("Cuts a hole through the ground, for caves and tunnels; Shift fills it again")}};
+        f32 cell = 0.0f;
+        for (const auto& b : brushes) cell = std::max(cell, ImGui::CalcTextSize(b.label).x);
+        cell += ImGui::GetStyle().FramePadding.x * 2.0f;
         for (int i = 0; i < 9; ++i) {
-            if (i) form::sameLineIfFits(ImGui::GetFrameHeight());
-            if (iconButton(brushes[i].glyph, brushes[i].name, brushes[i].about, m_brush == i)) m_brush = i;
+            if (i) form::sameLineIfFits(cell);
+            if (toolTile(brushes[i].glyph, brushes[i].name, brushes[i].label, brushes[i].about, cell, m_brushOn && m_brush == i)) {
+                m_brushOn = !(m_brushOn && m_brush == i);
+                m_brush = i;
+            }
         }
-        form::sameLineIfFits(ImGui::CalcTextSize(brushes[m_brush].name).x); // the picked one in words
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(brushes[m_brush].name);
+    } else {
+        const f32 cell = std::max(ImGui::CalcTextSize(tr("Paint")).x, ImGui::CalcTextSize(tr("Erase")).x) + ImGui::GetStyle().FramePadding.x * 4.0f;
+        for (const bool erase : {false, true}) {
+            if (erase) ImGui::SameLine();
+            const bool on = m_brushOn && m_scatterErase == erase;
+            if (toolTile(erase ? kIconClear : kIconPaint, erase ? tr("Erase") : tr("Paint"), erase ? tr("Erase") : tr("Paint"),
+                         erase ? tr("Drag removes instances; Shift does it while painting") : tr("Drag adds instances"), cell, on)) {
+                m_brushOn = !on;
+                m_scatterErase = erase;
+            }
+        }
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", m_brushOn ? hint : tr("Pick a tool to paint (B). Esc puts it down."));
+    ImGui::PopStyleColor();
+    if (!m_brushOn) return;
+    if (terrain) {
         if (m_brush == kBrushStamp) drawStampSettings();
         if (m_brush == kBrushPaintLayer) {
             std::string splat = e.field("splatmap");
@@ -1637,17 +1719,12 @@ void App::drawBrushInspector(Entity& e) {
                     m_assets.createSplatmap(made, flatSplatmap(256));
                 }
             } else {
-                const char* layers[] = {tr("Layer 1"), tr("Layer 2"), tr("Layer 3"), tr("Layer 4"),
-                                        tr("Layer 5"), tr("Layer 6"), tr("Layer 7"), tr("Layer 8")};
                 // Layers 5..8: a layer material with more than four materials, and their own weights
                 const std::string model = e.field("layers"), splat2 = e.field("splatmap2");
                 const int materials = model.empty() ? 0 : static_cast<int>(m_assets.model(model).baseTextures.size());
                 const int count = splat2.empty() ? 4 : std::clamp(materials, 4, 8);
                 m_paintLayer = std::min(m_paintLayer, count - 1);
-                for (int i = 0; i < count; ++i) {
-                    if (i) form::sameLineIfFits(radioWidth(layers[i]));
-                    if (radioButton(layers[i], m_paintLayer == i)) m_paintLayer = i;
-                }
+                drawLayerSwatches(model, count);
                 const Splatmap* first = m_assets.splatmap(splat);
                 if (splat2.empty() && materials > 4 && first) {
                     const std::string made = "terrain/" + sceneStem() + "_" + std::to_string(e.id) + "_splat2.png";
@@ -1667,13 +1744,6 @@ void App::drawBrushInspector(Entity& e) {
                     ImGui::TextColored(mkkit::warning(), "%s", tr("The layer materials have no color texture, so the layers look white."));
             }
         }
-    } else {
-        if (iconButton(kIconPaint, tr("Paint"), tr("Drag adds instances"), !m_scatterErase)) m_scatterErase = false;
-        ImGui::SameLine();
-        if (iconButton(kIconClear, tr("Erase"), tr("Drag removes instances; Shift does it while painting"), m_scatterErase)) m_scatterErase = true;
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(m_scatterErase ? tr("Erase") : tr("Paint"));
     }
     row(tr("Radius (m)"));
     form::slider("##bradius", &m_brushRadius, 0.5f, 64.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
@@ -1682,7 +1752,6 @@ void App::drawBrushInspector(Entity& e) {
         form::slider("##bstrength", &m_brushStrength, 0.01f, 1.0f, "%.2f");
     }
     if (!terrain) drawScatterLimits();
-    ImGui::EndDisabled();
 }
 
 // ---------------------------------------------------------------- Editor link

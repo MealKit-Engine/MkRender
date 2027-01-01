@@ -361,11 +361,35 @@ private:
     void prefabMenuItems(const Entity& e);
     bool m_linkSaved = true; // "Save selection as prefab" links the selection to it
 
+    // Bringing outside files into assets (AppImport.cpp, AssetImport.h)
+    void openImportDialog();
+    void queueImport(const std::string& file, const std::string& folder, const Vec3* place); // place: put into the scene there
+    void finishImport(bool keepBoth);
+    void drawImportDialog();
+    std::string assetFolderAt(f32 x, f32 y) const;
+    struct Incoming {
+        std::string file, folder;
+        bool place = false;
+        Vec3 at;
+    };
+    std::deque<Incoming> m_incoming;
+    std::vector<std::pair<ImVec4, std::string>> m_folderRects; // of the Assets window this frame: min x/y, max x/y, folder
+    std::string m_importName; // what the question is about
+    mkkit::FileDialog m_importDialog;
+
     // Assets
     void drawAssets();
     void placeAsset(const std::string& path, Vec3 at);
     void findUses(const std::string& path);
     void savePrefab(const std::string& name);
+
+    // ---- Scenes placed in the scene (AppSubScene.cpp, SubScene.h)
+    bool canPlaceScene(const std::string& file);       // false with a notice: one of them would hold itself
+    void openPlacedScene(const std::string& file);     // to change it on its own
+    void updateSceneHolders(const std::string& file);  // the file was written: the scenes and prefabs that hold it follow
+    u32 pickWhole(u32 hit) const;                      // a click in the view takes a placed scene first, and inside the one selected its object
+    bool frameGroup(u32 id);                           // false: there is nothing under it
+    bool m_noGroupKind = false;                        // the project's engine is from before `group` objects
     bool groundPoint(f32 mouseX, f32 mouseY, Vec3& out); // under the mouse: an object's surface or the y = 0 floor
     // Image, grid and cell a sprite object shows: its own fields, or its flipbook clip's frame at the view time (a clip replaces them)
     struct SpriteSheet {
@@ -379,6 +403,8 @@ private:
 
     // Screen
     void layoutDocks(unsigned dockspace);
+    void pickFrontTabs(); // of a new layout, once its windows are there
+    int m_frontTabs = 0;
     void drawMenu();
 public:
     // Commands: menus, shortcuts, palette and the shortcuts window (engine docs/TOOL_DESIGN.md section 4 "Commands")
@@ -397,6 +423,16 @@ private:
     void drawLanguageButton();
     void drawHierarchy();
     void drawTreeNode(const Entity& e);
+    // Renaming in place, folders and sibling order (AppHierarchy.cpp)
+    void startRename(u32 id);
+    void startFolderRename(const std::string& folder);
+    bool renameField(ImVec2 at, f32 right);
+    void finishRename(u32 id);
+    void finishFolderRename(const std::string& folder);
+    void groupSelected();
+    void dropBeside(u32 id, u32 target, bool after);
+    void acceptRowDrop(u32 target);
+    bool m_renameFocus = false;
     void treeRowStripe();           // before each hierarchy row: every other one gets a faint band
     void treeRowMark(bool hovered); // after a row: outlined when its object is under the mouse in the view
     void treeLeafLine();            // after a leaf row under a node: its connecting line reaches over the empty arrow space
@@ -406,6 +442,7 @@ private:
     int m_treeRow = 0; // rows drawn so far this frame, for the stripes
     void drawInspector();
     void drawFields(Entity& e);
+    void drawKnownFields(Entity& e, std::set<std::string>& shown);
     void drawManyInspector();
     std::vector<Vec3> m_manyEuler; // rotations of the selected objects while they are dragged there
     bool m_manyTurning = false;
@@ -511,6 +548,7 @@ private:
     std::vector<SystemInfo> m_systems;
     std::string m_composeProject, m_composeEdit, m_composeEditId; // the project they are of; text being typed and its widget
     void drawStats();
+    void drawLog();
     // Shader Costs (AppShaderCost.cpp): what each surface shader of the project adds, against the project's budgets
     void drawShaderCosts();
     void checkShaderCosts(); // reads the shaders again
@@ -576,11 +614,12 @@ private:
     std::vector<std::pair<std::string, std::string>> m_importUndo; // model and the file's text before each change
     // Navigation mesh (AppNavMesh.cpp, NavMeshFile.h)
     bool navBaking() const;
-    void bakeNavMesh();   // starts the project's <name>_headless --bake-navmesh
+    void bakeNavMesh();   // starts the project's <name>_headless --bake-navmesh, or the engine's mealkit_navbake
     void pollNavBake();   // once a frame
     void cancelNavBake(); // also at shutdown
     void drawNavMesh(ImDrawList* dl);
     bool m_showNavMesh = false;
+    bool m_navByGame = false; // the running bake has the game's code
     SDL_Process* m_navProcess = nullptr;
     std::string m_navOutput, m_navFile; // what the bake printed; the .navmesh that was read
     std::filesystem::file_time_type m_navTime{};
@@ -624,6 +663,8 @@ private:
     bool brushActive() const;
     bool brushInput(bool free); // true: the mouse belongs to the brush this frame
     void drawBrushInspector(Entity& e);
+    void drawLayerSwatches(const std::string& model, int count);
+    bool toolTile(const char* glyph, const char* name, const char* label, const char* about, f32 width, bool on);
     void drawBrushOutline(const Heightmap* map, Vec3 center, Vec3 size, u32 color);
     // AppTerrain.cpp
     SampleRect terrainBrushStep(Heightmap& map, const Transform& w, f32 dt); // the picked height brush, one update
@@ -805,7 +846,8 @@ private:
     Vec3 m_euler; // degrees, kept while the rotation is edited (no jumps from quaternion round trips)
     char m_filter[64] = {};
     char m_newField[64] = {};
-    u32 m_renaming = 0;
+    u32 m_renaming = 0;   // the object whose name is being typed in the Hierarchy
+    std::string m_folderRenaming;
     char m_rename[128] = {};
 
     // Camera (orbit around a pivot)
@@ -861,6 +903,14 @@ private:
     // thumbnails, look dev, probe bakes and the grading capture always draw lit. A pill at the viewport's top left picks one
     DebugView m_debugView = DebugView::None;
     void drawViewMode();
+    // The toolbar beside the view mode pill and the Play buttons (AppToolbar.cpp)
+    void drawViewTools();
+    void drawPlayButtons();
+    void playPressed(); // plays in the running editor, or starts MkEditor on the project and plays when it is ready
+    void stopPressed();
+    void checkPlayStart();
+    f64 m_playStart = -1.0; // when Play started an editor; -1: none is awaited
+    f32 m_toolsRight = 0.0f;
     bool viewModeItems(); // the seven choices, as menu items (View menu and the pill); true when one was picked
     std::vector<PointLight> m_lights;
     std::vector<GiVolume> m_giVolumes;

@@ -31,7 +31,6 @@ What the scene editor and the renderer still lack next to the Unreal and Unity l
 - [ ] **RD8. Baking**: lightmaps and ambient occlusion (row first: AO is baked in Blender now), each with progress and cancel.
   - 2026-12-31: ambient occlusion baking stays in Blender for now (the coordinator's pick, can change later). No baking in MkRender and no lightmaps.
 - [ ] **RD9. Blockout** (decided): the blockout boxes exported to Blender. No mesh editing and no cut-outs: modeling belongs to Blender (criterion 4).
-- [ ] **RD10. Large scenes and teams**: scenes made of sub-scenes (done: merging two people's changes, `--merge`; a view of what differs between two versions, Compare Versions, 0.56.0).
 - [ ] **RD11. Measuring and capture**: a shader cost view, a RenderDoc capture button, a turntable as one video file (it writes pictures now).
 - [ ] **RD12. Renderer and automation**: recovery from a lost device (the window still closes; unsaved work is kept first), texture streaming, a temporal upscaler (row first; EASU is in the engine's "Opt-in rendering features", HDR output is G21); scene edits from the command line for scripts and agents (engine ROADMAP MCP2).
 
@@ -43,10 +42,10 @@ The user asked for MkRender to reach a commercial engine's level in three stages
 - [ ] **Editor**: import settings (RD6); attach points saved (RD7, row first); more than 4 terrain layers (done: up to 8 with a second splat map, 0.52.0; compiled, not tested).
 - [x] **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling (edge and temporal, 0.43.0), probe blending (0.43.0).
 - Reached when: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done.
-- 2026-12-31: the level was made by hand and is kept as samples/level with the picture test mkrender_level_picture. All but the navmesh could be made in MkRender alone: baking it needs the game's built Release (MkEditor, Scene > Bake Navigation Mesh).
+- 2026-12-31: the level was made by hand and is kept as samples/level with the picture test mkrender_level_picture. All but the navmesh could be made in MkRender alone. 2027-01-01: the navmesh too, with an engine that has `mealkit_navbake`.
 
 ### Stage 2: Unity level
-- [ ] **Editor**: scenes made of sub-scenes (RD10); pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8: not now, AO stays in Blender).
+- [ ] **Editor**: pinned and multiple inspectors (section 4, item 10); material instances and a material library (RD6); lightmaps and ambient occlusion baking (RD8: not now, AO stays in Blender).
 - [x] **Graphics**: area lights, global illumination (probe volumes, one box at a time), occlusion culling (occluder boxes placed by hand). All placed as scene objects; compiled, final tests still to run.
 - Reached when: two people's edits to one scene merge without editing the file by hand; a scene of 10,000 objects holds 60 frames a second in the view on a mid-range graphics card (measured on Windows); and the lines above are done.
 

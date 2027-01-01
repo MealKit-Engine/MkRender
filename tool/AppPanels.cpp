@@ -1,5 +1,6 @@
 // MkRender window: Hierarchy, Inspector, Composition, Environment, Stats, viewport overlay.
 #include "AppShared.h"
+#include "SubScene.h"
 #include "RenderDoc.h"
 
 #include "CollisionShape.h"
@@ -88,8 +89,18 @@ void App::drawHierarchy() {
                     if (!e.parent && !e.folder.empty()) folders.insert(e.folder);
                 for (const std::string& folder : folders) {
                     treeRowStripe();
-                    const bool open =
-                        ImGui::TreeNodeEx(folder.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DrawLinesToNodes, "[%s]", folder.c_str());
+                    // A new folder and the selection's are open
+                    if (m_folderRenaming == folder) ImGui::SetNextItemOpen(true);
+                    const bool renaming = m_folderRenaming == folder;
+                    const bool open = ImGui::TreeNodeEx(folder.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DrawLinesToNodes, "[%s]",
+                                                        renaming ? "" : folder.c_str());
+                    const ImVec2 folderMin = ImGui::GetItemRectMin(), folderMax = ImGui::GetItemRectMax();
+                    bool ungroup = false, rename = false;
+                    if (ImGui::BeginPopupContextItem()) {
+                        rename = ImGui::MenuItem(tr("Rename"));
+                        ungroup = ImGui::MenuItem(tr("Ungroup"));
+                        ImGui::EndPopup();
+                    }
                     bool holdsHover = false; // closed, with the object under the mouse in the view inside
                     if (!open)
                         for (const Entity& e : m_scene.entities)
@@ -103,6 +114,14 @@ void App::drawHierarchy() {
                         }
                         ImGui::EndDragDropTarget();
                     }
+                    if (rename) startFolderRename(folder);
+                    if (ungroup) {
+                        std::vector<u32> inside;
+                        for (const Entity& e : m_scene.entities)
+                            if (!e.parent && e.folder == folder) inside.push_back(e.id);
+                        for (const u32 id : inside) m_edit.setFolder(id, {});
+                    }
+                    if (renaming && renameField({folderMin.x + ImGui::GetTreeNodeToLabelSpacing(), folderMin.y}, folderMax.x)) finishFolderRename(folder);
                     if (open) {
                         for (size_t i = 0; i < m_scene.entities.size(); ++i)
                             if (!m_scene.entities[i].parent && m_scene.entities[i].folder == folder) drawTreeNode(m_scene.entities[i]);
@@ -244,8 +263,11 @@ void App::drawMaterialPicker(Entity& e, const std::string& model) {
 void App::drawFields(Entity& e) {
     int remove = -1;
     const float removeWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
+    std::set<std::string> shown; // drawn with their names above (AppFields.cpp)
+    drawKnownFields(e, shown);
     for (size_t i = 0; i < e.fields.size(); ++i) {
         auto& [key, value] = e.fields[i];
+        if (shown.count(key)) continue;
         ImGui::PushID(static_cast<int>(i));
         const KindField* kf = findKindField(e.kind, key);
         if (kf && !kf->readOnly && kf->hint.find("pick=list:flow.from") != std::string::npos) {
@@ -285,6 +307,7 @@ void App::drawFields(Entity& e) {
             for (const KindField& f : k->fields)
                 if (std::none_of(e.fields.begin(), e.fields.end(), [&](const auto& l) { return l.first == f.path; })) e.fields.push_back({f.path, f.value});
     }
+    if (!form::foldSection(tr("Advanced"), tr("add a field line by name"))) return;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(tr("Add field")).x - ImGui::GetStyle().FramePadding.x * 4);
     ImGui::InputTextWithHint("##newfield", tr("field name"), m_newField, sizeof(m_newField));
     ImGui::SameLine();
@@ -882,8 +905,16 @@ void App::drawStats() {
         if (ImGui::Button(tr("RenderDoc capture"))) renderDocCapture();
         ImGui::EndDisabled();
         if (!renderDocAttached()) ImGui::SetItemTooltip("%s", tr("Start MkRender from RenderDoc to capture a frame"));
-        form::section(tr("Log"));
-        if (ImGui::BeginChild("log", {0, 0}, ImGuiChildFlags_Borders)) {
+    }
+    ImGui::End();
+}
+
+void App::drawLog() {
+    m_shell.dock.firstBeside("Stats"); // in layouts saved before it was a panel of its own
+    bool* open = m_shell.dock.panel("Log");
+    if (!open) return;
+    if (ImGui::Begin(panelTitle(kIconInfo, "Log").c_str(), open, ImGuiWindowFlags_NoFocusOnAppearing)) {
+        if (ImGui::BeginChild("log")) {
             ImGui::PushTextWrapPos(0.0f);
             for (const std::string& w : m_warnings) ImGui::TextColored(mkkit::warning(), "%s", w.c_str());
             for (const std::string& line : m_log) ImGui::TextUnformatted(line.c_str());
@@ -932,7 +963,19 @@ void App::drawOverlay() {
             }
         }
     if (m_showNavMesh) drawNavMesh(dl);
-    if (m_showGrid) { // lines on y = 0 around the pivot, every grid step, brighter every 10
+    // While the ground is being brushed nothing lies over it: no grid, and only a faint box
+    const Entity* brushed = brushActive() ? m_scene.find(m_selected) : nullptr;
+    const bool groundBrush = brushed && brushed->is(kKindTerrain);
+    if (m_showGrid && !groundBrush) { // lines on y = 0 around the pivot, every grid step, brighter every 10
+        // Over a terrain the lines are faint: they would wash out its layers
+        std::vector<std::pair<Vec3, Vec3>> ground; // x/z boxes
+        if (!m_view2d)
+            for (const Entity& e : m_scene.entities)
+                if (e.is(kKindTerrain) && !isHidden(e)) {
+                    const Transform w = worldTransform(m_scene, e);
+                    const Vec3 half{std::fabs(w.scale.x) * 0.5f, 0.0f, std::fabs(w.scale.z) * 0.5f};
+                    ground.emplace_back(w.position - half, w.position + half);
+                }
         const f32 step = std::max(m_gridStep, 0.01f) * (m_distance > 400.0f * m_gridStep ? 10.0f : 1.0f);
         const int half = 40;
         // 3D: the y = 0 floor; 2D: the z = 0 plane the game plays on (second coordinate is y)
@@ -943,13 +986,18 @@ void App::drawOverlay() {
             for (int axis = 0; axis < 2; ++axis) {
                 const bool major = std::llround(((axis ? cx : cz) + o) / step) % 10 == 0;
                 const ImU32 c = major ? IM_COL32(255, 255, 255, 50) : IM_COL32(255, 255, 255, 22);
-                const int segments = 8;
+                const int segments = ground.empty() ? 8 : 40;
                 for (int s = 0; s < segments; ++s) {
                     const f32 t0 = -half * step + 2.0f * half * step * s / segments, t1 = -half * step + 2.0f * half * step * (s + 1) / segments;
                     const Vec3 a = axis ? at(cx + o, cz + t0) : at(cx + t0, cz + o);
                     const Vec3 b = axis ? at(cx + o, cz + t1) : at(cx + t1, cz + o);
                     f32 ax, ay, bx, by;
-                    if (project(a, ax, ay) && project(b, bx, by)) dl->AddLine({ax, ay}, {bx, by}, c, 1.0f);
+                    const Vec3 mid = (a + b) * 0.5f;
+                    const bool overGround = std::ranges::any_of(ground, [&](const auto& box) {
+                        return mid.x > box.first.x && mid.x < box.second.x && mid.z > box.first.z && mid.z < box.second.z;
+                    });
+                    const ImU32 color = overGround ? (c & ~IM_COL32_A_MASK) | (((c >> IM_COL32_A_SHIFT) / 4) << IM_COL32_A_SHIFT) : c;
+                    if (project(a, ax, ay) && project(b, bx, by)) dl->AddLine({ax, ay}, {bx, by}, color, 1.0f);
                 }
             }
         }
@@ -1042,6 +1090,11 @@ void App::drawOverlay() {
             } else if (e.is(kKindCamera)) color = IM_COL32(150, 220, 150, 240), glyph = "C";
             else if (e.is(kKindScatter)) color = IM_COL32(120, 200, 120, 200), glyph = "#";
             else if (e.is(kKindSprite)) color = IM_COL32(220, 160, 240, 220), glyph = "I";
+            else if (e.is(kKindGroup)) {
+                color = IM_COL32(170, 190, 255, 240), glyph = "G";
+                Vec3 lo, hi;
+                if (selected && boundsUnder(m_scene, e.id, lo, hi)) boxLines({}, lo, hi, selectedColor, 1.5f);
+            }
             const f32 r = 9.0f;
             dl->AddCircleFilled({x, y}, r, IM_COL32(20, 20, 24, 200));
             dl->AddCircle({x, y}, r, selected ? selectedColor : color, 0, selected ? 2.5f : 1.5f);
@@ -1053,7 +1106,9 @@ void App::drawOverlay() {
         if (selected) {
             Vec3 lo, hi;
             if (entityBounds(e, lo, hi)) {
-                if (e.is(kKindTerrain)) boxLines({w.position, {}, w.scale}, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, selectedColor, 1.5f);
+                if (e.is(kKindTerrain))
+                    boxLines({w.position, {}, w.scale}, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f}, groundBrush ? IM_COL32(255, 200, 60, 60) : selectedColor,
+                             groundBrush ? 1.0f : 1.5f);
                 else boxLines(w, lo, hi, selectedColor, 1.5f);
             }
         }

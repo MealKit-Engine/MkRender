@@ -32,8 +32,8 @@ void App::pollLink() {
     for (const mkcontract::live::Instance& in : mkcontract::live::findInstances(m_project)) {
         if (in.kind != "editor" || m_linkDead.count(in.pid) || !processAlive(in.pid)) continue; // a crashed editor's file stays behind
         const mkcontract::live::HttpResult r = mkcontract::live::request(in, "GET", "scene/state");
-        if (r.status != 200) { // gone, or an editor without the scene service: not asked again
-            m_linkDead.insert(in.pid);
+        if (r.status != 200) { // gone, or an editor without the scene service: not asked again (one that is still starting is)
+            if (m_playStart < 0.0) m_linkDead.insert(in.pid);
             continue;
         }
         m_editor = in;
@@ -45,8 +45,10 @@ void App::pollLink() {
         break;
     }
     if (m_linkFound != was) say(m_linkFound ? trn("MkEditor found (pid %u): F5 plays the saved scene there") : trn("MkEditor link lost"), static_cast<unsigned>(m_editor.pid));
+    checkPlayStart();
     if (m_linkFound && linkPlayWhenReady && m_linkGame) {
         linkPlayWhenReady = false;
+        m_playStart = -1.0;
         linkPlay(false);
     }
 }
@@ -324,7 +326,7 @@ void App::fill(DrawList& list) {
     }
     if (prepareCapture()) fillScene(list, false, false); // a picture: without the selection highlight
     else addScene(list);
-    if (m_showThumbs || m_showLibrary) prepareThumbnail();
+    if (m_showThumbs || m_showLibrary || (m_brushOn && m_brush == kBrushPaintLayer)) prepareThumbnail();
     prepareSheet();
     prepareLookDev(m_lastDt);
     prepareSideViews();
@@ -672,7 +674,7 @@ void App::addScene(DrawList& list) {
         InstanceData inst;
         inst.color = e.color;
         inst.flags = e.flags & ~kInstanceHighlight;
-        if (isSelected(e.id)) inst.flags |= kInstanceHighlight;
+        if (isSelected(e.id) && !e.is(kKindTerrain)) inst.flags |= kInstanceHighlight; // ground shows its true colors: its box marks it
         if (e.is(kKindTerrain)) {
             const TerrainView& t = m_assets.terrain(e.id, e.field("heightmap"), w.scale, terrainLook(e));
             if (!t.error.empty()) reportProblem("Terrain " + e.name + ": " + t.error);
@@ -822,10 +824,13 @@ void App::frame(f64 dt) {
     drawMaterialLibrary();
     drawMaterialInstance();
     drawStats();
+    drawLog();
+    pickFrontTabs();
     drawShaderCosts();
     if (!viewCovered) {
         drawOverlay();
         drawViewMode();
+        drawPlayButtons();
         drawGizmo();
         drawFieldHandles();
         drawSpotHandle();

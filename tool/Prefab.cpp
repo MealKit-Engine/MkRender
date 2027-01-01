@@ -1,6 +1,7 @@
 #include "Prefab.h"
 
 #include "SceneEdit.h"
+#include "SubScene.h"
 
 #include <algorithm>
 #include <set>
@@ -27,6 +28,7 @@ u32 removedItem(const std::string& name) { return name.rfind(kRemoved, 0) == 0 ?
 
 // What is the instance's own, not the prefab's: how the scene's lists sort it, and where its top objects stand and how they are called
 bool ownKey(const Entity& item, const std::string& key) {
+    if (item.id == kSceneItem) return true; // the group over a placed scene isn't in the file
     if (key == "id" || key == "folder" || key == "layer" || key == "prefab" || key.rfind("override ", 0) == 0) return true;
     if (!item.parent && (key == "position" || key == "rotation" || key == "name" || key == "parent")) return true;
     return item.is(kKindProbe) && key == "field bake"; // the file baked at this place
@@ -71,6 +73,16 @@ std::vector<std::pair<std::string, const std::string*>> differing(const Entity& 
     return out;
 }
 
+// The names of what differs; items: itemsOf e's instance
+std::vector<std::string> differencesIn(const Entity& e, const Scene& prefab, const std::map<u32, u32>& items) {
+    std::vector<std::string> names;
+    const Entity* item = e.prefab ? prefab.find(e.prefab.item) : nullptr;
+    if (!item) return names;
+    const Lines wanted = wantedLines(*item, items);
+    for (const auto& [key, value] : differing(e, *item, wanted, items)) names.push_back(overrideName(key));
+    return names;
+}
+
 Quat inverse(Quat q) { return {-q.x, -q.y, -q.z, q.w}; }
 
 // Where a new top object of the prefab goes: as it stands to another top object in the prefab
@@ -112,12 +124,18 @@ PrefabLibrary::Entry& PrefabLibrary::entry(const std::string& file) {
         e.error = "cannot read " + file;
         return e;
     }
-    if (!readPrefab(std::move(text), e.scene, e.error)) return e;
+    std::vector<std::string> dropped;
+    if (!readSource(file, std::move(text), e.scene, e.error, &dropped)) return e;
+    e.drops = !dropped.empty();
     e.reading = true;
     for (const std::string& inner : prefabsOf(e.scene)) {
         const Entry& held = entry(inner);
         if (held.reading) {
             e.error = file + " holds itself (through " + inner + ")";
+            e.loops = true;
+        } else if (held.loops) {
+            e.error = held.error;
+            e.loops = true;
         } else if (held.ok) {
             e.stale |= updateFromPrefab(e.scene, inner, held.scene) > 0 || held.stale;
         } else {
@@ -136,6 +154,8 @@ const Scene* PrefabLibrary::get(const std::string& file) {
 
 const std::string& PrefabLibrary::error(const std::string& file) { return entry(file).error; }
 bool PrefabLibrary::stale(const std::string& file) { return entry(file).stale; }
+bool PrefabLibrary::holdsItself(const std::string& file) { return entry(file).loops; }
+bool PrefabLibrary::dropsLines(const std::string& file) { return entry(file).drops; }
 std::vector<std::string> PrefabLibrary::uses(const std::string& file) { return prefabsOf(entry(file).scene); }
 
 std::string PrefabLibrary::variantOf(const std::string& file) {
@@ -235,15 +255,7 @@ int updateFromPrefab(Scene& scene, const std::string& file, const Scene& prefab,
     return changed;
 }
 
-std::vector<std::string> differences(const Scene& scene, const Entity& e, const Scene& prefab) {
-    std::vector<std::string> names;
-    const Entity* item = e.prefab ? prefab.find(e.prefab.item) : nullptr;
-    if (!item) return names;
-    const std::map<u32, u32> items = itemsOf(scene, e);
-    const Lines wanted = wantedLines(*item, items);
-    for (const auto& [key, value] : differing(e, *item, wanted, items)) names.push_back(overrideName(key));
-    return names;
-}
+std::vector<std::string> differences(const Scene& scene, const Entity& e, const Scene& prefab) { return differencesIn(e, prefab, itemsOf(scene, e)); }
 
 bool differs(const Scene& scene, const Entity& e, const Scene& prefab, const std::string& lineKey) {
     const std::vector<std::string> names = differences(scene, e, prefab);
@@ -357,7 +369,7 @@ int updateScene(Scene& scene, PrefabLibrary& library, std::vector<std::string>* 
     for (const std::string& file : prefabsOf(scene)) {
         const Scene* prefab = library.get(file);
         if (problems && !library.error(file).empty()) problems->push_back(library.error(file));
-        if (prefab) changed += updateFromPrefab(scene, file, *prefab, allocate);
+        if (prefab && !library.holdsItself(file)) changed += updateFromPrefab(scene, file, *prefab, allocate);
     }
     return changed;
 }
@@ -367,7 +379,10 @@ std::vector<std::string> checkLinks(const Scene& scene, PrefabLibrary& library) 
     for (const std::string& file : prefabsOf(scene)) {
         if (!library.error(file).empty()) problems.push_back(library.error(file));
         const Scene* prefab = library.get(file);
-        if (!prefab) continue;
+        if (!prefab || library.holdsItself(file)) continue;
+        std::map<u32, std::map<u32, u32>> instances; // of each instance once: a placed scene can have thousands of objects
+        for (const Entity& e : scene.entities)
+            if (e.prefab.file == file) instances[e.prefab.instance].try_emplace(e.prefab.item, e.id);
         for (const Entity& e : scene.entities) {
             if (e.prefab.file != file) continue;
             const std::string who = "object " + std::to_string(e.id) + " '" + e.name + "'";
@@ -375,7 +390,7 @@ std::vector<std::string> checkLinks(const Scene& scene, PrefabLibrary& library) 
                 problems.push_back(who + ": " + file + " no longer has it (its object " + std::to_string(e.prefab.item) + ")");
                 continue;
             }
-            for (const std::string& name : differences(scene, e, *prefab))
+            for (const std::string& name : differencesIn(e, *prefab, instances[e.prefab.instance]))
                 if (!e.hasOverride(name)) problems.push_back(who + ": " + name + " is not what " + file + " has, and no override line says so");
         }
         Scene copy = scene;

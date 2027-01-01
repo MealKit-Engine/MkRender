@@ -1,5 +1,6 @@
 // Reading a model's shape keys and pieces (tool/Model.h) without a window.
 //   mkrender_model_test   PASS or FAILED at the end
+#include "AssetImport.h"
 #include "Model.h"
 
 #include <cmath>
@@ -76,6 +77,36 @@ int main() {
     CHECK(loadGltf(write("whole.gltf", gltf("[" + pieces + R"(,{"mesh":0,"extras":{"mealkit_piece":0}}])", "[0,1,3]")), m, error));
     CHECK(m.pieceCount == 2 && m.pieces.vertices.size() == 8 && m.mesh.vertices.size() == 4 && m.shapeKeys.size() == 2);
     CHECK(isNear(m.boundsMax, {1, 1, 0}));
+
+    // A picture inside the .gltf as a data URI is read, with a warning (the game does not read it)
+    const std::string dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    std::string textured = gltf(R"([{"mesh":0}])", "[0]");
+    textured.insert(textured.size() - 1, R"(,"images":[{"uri":"data:image/png;base64,)" + dot + R"("}],"textures":[{"source":0}],
+"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}])");
+    textured.replace(textured.find(R"("indices":1,)"), 12, R"("indices":1,"material":0,)");
+    CHECK(loadGltf(write("inside.gltf", textured), m, error));
+    CHECK(m.images.size() == 1 && m.images[0].width == 1 && m.warnings.size() == 1);
+
+    // Import: a .gltf brings the files it names, a taken name is a question, "keep both" leaves the old one
+    namespace in = assetimport;
+    const std::filesystem::path outside = folder / "outside", assets = folder / "assets";
+    std::filesystem::create_directories(outside / "tex");
+    std::filesystem::create_directories(assets);
+    std::ofstream(outside / "tex" / "a.png", std::ios::binary) << "a";
+    std::ofstream(folder / "up.bin", std::ios::binary) << "b"; // beside the model's folder
+    std::ofstream(outside / "t.gltf", std::ios::binary)
+        << R"({"asset":{"version":"2.0"},"buffers":[{"uri":"../up.bin","byteLength":1}],"images":[{"uri":"tex/a.png"},{"uri":"gone.png"}]})";
+    const std::string source = (outside / "t.gltf").string(), root = assets.string();
+    in::Plan plan = in::plan(source, root, "models");
+    CHECK(plan.main == "models/t.gltf" && plan.copies.size() == 3 && !plan.clash && plan.missing.size() == 1);
+    CHECK(in::apply(plan, root).empty());
+    CHECK(std::filesystem::exists(assets / "models" / "tex" / "a.png") && std::filesystem::exists(assets / "models" / "up.bin"));
+    CHECK(!plan.text.empty() && !in::plan(source, root, "models").clash); // the same again: nothing to ask
+    std::ofstream(outside / "tex" / "a.png", std::ios::binary) << "changed";
+    CHECK(in::plan(source, root, "models").clash);
+    plan = in::plan(source, root, "models", true);
+    CHECK(plan.main == "models/t_2/t.gltf" && !plan.clash);
+    CHECK(in::importable("x.GLB") && !in::importable("x.scene") && in::homeFolder("x.png") == "textures");
 
     std::filesystem::remove_all(folder);
     std::printf(g_failures ? "%d FAILED\n" : "PASS\n", g_failures);

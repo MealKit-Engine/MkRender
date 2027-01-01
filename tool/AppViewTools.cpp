@@ -304,7 +304,7 @@ bool App::viewToolInput(bool free) {
     // Surface
     if (!held) {
         if (clicked) {
-            if (const u32 hit = pick(mx, my); hit && !isSelected(hit)) clickSelect(hit, false);
+            if (const u32 hit = pickWhole(pick(mx, my)); hit && !isSelected(hit)) clickSelect(hit, false);
             begin();
         }
         return free;
@@ -619,7 +619,7 @@ void App::drawSideViews() {
             m_sideCenter = view.center;
             m_sideHalf = view.halfHeight;
             if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                const u32 hit = pickSide(axes, view, io.MousePos.x, io.MousePos.y);
+                const u32 hit = pickWhole(pickSide(axes, view, io.MousePos.x, io.MousePos.y));
                 const bool toggle = io.KeyShift || io.KeyCtrl;
                 if (toggle || !hit || !isSelected(hit)) clickSelect(hit, toggle);
                 else m_selected = hit;

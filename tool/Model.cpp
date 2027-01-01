@@ -551,10 +551,27 @@ struct Loader {
         std::string storage;
         const u8* bytes = nullptr;
         size_t size = 0;
-        if (image->buffer_view && image->buffer_view->buffer->data) {
+        const bool embedded = image->uri && std::strncmp(image->uri, "data:", 5) == 0;
+        if (embedded) { // "data:image/png;base64,...": shown here, but the game reads only image files and .glb
+            const char* comma = std::strchr(image->uri, ',');
+            if (comma && comma - image->uri >= 7 && std::strncmp(comma - 7, ";base64", 7) == 0) {
+                const char* text = comma + 1;
+                size_t length = std::strlen(text);
+                while (length && text[length - 1] == '=') --length;
+                const size_t decoded = length * 3 / 4;
+                cgltf_options options{};
+                void* buffer = nullptr;
+                if (decoded && cgltf_load_buffer_base64(&options, decoded, text, &buffer) == cgltf_result_success) {
+                    storage.assign(static_cast<const char*>(buffer), decoded);
+                    std::free(buffer);
+                    bytes = reinterpret_cast<const u8*>(storage.data());
+                    size = storage.size();
+                }
+            }
+        } else if (image->buffer_view && image->buffer_view->buffer->data) {
             bytes = static_cast<const u8*>(image->buffer_view->buffer->data) + image->buffer_view->offset;
             size = image->buffer_view->size;
-        } else if (image->uri && std::strncmp(image->uri, "data:", 5) != 0) {
+        } else if (image->uri) {
             std::string uri = image->uri;
             cgltf_decode_uri(uri.data());
             uri.resize(std::strlen(uri.c_str()));
@@ -569,9 +586,12 @@ struct Loader {
         int w = 0, h = 0, comp = 0;
         stbi_uc* pixels = bytes ? stbi_load_from_memory(bytes, static_cast<int>(size), &w, &h, &comp, 4) : nullptr;
         if (!pixels) {
-            out.warnings.push_back("texture " + name + ": " + (bytes ? stbi_failure_reason() : "image data not found (data URIs are not read)"));
+            out.warnings.push_back("texture " + std::string(embedded ? "(data URI)" : name) + ": " + (bytes ? stbi_failure_reason() : "image data not found"));
             return kNoTexture;
         }
+        if (embedded)
+            out.warnings.push_back("texture " + std::string(image->name ? image->name : "(data URI)") +
+                                   " is inside the .gltf as a data URI: the game does not read it (export a .glb, or the images as files)");
         t.width = static_cast<u32>(w);
         t.height = static_cast<u32>(h);
         t.rgba.assign(pixels, pixels + static_cast<size_t>(w) * h * 4);

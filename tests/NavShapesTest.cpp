@@ -79,6 +79,10 @@ void testBakeOutput() {
     const NavBakeResult failed = navBakeResult("[ERROR] Navigation mesh: nothing walkable\n", 1);
     CHECK(!failed.ok && failed.error == "Navigation mesh: nothing walkable");
     CHECK(!navBakeResult("", 0).ok);
+    CHECK(ok.without.empty());
+    // the engine's mealkit_navbake
+    const NavBakeResult alone = navBakeResult("NAVMESH without Door:3 JumpPad:1\r\nNAVMESH baked navmesh/a.navmesh polygons 7 triangles 12 bytes 900\r\n", 0);
+    CHECK(alone.ok && alone.polygons == 7 && alone.without == "Door 3, JumpPad 1");
 }
 
 void testHeadlessProgram() {
@@ -109,6 +113,11 @@ void testHeadlessProgram() {
     CHECK(headlessProgram(sample.string() + "/", "game").empty());
     touch(sample / "build" / os / "Release" / "bin" / exe);
     CHECK(fs::path(headlessProgram(sample.string(), "game")) == sample / "build" / os / "Release" / "bin" / exe);
+    // the engine's baker, for a game that isn't built
+    const fs::path baker = root / "build" / os / "Editor" / "bin" / (std::string("mealkit_navbake") + fs::path(exe).extension().string());
+    CHECK(engineNavBaker("").empty() && engineNavBaker(root.string()).empty());
+    touch(baker);
+    CHECK(fs::path(engineNavBaker(root.string())) == baker);
     fs::remove_all(root);
 }
 

@@ -249,7 +249,70 @@ static bool desktopInput(Uint32 type) {
            type == SDL_EVENT_WINDOW_MOUSE_LEAVE || type == SDL_EVENT_WINDOW_FOCUS_LOST;
 }
 
+namespace {
+
+// --help. Windows: these are programs without a console, and SDL_Log reaches the one they were started from
+const char* const kHelp = R"HELP(Usage: MkRender [options] [file.scene|.gltf|.glb|.vrm]
+
+Window:
+  --project <folder>      open this MealKit project
+  --file <asset>          open a file of the project's assets
+  --select <id>[,<id>...] select objects
+  --window <name>         bring that window to the front
+  --graph <name>, --anim-graph, --animation, --cutscene   open that editor
+  --lighting <pbr|toon|unlit>;  --view-mode <n> (0 lit .. 16 texel density)
+  --editor-play           ask the project's running editor to play the scene
+  --coedit-host <port> | --coedit-lan <port> | --coedit-join <host:port>  [--coedit-token <text>]
+  --lang <code>           language of this run (en, ko, ...)
+  --theme <name>          dark, light, contrast or system
+  --ui-scale <percent>    size of text and controls;  --text-size <percent>
+  --size <w>x<h>          window size
+  --command <name>        run a command once the window is up (may repeat)
+  --palette <text>        open the command palette with this text
+  --frames <n>            quit after n frames;  --capture <png> saves the last one
+  --click <x>,<y>, --press <key>   with --frames: input for screen checks
+  --version               print the version
+  --help, -h              print this
+
+Without a window, in every tool:
+  --uses <asset> --project <folder>                 where the project names it
+  --rename-asset <asset> --to <new path> --project <folder> [--dry-run] [--anyway]
+  --undo-rename --project <folder> [--dry-run]      takes the last rename back
+
+Files without a window:
+  --write <file.scene|file.prefab> --from <text file> --project <folder> [--base <text file>] [--dry-run]
+                          the whole new text of a file, checked first
+  --undo-write <file.scene|file.prefab> --project <folder> [--dry-run]
+  --check-files --project <folder>    the same check of every file, writing nothing
+  --check-file <file.scene|file.prefab> --project <folder>
+  --merge <base.scene> <ours.scene> <theirs.scene>  three-way merge into ours (git merge driver)
+  --check-scene <file.scene>          does reading and writing keep the text
+  --check-terrain <file.png|.scatter> does decoding and encoding keep the bytes
+  --check-prefabs <folder>            wrong or outdated prefab links
+  --update-prefabs <folder>           write those that are behind
+
+For tests:
+  --debug-layer, --check-edits, --no-present, --window-rect <x,y,w,h>, --script <file>,
+  --pixel <x,y>, --bake-probes, --grading-capture, --render-golden <shots.txt> <folder>
+)HELP";
+
+bool printedHelp(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--help") != 0 && std::strcmp(argv[i], "-h") != 0) continue;
+#ifdef _WIN32
+        SDL_Log("%s", kHelp);
+#else
+        std::fputs(kHelp, stdout);
+#endif
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
+    if (printedHelp(argc, argv)) return 0;
     if (const int code = mkcontract::runReferences(argc, argv); code >= 0) return code; // --uses, --rename-asset, --undo-rename: no window
     std::string project, file;
     bool fileIsAsset = false; // the file came from --file (relative to the project's assets), not a plain argument

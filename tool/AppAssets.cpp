@@ -388,6 +388,7 @@ void App::undoAssetDelete() {
 }
 
 void App::drawAssetDialogs() {
+    drawImportDialog();
     if (m_folderPopup) {
         ImGui::OpenPopup("###newfolder");
         m_folderPopup = false;
@@ -496,6 +497,7 @@ void App::drawAssets() {
         ImGui::EndPopup();
     }
     m_assetsFocused = false;
+    m_folderRects.clear();
     bool* open = m_shell.dock.panel("Assets"); // nullptr: closed
     if (!open) return;
     if (ImGui::Begin(panelTitle(kIconFolder, "Assets").c_str(), open)) {
@@ -505,6 +507,8 @@ void App::drawAssets() {
                 if (actionButton(kIconOpenProject, tr("Open project"), true)) openProjectDialog();
             });
         } else {
+            if (iconButton(kIconAdd, tr("Import assets..."), tr("Copies models, pictures and prefabs from elsewhere into the project; dropping files on the window does the same"))) openImportDialog();
+            ImGui::SameLine();
             if (iconButton(kIconImage, tr("Pictures"), tr("Shows a picture of each asset in the list"), m_showThumbs)) m_showThumbs = !m_showThumbs, savePrefs();
             ImGui::SameLine();
             mkkit::searchField("##assetfilter", tr("Search assets"), m_assetFilter, sizeof(m_assetFilter),
@@ -600,6 +604,10 @@ void App::drawAssets() {
                                 ImGui::SetNextItemOpen(wasOpen);
                                 const bool open = ImGui::TreeNodeEx(std::string(folder.empty() ? tr("(top)") : folder.c_str()).append("##" + key).c_str(),
                                                                     ImGuiTreeNodeFlags_SpanAvailWidth);
+                                if (!folder.empty()) { // files dropped from outside land in the folder they are let go on
+                                    const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+                                    m_folderRects.push_back({{lo.x, lo.y, hi.x, hi.y}, folder});
+                                }
                                 if (open != wasOpen) {
                                     if (open) m_closedFolders.erase(key);
                                     else m_closedFolders.insert(key);

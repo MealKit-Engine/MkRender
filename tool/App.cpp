@@ -1,5 +1,6 @@
 // MkRender window: setup, scene files, undo, selection, view state, preferences, camera, picking, terrain brush.
 #include "AppShared.h"
+#include "AssetImport.h"
 #include "AssetOps.h"
 #include <stb_image.h>
 
@@ -375,18 +376,25 @@ void App::openPending() {
     if (!path.empty()) guarded(Pending::OpenPath, path); // "project:<folder>" or a file
 }
 
-// A file from the file manager or another tool: an asset of this project goes into the scene where it was let go, anything else is opened
+// A file from the file manager or another tool: an asset of this project goes into the scene where it was let go, one from elsewhere
+// is imported, anything else is opened
 void App::dropFile(const std::string& file, f32 x, f32 y) {
     const std::string path = utf8Of(pathOf(file).lexically_normal()), dir = m_assets.assetsDir().empty() ? std::string() : mkcontract::normalizeDirectory(m_assets.assetsDir());
     std::string asset = !dir.empty() && path.size() > dir.size() + 1 && mkcontract::sameDirectory(path.substr(0, dir.size()), dir) ? path.substr(dir.size() + 1) : std::string();
     std::replace(asset.begin(), asset.end(), '\\', '/');
-    if (asset.empty() || showStart() || !mkkit::hasExtension(asset, {".glb", ".prefab", ".png"})) {
-        setPending(file);
-        return;
-    }
+    const bool overView = x >= m_uiX && x < m_uiX + m_uiW && y >= m_uiY && y < m_uiY + m_uiH;
     Vec3 at = m_pivot;
     groundPoint(x, y, at);
-    placeAsset(asset, at);
+    if (!asset.empty() && !showStart() && mkkit::hasExtension(asset, {".glb", ".gltf", ".prefab", ".png"})) {
+        placeAsset(asset, at);
+        return;
+    }
+    // From elsewhere into an open project: copied in as an asset (over the view it is placed too). To only look at a model: File > Open scene
+    if (asset.empty() && !showStart() && !dir.empty() && assetimport::importable(path)) {
+        queueImport(path, assetFolderAt(x, y), overView ? &at : nullptr);
+        return;
+    }
+    setPending(file);
 }
 
 // Runs now when nothing is edited, else drawSaveDialog asks first

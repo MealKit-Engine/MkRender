@@ -1059,3 +1059,17 @@ removed = 삭제됨
 changed = 변경됨
 Save scene = 씬 저장
 The layer materials have no color texture, so the layers look white. = 층 재질에 색 텍스처가 없어서 층이 흰색으로 보여요.
+
+# Import
+Import assets... = 에셋 가져오기...
+Copies models, pictures and prefabs from elsewhere into the project; dropping files on the window does the same = 다른 곳의 모델, 그림, 프리팹을 프로젝트로 복사해요. 창에 파일을 끌어 놓아도 같아요
+Importing assets = 에셋 가져오기
+Cannot import %s: %s = %s을(를) 가져올 수 없어요: %s
+Imported %s = %s을(를) 가져왔어요
+%s names a file that is not there: %s = %s에 적힌 파일이 없어요: %s
+Import asset = 에셋 가져오기
+%s or a file it uses is already there. = %s 또는 이 파일이 쓰는 파일이 이미 있어요.
+Replacing can't be undone here. = 바꾸면 여기서 되돌릴 수 없어요.
+Keep both = 둘 다 두기
+Replace = 바꾸기
+Skip = 건너뛰기

@@ -361,6 +361,22 @@ private:
     void prefabMenuItems(const Entity& e);
     bool m_linkSaved = true; // "Save selection as prefab" links the selection to it
 
+    // Bringing outside files into assets (AppImport.cpp, AssetImport.h)
+    void openImportDialog();
+    void queueImport(const std::string& file, const std::string& folder, const Vec3* place); // place: put into the scene there
+    void finishImport(bool keepBoth);
+    void drawImportDialog();
+    std::string assetFolderAt(f32 x, f32 y) const;
+    struct Incoming {
+        std::string file, folder;
+        bool place = false;
+        Vec3 at;
+    };
+    std::deque<Incoming> m_incoming;
+    std::vector<std::pair<ImVec4, std::string>> m_folderRects; // of the Assets window this frame: min x/y, max x/y, folder
+    std::string m_importName; // what the question is about
+    mkkit::FileDialog m_importDialog;
+
     // Assets
     void drawAssets();
     void placeAsset(const std::string& path, Vec3 at);

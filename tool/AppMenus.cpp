@@ -60,6 +60,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Save"), .chord = kSave, .run = [this] { materialKeys() ? static_cast<void>(saveMaterialInstance()) : graphKeys() ? m_matGraph.save() : static_cast<void>(save()); }, .section = trn("File"), .flags = mkkit::kWhileTyping},
         {.name = trn("Save as..."), .run = [this] { saveAs(); }, .section = trn("File")},
         {.name = trn("Reload from disk"), .enabled = [this] { return !m_path.empty(); }, .run = [this] { reloadFromDisk(); }, .section = trn("File")},
+        {.name = trn("Import assets..."), .enabled = [this] { return !m_assets.assetsDir().empty(); }, .run = [this] { openImportDialog(); }, .section = trn("File")},
         {.name = trn("Reload models"),
          .run = [this] {
              m_assets.reloadAll();
@@ -389,6 +390,7 @@ void App::drawMenu() {
                 }
                 ImGui::SetItemTooltip(tr("Replace the scene and the painted files with the last autosave (build/editor/autosave). Undo brings back the scene only"));
             }
+            c.menuItem("Import assets...");
             c.menuItem("Reload models");
             ImGui::Separator();
             c.menuItem("Save screenshot (3D only)");

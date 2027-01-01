@@ -405,6 +405,14 @@ void App::coeditFrame() {
         if (!saveScene(rest, m_scene, error)) log("Script: cannot save " + rest + ": " + error);
         else std::printf("SCRIPT saved %s\n", rest.c_str());
         done();
+    } else if (word == "dropfile") { // dropfile <x> <y> <file>: a file from outside let go over the window there
+        std::istringstream args(rest);
+        f32 x = 0, y = 0;
+        std::string file;
+        args >> x >> y >> std::ws;
+        std::getline(args, file);
+        dropFile(file, x, y);
+        done();
     } else if (word == "command") { // command <name>: a menu command by its English name
         for (const mkkit::Command& c : m_shell.commands.all())
             if (rest == c.name && (!c.enabled || c.enabled())) c.run();

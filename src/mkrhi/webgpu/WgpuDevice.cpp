@@ -1243,7 +1243,7 @@ wgpu::RenderPipeline buildPipeline(Device::Impl& m, const PipelineDesc& desc) {
         const bool test = (scene && desc.depthTest) || shadow;
         depth.format = kDepthFormat;
         depth.depthWriteEnabled = test && (desc.depthWrite || shadow);
-        depth.depthCompare = test ? wgpu::CompareFunction::Greater : wgpu::CompareFunction::Always; // reversed-Z
+        depth.depthCompare = !test ? wgpu::CompareFunction::Always : desc.depthEqual ? wgpu::CompareFunction::GreaterEqual : wgpu::CompareFunction::Greater; // reversed-Z
         pd.depthStencil = &depth;
     }
     wgpu::BlendState blend;
@@ -1593,9 +1593,9 @@ void CommandList::pushConstants(const void* data, u32 bytes) {
 void CommandList::setVertexBuffer(Buffer buffer, u32) { m_device->impl()->vertexBuffer = buffer.id; }
 void CommandList::setIndexBuffer(Buffer buffer) { m_device->impl()->indexBuffer = buffer.id; }
 
-void CommandList::drawIndexed(u32 indexCount, u32 instanceCount) {
+void CommandList::drawIndexed(u32 indexCount, u32 instanceCount, u32 firstIndex) {
     Device::Impl* m = m_device->impl();
-    if (m->flushDraw()) m->pass.DrawIndexed(indexCount, instanceCount);
+    if (m->flushDraw()) m->pass.DrawIndexed(indexCount, instanceCount, firstIndex);
 }
 
 void CommandList::drawIndexedIndirect(Buffer args, u64 offset) {

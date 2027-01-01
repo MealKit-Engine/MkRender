@@ -1070,7 +1070,7 @@ ComPtr<ID3D12PipelineState> Device::Impl::buildPipeline(const PipelineDesc& desc
     if (scene || shadow) {
         pd.DepthStencilState.DepthEnable = desc.depthTest || shadow ? TRUE : FALSE;
         pd.DepthStencilState.DepthWriteMask = desc.depthWrite || shadow ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-        pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER; // reversed-Z
+        pd.DepthStencilState.DepthFunc = desc.depthEqual ? D3D12_COMPARISON_FUNC_GREATER_EQUAL : D3D12_COMPARISON_FUNC_GREATER; // reversed-Z
         pd.DSVFormat = kDepthFormat;
     }
     pd.InputLayout = {layout.data(), static_cast<UINT>(layout.size())};
@@ -1623,8 +1623,8 @@ void CommandList::setIndexBuffer(Buffer buffer) {
     m_device->impl()->list->IASetIndexBuffer(&ibv);
 }
 
-void CommandList::drawIndexed(u32 indexCount, u32 instanceCount) {
-    m_device->impl()->list->DrawIndexedInstanced(indexCount, instanceCount, 0, 0, 0);
+void CommandList::drawIndexed(u32 indexCount, u32 instanceCount, u32 firstIndex) {
+    m_device->impl()->list->DrawIndexedInstanced(indexCount, instanceCount, firstIndex, 0, 0);
 }
 
 void CommandList::drawIndexedIndirect(Buffer args, u64 offset) {

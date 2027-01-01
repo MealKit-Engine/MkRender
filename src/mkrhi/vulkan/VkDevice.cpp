@@ -1621,7 +1621,7 @@ VkPipeline Device::Impl::buildPipeline(const PipelineDesc& desc, VkFormat colorF
     if ((scene && desc.depthTest) || shadow) {
         depth.depthTestEnable = VK_TRUE;
         depth.depthWriteEnable = desc.depthWrite || shadow ? VK_TRUE : VK_FALSE;
-        depth.depthCompareOp = VK_COMPARE_OP_GREATER; // reversed-Z
+        depth.depthCompareOp = desc.depthEqual ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_GREATER; // reversed-Z
     }
     VkPipelineColorBlendAttachmentState blend{};
     blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -2227,8 +2227,8 @@ void CommandList::setIndexBuffer(Buffer buffer) {
                          b.usage == BufferUsage::Index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
 }
 
-void CommandList::drawIndexed(u32 indexCount, u32 instanceCount) {
-    vkCmdDrawIndexed(m_device->impl()->current(), indexCount, instanceCount, 0, 0, 0);
+void CommandList::drawIndexed(u32 indexCount, u32 instanceCount, u32 firstIndex) {
+    vkCmdDrawIndexed(m_device->impl()->current(), indexCount, instanceCount, firstIndex, 0, 0);
 }
 
 void CommandList::drawIndexedIndirect(Buffer args, u64 offset) {

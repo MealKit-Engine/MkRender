@@ -86,6 +86,8 @@ A host that already has a `Vec3`/`Quat`/`Mat4`, a vertex and material struct or 
 
 ### Particles
 
+**See-through materials** (`kMaterialBlend`, glTF alpha mode BLEND, on static and skinned meshes): lit like the solid ones. Where the alpha is about 1 the surface is drawn with the solid meshes and writes depth, so hair exported as BLEND sorts, keeps its outline and gets ambient occlusion; the rest is blended after everything solid, objects far to near by their centers. Inside one mesh (a character is one) the materials cover each other in the order of their indices, so in a model file list the layer that goes on top last: blush, brows, lashes, hair, veil. Double-sided ones draw their far side first. Parts with alpha from 0.5 cast a shadow, none has half a shadow, and effects that read the depth (ambient occlusion, edge lines, depth of field) see what is behind. Surface shaders don't apply to them. A static mesh's see-through material with an emissive color has the glowing magic look instead (`kMaterialLitBlend` turns that off).
+
 `DrawList::addParticle` draws soft round sprites. `addParticleLook` adds a picture (whole or two flipbook cells that fade into each other), stretching along an axis, joined segments for ribbons and beams, light from the scene, a soft edge of its own and additive or multiply blending; the order they are added in is the order they are drawn in, up to `kMaxParticleLooksPerFrame`. `particleLook(particle)` turns a plain one into the same picture. The Overdraw view counts them.
 
 A project's particle shader (`shaders/ParticleSurface.hlsli`, one function `surfParticle`; example `tests/surfaces/Rings.particle.hlsl`) is compiled with `mkrender_particle_shader` in CMake or by the host, and made with `createParticleShader`.

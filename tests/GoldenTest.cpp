@@ -158,6 +158,13 @@ MeshData quadMesh(u16 material, f32 x0, f32 x1) {
     return m;
 }
 
+// The whole picture on it, its top at +y
+MeshData quadMeshUv(u16 material) {
+    MeshData m = quadMesh(material, -0.5f, 0.5f);
+    for (Vertex& v : m.vertices) v.uv = packUv(0.5f + 0.96f * v.position.x, 0.5f - 0.96f * v.position.y);
+    return m;
+}
+
 Quat axisAngle(Vec3 axis, f32 angle) {
     const Vec3 a = normalize(axis);
     const f32 s = std::sin(angle * 0.5f);
@@ -188,6 +195,7 @@ struct SceneIds {
     Renderer* renderer = nullptr;
     MeshId water = kNoMesh; // a 64 x 64 grid sheet with kMaterialWater (the waves need vertices)
     MeshId skinBall = kNoMesh, skinSssBall = kNoMesh; // the same skin colored ball without and with kMaterialSubsurface
+    MeshId head = kNoMesh, glass = kNoMesh, maskQuad = kNoMesh, portal = kNoMesh, magicBox = kNoMesh; // see_through shots (makeSeeThrough)
     u32 spriteTexture = 0, smallTexture = 0;
     u16 roughMaterial = 0; // the surface shot gives it the test surface shader
 };
@@ -210,6 +218,108 @@ std::vector<u8> spritePixels(u32 size) {
             p[3] = a;
         }
     return px;
+}
+
+void append(MeshData& to, const MeshData& from) {
+    const u32 base = static_cast<u32>(to.vertices.size());
+    to.vertices.insert(to.vertices.end(), from.vertices.begin(), from.vertices.end());
+    for (u32 i : from.indices) to.indices.push_back(base + i);
+}
+
+// A patch of a sphere around the y axis, angles in radians: theta 0 = -z (the front of the head), phi 0 = the top
+MeshData patchMesh(u16 material, f32 radius, f32 theta0, f32 theta1, f32 phi0, f32 phi1, u32 n = 16) {
+    MeshData m;
+    for (u32 y = 0; y <= n; ++y)
+        for (u32 x = 0; x <= n; ++x) {
+            const f32 u = static_cast<f32>(x) / static_cast<f32>(n), w = static_cast<f32>(y) / static_cast<f32>(n);
+            const f32 theta = theta0 + (theta1 - theta0) * u, phi = phi0 + (phi1 - phi0) * w;
+            Vertex v;
+            v.normal = {std::sin(phi) * std::sin(theta), std::cos(phi), -std::sin(phi) * std::cos(theta)};
+            v.position = v.normal * radius;
+            v.uv = packUv(0.02f + 0.96f * u, 0.02f + 0.96f * w); // the picture repeats: its edge would show the other one
+            v.material = material;
+            m.vertices.push_back(v);
+        }
+    for (u32 y = 0; y < n; ++y)
+        for (u32 x = 0; x < n; ++x) {
+            const u32 a = y * (n + 1) + x, b = a + n + 1;
+            m.indices.insert(m.indices.end(), {a, a + 1, b, a + 1, b + 1, b});
+        }
+    fixWinding(m);
+    return m;
+}
+
+// see_through: a skinned head in one mesh (face, hair exported as "blend" though it is opaque except at its tips, blush and brows on the face, lashes, a
+// double-sided veil), a pane of glass, an alpha mask, and two meshes with the magic look (one with a solid frame)
+void makeSeeThrough(Renderer& r, SceneIds& ids) {
+    const auto texture = [&](auto&& alphaAt) {
+        const u32 size = 64;
+        std::vector<u8> px;
+        for (u32 y = 0; y < size; ++y)
+            for (u32 x = 0; x < size; ++x) {
+                const f32 a = alphaAt((static_cast<f32>(x) + 0.5f) / size, (static_cast<f32>(y) + 0.5f) / size);
+                px.insert(px.end(), {255, 255, 255, static_cast<u8>(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f)});
+            }
+        mkrhi::TextureInit init;
+        init.width = init.height = size;
+        init.format = mkrhi::Format::Rgba8Srgb;
+        init.data = px.data();
+        return r.createTexture(init);
+    };
+    const u32 disc = texture([](f32 u, f32 v) { return 1.2f - 2.4f * std::sqrt((u - 0.5f) * (u - 0.5f) + (v - 0.5f) * (v - 0.5f)); });
+    const u32 strands = texture([](f32 u, f32 v) { // solid at the top, pointed strands with soft edges below
+        const f32 across = std::abs(u * 5.0f - std::floor(u * 5.0f) - 0.5f) * 2.0f;
+        return v < 0.4f ? 1.0f : (1.0f - (v - 0.4f) / 0.6f - across) * 6.0f;
+    });
+    const auto material = [&](f32 red, f32 green, f32 blue, f32 alpha, u32 features, u32 picture = kNoTexture) {
+        MaterialData m;
+        m.baseColor[0] = red, m.baseColor[1] = green, m.baseColor[2] = blue, m.baseColor[3] = alpha;
+        m.roughness = 0.6f;
+        m.features = features;
+        m.baseColorTexture = picture;
+        return m;
+    };
+    const auto add = [&](const MaterialData& m) { return static_cast<u16>(r.createMaterial(m)); };
+    const u16 skin = add(material(0.9f, 0.62f, 0.5f, 1.0f, 0));
+    MaterialData hairData = material(0.25f, 0.1f, 0.5f, 1.0f, kMaterialBlend | kMaterialOutline, strands);
+    hairData.outlineWidth = 0.02f;
+    // The order of these materials is the order they cover each other in, not the order of the triangles below
+    const u16 blush = add(material(0.95f, 0.15f, 0.15f, 0.7f, kMaterialBlend, disc));
+    const u16 brow = add(material(0.1f, 0.03f, 0.2f, 1.0f, kMaterialBlend, disc));
+    const MaterialData lashData = material(0.02f, 0.02f, 0.03f, 1.0f, kMaterialBlend | kMaterialDoubleSided, strands);
+    const u16 lash = add(material(1.0f, 1.0f, 1.0f, 1.0f, 0)); // solid while the mesh is made, as when a material is edited live
+    const u16 hair = add(hairData);
+    const u16 veil = add(material(0.95f, 0.95f, 1.0f, 0.35f, kMaterialBlend | kMaterialDoubleSided));
+    MeshData head = patchMesh(veil, 0.66f, 0.1f, 3.6f, 0.25f, 2.3f); // over the right half of the face, around to the back
+    append(head, sphereMesh(skin));                                  // radius 0.5
+    append(head, patchMesh(hair, 0.55f, -2.4f, 2.4f, 0.0f, 1.45f, 24));
+    for (f32 side : {-1.0f, 1.0f}) {
+        append(head, patchMesh(lash, 0.53f, side * 0.35f - 0.2f, side * 0.35f + 0.2f, 1.5f, 1.72f));
+        append(head, patchMesh(brow, 0.5f, side * 0.35f - 0.22f, side * 0.35f + 0.22f, 1.44f, 1.56f)); // right on the face
+        append(head, patchMesh(blush, 0.505f, side * 0.5f - 0.25f, side * 0.5f + 0.25f, 1.7f, 2.05f));
+    }
+    head.skin.assign(head.vertices.size(), SkinWeights{});
+    ids.head = r.createMesh(head);
+    r.updateMaterial(lash, lashData);
+    ids.glass = r.createMesh(boxMesh(add(material(0.2f, 0.75f, 0.5f, 0.4f, kMaterialBlend))));
+    MaterialData mask = material(0.9f, 0.7f, 0.1f, 1.0f, kMaterialDoubleSided, strands);
+    mask.alphaCutoff = 0.5f;
+    ids.maskQuad = r.createMesh(quadMeshUv(add(mask)));
+    MaterialData magic = material(0.2f, 0.3f, 0.9f, 0.3f, kMaterialBlend);
+    magic.emissive[0] = 0.3f, magic.emissive[1] = 0.8f, magic.emissive[2] = 2.5f;
+    const u16 magicId = add(magic);
+    ids.magicBox = r.createMesh(boxMesh(magicId));
+    MeshData portal = boxMesh(magicId);
+    MeshData post = boxMesh(skin);
+    for (f32 x : {-0.55f, 0.55f})
+        for (const Vertex& v : post.vertices) {
+            if (&v == post.vertices.data())
+                for (u32 i : post.indices) portal.indices.push_back(static_cast<u32>(portal.vertices.size()) + i);
+            Vertex moved = v;
+            moved.position = {v.position.x * 0.12f + x, v.position.y * 1.2f, v.position.z * 1.2f};
+            portal.vertices.push_back(moved);
+        }
+    ids.portal = r.createMesh(portal);
 }
 
 SceneIds makeScene(Renderer& r) {
@@ -317,6 +427,7 @@ SceneIds makeScene(Renderer& r) {
         (size == 8 ? ids.spriteTexture : ids.smallTexture) = r.createTexture(init);
         if (size == 8) gCookieTexture = ids.spriteTexture;
     }
+    makeSeeThrough(r, ids);
     return ids;
 }
 
@@ -666,11 +777,23 @@ struct Shot {
     int probeBlend = 0;           // 3D: a red and a blue reflection probe, overlapping: 1 = one per object, 2 = blended
     bool area = false;             // 3D: two rectangle lights instead of the two point lights, one casting shadows
     bool vsm = false;             // 3D: Renderer::setVirtualShadows: lit_pbr with sharper sun shadows from cached pages
+    u32 seeThrough = 0;           // 3D: fillSeeThrough, 1 = all of it, 2 = the same with a water sheet, 3 = only the magic look
     u32 ssgi = 0;                 // 3D: a white floor, box and ball in a red and green corner (fillCorner), 2 = with Renderer::setScreenSpaceGi(true)
 };
 constexpr Shot ssgiShot(const char* name, u32 ssgi) {
     Shot s{name, LightingModel::Pbr, false};
     s.ssgi = ssgi;
+    return s;
+}
+constexpr Shot seeThroughShot(const char* name, LightingModel lighting, u32 seeThrough) {
+    Shot s{name, lighting, false};
+    s.seeThrough = seeThrough;
+    return s;
+}
+constexpr Shot seeThroughEffectsShot() { // the passes that draw the meshes again or read the depth: the see-through parts must not be in them
+    Shot s = seeThroughShot("see_through_effects", LightingModel::Pbr, 1);
+    s.taa = s.ssr = s.outline = true;
+    s.ssao = 1;
     return s;
 }
 constexpr Shot lookShot(const char* name, u32 looks, DebugView view = DebugView{}) {
@@ -684,6 +807,11 @@ constexpr Shot kShots[] = {
     {"lit_pbr", LightingModel::Pbr, false},
     {"lit_toon", LightingModel::Toon, false},
     {"lit_unlit", LightingModel::Unlit, false},
+    seeThroughShot("see_through", LightingModel::Pbr, 1),
+    seeThroughShot("see_through_toon", LightingModel::Toon, 1),
+    seeThroughShot("see_through_water", LightingModel::Pbr, 2),
+    seeThroughEffectsShot(),
+    seeThroughShot("magic", LightingModel::Pbr, 3),
     {"surface", LightingModel::Pbr, false}, // lit_pbr with a project surface shader on the rough material (tests/surfaces)
     {"surface_vertex", LightingModel::Pbr, false}, // a surface shader with surfOffset: moved meshes and their shadows
     {"sprites", LightingModel::Unlit, true},
@@ -949,8 +1077,30 @@ void fillCorner(DrawList& list, const SceneIds& ids) {
     list.add(ids.ball, {{0.6f, 0.55f, 1.3f}, rgba(240, 240, 240), {}, {1.1f, 1.1f, 1.1f}});
 }
 
+void fillSeeThrough(DrawList& list, const SceneIds& ids, u32 kind) {
+    const u32 white = rgba(255, 255, 255);
+    list.add(ids.box, {{0, -0.25f, 0}, rgba(200, 200, 205), {}, {12, 0.5f, 12}, kInstanceChecker});
+    if (kind == 3) {
+        list.add(ids.ball, {{0.3f, 0.6f, 1.0f}, rgba(220, 90, 70), {}, {1.2f, 1.2f, 1.2f}});
+        list.add(ids.magicBox, {{0.6f, 0.7f, -0.6f}, white, axisAngle({0, 1, 0}, 0.4f), {1.2f, 1.2f, 1.2f}});
+        list.add(ids.magicBox, {{-1.2f, 0.5f, 0.2f}, white, {}, {0.9f, 0.9f, 0.9f}});
+        return;
+    }
+    // Added near to far: the order on the picture must come from the distance
+    const Quat toCamera = axisAngle({0, 1, 0}, -0.62f);
+    list.add(ids.glass, {{2.05f, 0.75f, -2.35f}, white, toCamera, {1.1f, 1.3f, 0.06f}}); // in front of the second head
+    list.add(ids.glass, {{-0.2f, 1.1f, 1.7f}, white, toCamera, {2.4f, 2.2f, 0.06f}});    // behind the first
+    list.addSkinned(ids.head, {{1.1f, 0.75f, -1.1f}, white, toCamera, {1.3f, 1.3f, 1.3f}}, nullptr, 0);
+    list.addSkinned(ids.head, {{-0.6f, 1.05f, 0.1f}, white, toCamera, {2.1f, 2.1f, 2.1f}}, nullptr, 0);
+    list.add(ids.ball, {{0.9f, 0.5f, 2.6f}, rgba(220, 90, 70), {}, {1.0f, 1.0f, 1.0f}});
+    list.add(ids.maskQuad, {{-2.2f, 0.7f, -1.2f}, white, toCamera, {1.1f, 1.4f, 1.0f}});
+    list.add(ids.portal, {{2.9f, 0.6f, 0.6f}, white, toCamera, {1.0f, 1.0f, 1.0f}});
+    if (kind == 2) list.add(ids.water, {{0.0f, 0.6f, 0.0f}, white, {}, {12.0f, 1.0f, 12.0f}});
+}
+
 void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1) {
-    if (shot.ssgi) fillCorner(list, ids);
+    if (shot.seeThrough) fillSeeThrough(list, ids, shot.seeThrough);
+    else if (shot.ssgi) fillCorner(list, ids);
     else if (shot.doubleSided) fillDoubleSided(list, ids);
     else if (shot.spread) fillSpriteSpread(list, ids);
     else if (shot.effects) fillSpriteEffects(list, ids);
@@ -1417,7 +1567,7 @@ int main(int argc, char** argv) {
         // Drawn without these on purpose there (shaders/Forward.hlsl, Renderer.cpp): the shadows of spot, point and area lights, the scene seen
         // through water, temporal upscaling, shadow pages. Compared by eye with the references
         static const char* const kReduced[] = {"spot_shadow", "point_shadow", "point_shadow_soft", "area_lights", "water", "water_ripples", "water_under",
-                                               "water_reflect", "water_flow", "water_sheet", "upscale_edge", "upscale_temporal", "virtual_shadows", "virtual_shadows_soft"};
+                                               "water_reflect", "water_flow", "water_sheet", "see_through_water", "upscale_edge", "upscale_temporal", "virtual_shadows", "virtual_shadows_soft"};
         if (std::any_of(std::begin(kReduced), std::end(kReduced), [&](const char* name) { return std::strcmp(name, shot.name) == 0; })) {
             std::printf("SKIP %s: WebGPU draws it without a part\n", shot.name);
             continue;

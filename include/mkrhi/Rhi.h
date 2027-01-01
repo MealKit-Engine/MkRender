@@ -177,6 +177,7 @@ struct PipelineDesc {
     bool screenBlend = false;
     bool depthTest = true; // Scene targets only
     bool depthWrite = true; // doesn't write even when depth testing (translucent particles)
+    bool depthEqual = false; // also draws where the depth is the same (a see-through layer modeled right on a surface)
 };
 
 // Linux window for DeviceDesc::window, without Xlib or Wayland headers here. X11: the host's Display* and Window. A native Wayland window
@@ -277,7 +278,7 @@ public:
     void pushConstants(const void* data, u32 bytes); // up to 64 bytes, used by the next draw or dispatch of the current pipeline's kind
     void setVertexBuffer(Buffer buffer, u32 stride);
     void setIndexBuffer(Buffer buffer);
-    void drawIndexed(u32 indexCount, u32 instanceCount);
+    void drawIndexed(u32 indexCount, u32 instanceCount, u32 firstIndex = 0);
     void draw(u32 vertexCount, u32 instanceCount);
     // drawIndexed with its arguments read from a storage buffer (in the ShaderRead state) at offset (4-byte aligned): five u32, indexCount,
     // instanceCount, firstIndex, vertexOffset, firstInstance. firstInstance must be 0 (not every device takes another value)

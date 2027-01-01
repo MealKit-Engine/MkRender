@@ -1,5 +1,7 @@
 // The Material Library's list and search (tool/MaterialLibrary.h).
+// Material instances: the .material text and what it does to a material (tool/MaterialFile.h), toon values of a model file (tool/Model.h)
 //   mkrender_materiallibrary_test   PASS or FAILED at the end
+#include "MaterialFile.h"
 #include "MaterialLibrary.h"
 
 #include <chrono>
@@ -57,10 +59,57 @@ void testList() {
     CHECK(list.all().empty());
 }
 
+void testInstance() {
+    MaterialInstance m;
+    std::string error;
+    // A file from before the toon values: unchanged by a save
+    const std::string plain = "@format material 1\n# note\nbase a.glb#red\nbaseColor 1 0.5 0.25 1\nmetallic 0.5\nroughness 0.3\nemissive 0 1 2\n";
+    CHECK(parseMaterialInstance(plain, m, error) && writeMaterialInstance(m) == plain);
+    MaterialData d;
+    d.features = kMaterialRim;
+    d.shadingToony = 0.4f;
+    applyMaterialInstance(m, d);
+    CHECK(d.features == kMaterialRim && d.shadingToony == 0.4f && d.baseColor[1] == 0.5f && d.emissive[2] == 2.0f && d.roughness == 0.3f);
+
+    const std::string toon = "@format material 1\nbase a.glb#red skin\ntoon 1\noutlineSmoothNormals 1\noutlineWidthMode screenCoordinates\nshadeColor 0.5 0.25 0.125\n"
+                             "outlineColor 0 0 0.5\nshadingShift -0.25\nshadingToony 0.75\nshadingShiftTextureScale 2\ngiEqualization 0\nreceiveShadow 0.5\n"
+                             "outlineWidth 0.002\noutlineLightingMix 1\nshadeMultiplyTexture textures/shade.png\nshadingShiftTexture none\n"
+                             "shadingRampTexture textures/ramp.png\noutlineWidthMultiplyTexture textures/width.png\n";
+    CHECK(parseMaterialInstance(toon, m, error) && writeMaterialInstance(m) == toon);
+    CHECK(m.base == "a.glb#red skin" && m.shadeMultiplyTexture == "textures/shade.png" && m.shadingShiftTexture == "");
+    d = {};
+    applyMaterialInstance(m, d);
+    CHECK(d.features == (kMaterialToon | kMaterialOutline) && d.outlineWidthMode == kOutlineScreen && d.outlineSmoothNormals == 1);
+    CHECK(d.shadeColor[1] == 0.25f && d.outlineColor[2] == 0.5f && d.shadingShift == -0.25f && d.shadingToony == 0.75f && d.shadingShiftTextureScale == 2.0f);
+    CHECK(d.giEqualization == 0.0f && d.receiveShadow == 0.5f && d.outlineWidth == 0.002f && d.outlineLightingMix == 1.0f);
+    CHECK(parseMaterialInstance("@format material 1\nbase a.glb#red\ntoon 0\noutlineWidthMode none\n", m, error));
+    applyMaterialInstance(m, d);
+    CHECK((d.features & (kMaterialToon | kMaterialOutline)) == 0);
+    for (const char* bad : {"toon yes", "outlineWidthMode 1", "shadeColor 1 1", "shadingShift", "shadeMultiplyTexture", "shadingShift nan", "sparkle 1"})
+        CHECK(!parseMaterialInstance(std::string("@format material 1\nbase a.glb#red\n") + bad + "\n", m, error) && error.find(bad) != std::string::npos);
+}
+
+void testModelValues() {
+    write("materiallibrary/models/face.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+        "materials":[{"name":"Face","extras":{"mealkit_toon":0.8,"mealkit_shadeColor":[0.5,0.25,0.125],"mealkit_shadingShift":-0.25,"mealkit_receiveShadow":0,
+        "mealkit_outline":0.002,"mealkit_outlineWidthMode":1,"mealkit_outlineSmoothNormals":1}}]})");
+    ModelData model;
+    std::string error;
+    CHECK(loadGltf("materiallibrary/models/face.gltf", model, error) && model.materials.size() == 1 && model.warnings.empty());
+    if (model.materials.size() != 1) return;
+    const MaterialData& d = model.materials[0];
+    CHECK(d.features == (kMaterialToon | kMaterialOutline) && d.shadingToony == 0.8f && d.shadeColor[1] == 0.25f && d.shadingShift == -0.25f && d.receiveShadow == 0.0f);
+    CHECK(d.outlineWidth == 0.002f && d.outlineWidthMode == kOutlineScreen && d.outlineSmoothNormals == 1);
+}
+
 } // namespace
 
 int main() {
     testList();
+    testInstance();
+    testModelValues();
     std::printf(g_failures ? "FAILED\n" : "PASS\n");
     return g_failures ? 1 : 0;
 }

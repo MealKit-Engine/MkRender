@@ -28,7 +28,7 @@ bool inside(const std::string& asset) {
     return true;
 }
 
-bool isModel(const std::string& asset) { return asset.ends_with(".glb") || asset.ends_with(".gltf"); }
+bool isModel(const std::string& asset) { return asset.ends_with(".glb") || asset.ends_with(".gltf") || asset.ends_with(".vrm"); }
 fs::path assetsOf(const std::string& project) { return pathOf(project) / "assets"; }
 fs::path trashOf(const std::string& project) { return pathOf(project) / "build" / "trash"; }
 

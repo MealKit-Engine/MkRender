@@ -71,6 +71,14 @@ inline constexpr u32 kMaterialSubsurface = 512u;
 // shoreline foam. Implies kMaterialBlend (drawn with the translucent meshes, no shadow). Depth color and foam read the scene depth, so a scene with a water material keeps its
 // depth (no depth read on WebGPU: the color stays at a fixed mid depth and there is no foam). The style slots carry the water fields (Renderer.cpp toGpu)
 inline constexpr u32 kMaterialWater = 1024u;
+// Unlit by itself (glTF KHR_materials_unlit): base color and emissive as they are under every lighting model. Not on terrain
+inline constexpr u32 kMaterialUnlit = 4096u;
+// Toon look of its own (the toon* fields; the shading of VRM's MToon 1.0) under the Pbr and Toon lighting models alike, so a toon character can stand in a physically shaded
+// world. Diffuse only: no highlight and no reflections; rim, emissive and glow work as elsewhere. Lights other than the sun add the lit color on their own lit side
+inline constexpr u32 kMaterialToon = 32768u;
+// MaterialData::outlineWidthMode
+inline constexpr u32 kOutlineWorld = 0u;  // outlineWidth in meters
+inline constexpr u32 kOutlineScreen = 1u; // outlineWidth as a share of the picture's height, the same at every distance
 
 // glTF PBR metallic-roughness range plus the style features. Colors are linear (shaders/Forward.hlsl Material, 64 bytes on the GPU)
 struct MaterialData {
@@ -85,8 +93,13 @@ struct MaterialData {
     u32 metallicRoughnessTexture = kNoTexture; // G = roughness, B = metal
     u32 emissiveTexture = kNoTexture;
     u32 features = 0; // kMaterial* bits
-    f32 outlineWidth = 0.02f; // meters
+    f32 outlineWidth = 0.02f; // meters, or a share of the picture's height (outlineWidthMode)
     f32 outlineColor[3] = {0, 0, 0};
+    u32 outlineWidthMode = kOutlineWorld;
+    u32 outlineWidthMultiplyTexture = kNoTexture; // G multiplies the width (linear, read per vertex): 0 = no outline there
+    f32 outlineLightingMix = 0.0f;                // kMaterialToon only: 0 = the color as is, 1 = multiplied with the surface's lit color
+    u32 outlineSmoothNormals = 0;                 // 1: the hull follows normals averaged over the vertices at one point, so hard edges and seams don't tear it open.
+                                                  // They are made by createMesh: a mesh made while this was 0 keeps its own normals
     f32 windStrength = 0.1f; // meters at vertex alpha 1 and FrameParams::windStrength 1
     f32 rimStrength = 0.5f;
     f32 rimColor[3] = {1, 1, 1};
@@ -97,6 +110,16 @@ struct MaterialData {
     f32 glowFlicker = 0.0f;  // 0 = smooth sine pulse, 1 = random flicker (value noise at 8 steps per pulse)
     f32 subsurfaceWrap = 0.5f;                     // kMaterialSubsurface: how far past the terminator the light wraps (0..1)
     f32 subsurfaceTint[3] = {1.0f, 0.35f, 0.25f};  // linear color of the wrapped light
+    // kMaterialToon only. Names and values as in VRMC_materials_mtoon 1.0 (without "Factor"), except the last two. The lit color is baseColor
+    f32 shadeColor[3] = {0, 0, 0};               // linear color of the side away from the light and of shadows
+    u32 shadeMultiplyTexture = kNoTexture;       // sRGB, multiplied with shadeColor
+    f32 shadingShift = 0.0f;                     // -1..1: moves the edge of the shade; above 0 more of the surface is lit
+    f32 shadingToony = 0.9f;                     // 0..1: 1 = a hard edge, 0 = a gradual one
+    u32 shadingShiftTexture = kNoTexture;        // R (linear), times the scale, is added to shadingShift
+    f32 shadingShiftTextureScale = 1.0f;
+    f32 giEqualization = 0.9f;                   // 0..1: how far the ambient light is the same from every side
+    f32 receiveShadow = 1.0f;                    // 0..1: how much shadow maps darken it (MToon 0.x _ReceiveShadowRate)
+    u32 shadingRampTexture = kNoTexture;         // sRGB, first row: left (shade) to right (lit), the share of the lit color per channel (none: a straight blend)
     // Read only with Renderer::setPhysicalShading (not terrain or water)
     u32 occlusionTexture = kNoTexture;             // R = ambient occlusion (glTF occlusionTexture, often the metallicRoughness one)
     f32 occlusionStrength = 1.0f;

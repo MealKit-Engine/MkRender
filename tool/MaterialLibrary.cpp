@@ -19,7 +19,7 @@ void MaterialList::refresh(const std::string& assetsDir, const std::vector<std::
     m_all.clear();
     for (const std::string& file : files) {
         // The field only takes these two endings, as written (SceneFile.h materialFile)
-        if (!file.ends_with(".glb") && !file.ends_with(".gltf")) continue;
+        if (!file.ends_with(".glb") && !file.ends_with(".gltf") && !file.ends_with(".vrm")) continue;
         const std::string full = assetsDir + "/" + file;
         std::error_code ec;
         const auto time = std::filesystem::last_write_time(std::filesystem::path(std::u8string(full.begin(), full.end())), ec);

@@ -1,6 +1,6 @@
 // MkRender executable: SDL3 window, mkrender drawing into it (DX12 or Vulkan, the backend MkRender was built with),
 // Dear ImGui panels drawn by mkrhi's ImGui backend. The actual screen is App (scene editor).
-//   MkRender [--project <MealKit project folder>] [--file <.scene|.gltf|.glb>] [file] [--select <id>[,<id>...]]
+//   MkRender [--project <MealKit project folder>] [--file <.scene|.gltf|.glb|.vrm>] [file] [--select <id>[,<id>...]]
 //            [--command <name>] [--palette <text>] [--coedit-host <port> | --coedit-lan <port> | --coedit-join <host:port> [--coedit-token <text>]] [--script <file>] [--window-rect x,y,w,h] [--no-present]
 //            [--lighting pbr|toon|unlit] [--debug-layer] [--frames N --capture <png>] [--bake-probes] [--grading-capture] [--editor-play] [--window <name>] [--graph <name>] [--lang <code>] [--render-golden <shots.txt> <folder>] [--version]
 //   MkRender --check-terrain <file.png|file.scatter>   decodes and encodes with mkterrain: "TERRAIN same" when the bytes come back

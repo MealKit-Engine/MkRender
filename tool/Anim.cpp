@@ -155,7 +155,8 @@ const AnimationClip* findClip(const std::vector<AnimationClip>& clips, const std
 }
 
 u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips,
-               std::vector<std::string>& problems) {
+               std::vector<std::string>& problems, bool turned) {
+    turned = turned || file.turned;
     const auto& theirs = file.skeleton.joints;
     const auto& ours = skeleton.joints;
     std::unordered_map<std::string, i32> byName; // the first of each name
@@ -180,7 +181,7 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
         f32 most = 0.0f, apart = 0.0f;
         for (int r = 0; r < 3; ++r)
             for (int k = 0; k < 3; ++k) {
-                const f32 a = skeleton.root.m[r][k], b = file.skeleton.root.m[r][k];
+                const f32 a = skeleton.root.m[r][k], b = file.skeleton.root.m[r][k] * (turned && (r + k) % 2 ? -1.0f : 1.0f);
                 most = std::max({most, std::fabs(a), std::fabs(b)});
                 apart = std::max(apart, std::fabs(a - b));
             }
@@ -211,6 +212,7 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
                 JointPose& pose = clip.poses[static_cast<size_t>(f) * ours.size() + j];
                 pose = c.poses[static_cast<size_t>(f) * theirs.size() + static_cast<size_t>(from)];
                 pose.translation = pose.translation * factor;
+                if (turned) pose = {{-pose.translation.x, pose.translation.y, -pose.translation.z}, {-pose.rotation.x, pose.rotation.y, -pose.rotation.z, pose.rotation.w}, pose.scale};
             }
             clip.keyed[j] = 1;
             moves = true;

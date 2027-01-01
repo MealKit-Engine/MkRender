@@ -260,7 +260,7 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         addEntity(std::move(e));
         return;
     }
-    if (ext == ".glb" || ext == ".gltf") {
+    if (ext == ".glb" || ext == ".gltf" || ext == ".vrm") {
         Entity e = makeEntity(kKindDecoration);
         e.name = name;
         e.model = path;

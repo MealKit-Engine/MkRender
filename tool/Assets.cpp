@@ -263,6 +263,10 @@ const ModelEntry& Assets::model(const std::string& path) {
         d.metallicRoughnessTexture = tex(d.metallicRoughnessTexture);
         d.emissiveTexture = tex(d.emissiveTexture);
         d.occlusionTexture = tex(d.occlusionTexture);
+        d.shadeMultiplyTexture = tex(d.shadeMultiplyTexture);
+        d.shadingShiftTexture = tex(d.shadingShiftTexture);
+        d.shadingRampTexture = tex(d.shadingRampTexture);
+        d.outlineWidthMultiplyTexture = tex(d.outlineWidthMultiplyTexture);
         materials.push_back(r.createMaterial(d));
         entry.materialData.push_back(d);
     }
@@ -292,7 +296,7 @@ const ModelEntry& Assets::model(const std::string& path) {
         std::string error;
         std::vector<std::string> problems;
         if (!entry.skinned()) problems.push_back("for models with a skeleton (ignored)");
-        else if (loadAnimations(resolve(file), clips, error)) shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems);
+        else if (loadAnimations(resolve(file), clips, error)) shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems, data.turned);
         else problems.push_back(error);
         for (const std::string& p : problems) entry.warnings.push_back(file + ": " + p);
     }
@@ -369,6 +373,17 @@ Assets::Instance& Assets::instance(const std::string& path) {
     }
     in.baseError.clear();
     applyMaterialInstance(in.values, data);
+    in.pictureError.clear();
+    const auto picture = [&](const std::optional<std::string>& own, TextureUsage usage, u32& texture) {
+        if (!own) return;
+        texture = own->empty() ? kNoTexture : previewTexture(*own, static_cast<u8>(usage));
+        if (!own->empty() && texture == kNoTexture) in.pictureError = path + ": cannot read the picture " + *own;
+    };
+    picture(in.values.shadeMultiplyTexture, TextureUsage::Color, data.shadeMultiplyTexture);
+    picture(in.values.shadingShiftTexture, TextureUsage::Linear, data.shadingShiftTexture);
+    picture(in.values.shadingRampTexture, TextureUsage::Color, data.shadingRampTexture);
+    picture(in.values.outlineWidthMultiplyTexture, TextureUsage::Linear, data.outlineWidthMultiplyTexture);
+    in.smoothHull = (data.features & kMaterialOutline) && data.outlineSmoothNormals;
     if (in.made) {
         m_renderer->updateMaterial(in.material, data);
     } else {
@@ -410,14 +425,17 @@ const ModelEntry& Assets::model(const std::string& path, const std::string& mate
     if (material.empty() || !base.ok) return base;
     u32 id = 0;
     const bool instanced = isMaterialInstance(material);
+    bool smoothHull = false;
     if (instanced) {
         const Instance& in = instance(material);
         if (!in.made) return base;
         id = in.material;
+        smoothHull = in.smoothHull;
     }
     const auto [it, added] = m_variants.try_emplace({path, material});
     ModelEntry& entry = it->second;
-    if (!added) return entry.ok ? entry : base;
+    const bool again = entry.ok && smoothHull && !entry.smoothHull; // the outline was turned on or smoothed since: other meshes, in the same entry
+    if (!added && !again) return entry.ok ? entry : base;
     if (!instanced) {
         std::string name;
         const std::string file = materialFile(material, &name);
@@ -440,6 +458,7 @@ const ModelEntry& Assets::model(const std::string& path, const std::string& mate
         return base;
     }
     entry = base;
+    entry.smoothHull = smoothHull;
     for (MeshData* mesh : {&data.mesh, &data.pieces})
         for (Vertex& v : mesh->vertices) v.material = static_cast<u16>(id);
     uploadMeshes(data, entry);
@@ -453,6 +472,7 @@ std::string Assets::materialError(const std::string& path, const std::string& ma
         const Instance& in = instance(material);
         if (!in.fileError.empty()) return in.fileError;
         if (!in.baseError.empty()) return in.baseError;
+        if (!in.pictureError.empty()) return in.pictureError;
     }
     const auto it = m_variants.find({path, material});
     return it == m_variants.end() ? std::string() : it->second.error;
@@ -1017,7 +1037,8 @@ const std::vector<std::string>& Assets::modelFiles() {
     if (!m_scanned) {
         m_scanned = true;
         m_modelFiles = files(".glb");
-        for (const std::string& f : files(".gltf")) m_modelFiles.push_back(f);
+        for (const char* more : {".gltf", ".vrm"})
+            for (const std::string& f : files(more)) m_modelFiles.push_back(f);
         std::sort(m_modelFiles.begin(), m_modelFiles.end());
     }
     return m_modelFiles;

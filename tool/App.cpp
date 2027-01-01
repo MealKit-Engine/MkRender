@@ -176,7 +176,7 @@ bool App::openFile(const std::string& path) {
         }
     }
     if (ext == ".scene") return loadScenePath(path);
-    if (ext == ".gltf" || ext == ".glb") {
+    if (ext == ".gltf" || ext == ".glb" || ext == ".vrm") {
         newScene();
         Entity e = makeEntity(kKindDecoration);
         e.name = utf8Of(pathOf(path).stem());
@@ -188,7 +188,7 @@ bool App::openFile(const std::string& path) {
         frameSelected();
         return true;
     }
-    say(trn("Cannot open %s: not a .scene, .gltf or .glb file"), path.c_str());
+    say(trn("Cannot open %s: not a .scene, .gltf, .glb or .vrm file"), path.c_str());
     return false;
 }
 
@@ -388,7 +388,7 @@ void App::dropFile(const std::string& file, f32 x, f32 y) {
     const bool overView = x >= m_uiX && x < m_uiX + m_uiW && y >= m_uiY && y < m_uiY + m_uiH;
     Vec3 at = m_pivot;
     groundPoint(x, y, at);
-    if (!asset.empty() && !showStart() && mkkit::hasExtension(asset, {".glb", ".gltf", ".prefab", ".png"})) {
+    if (!asset.empty() && !showStart() && mkkit::hasExtension(asset, {".glb", ".gltf", ".vrm", ".prefab", ".png"})) {
         placeAsset(asset, at);
         return;
     }

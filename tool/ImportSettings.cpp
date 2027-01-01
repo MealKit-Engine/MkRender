@@ -174,7 +174,7 @@ ImportSettings readImport(const std::string& file) { return parseImport(readImpo
 u32 smallerLimit(u32 a, u32 b) { return !a ? b : !b ? a : std::min(a, b); }
 
 bool takesImport(std::string_view file) {
-    for (const char* end : {".glb", ".gltf", ".png", ".jpg", ".jpeg"})
+    for (const char* end : {".glb", ".gltf", ".vrm", ".png", ".jpg", ".jpeg"})
         if (file.ends_with(end)) return true;
     return false;
 }

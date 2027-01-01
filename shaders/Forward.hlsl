@@ -17,6 +17,9 @@
 #ifndef MK_BLEND
 #define MK_BLEND 0 // 1: PSMain for the see-through part of lit kMaterialBlend materials (premultiplied, after everything solid)
 #endif
+#ifndef MK_MTOON
+#define MK_MTOON 1 // 0: PSMain without the kMaterialToon look, for meshes that have no such material (Renderer.cpp GpuMesh::toon). Its code costs every pixel time, also where it never runs
+#endif
 #ifndef DEBUG_VIEWS
 #define DEBUG_VIEWS 0 // 1: the view modes that exist only in builds with the debug UI (g_ForwardDebugPS)
 #endif
@@ -2192,12 +2195,14 @@ float4 PSMain(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     float3 geometric = normalize(input.normal);
     float shadow = lerp(1.0, sunShadow(frame, input.worldPos, geometric), saturate(dot(geometric, l) * 4.0));
     float3 color, diffuse = albedo * (1.0 - metallic), f0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+#if MK_MTOON
     if (mat.features & kMaterialToon)
     {
         diffuse = albedo;
         color = toonShade(frame, input, albedo, n, ambient, shadow) + emissive;
     }
     else
+#endif
     {
 #endif
 

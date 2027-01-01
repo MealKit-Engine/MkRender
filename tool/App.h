@@ -576,11 +576,12 @@ private:
     std::vector<std::pair<std::string, std::string>> m_importUndo; // model and the file's text before each change
     // Navigation mesh (AppNavMesh.cpp, NavMeshFile.h)
     bool navBaking() const;
-    void bakeNavMesh();   // starts the project's <name>_headless --bake-navmesh
+    void bakeNavMesh();   // starts the project's <name>_headless --bake-navmesh, or the engine's mealkit_navbake
     void pollNavBake();   // once a frame
     void cancelNavBake(); // also at shutdown
     void drawNavMesh(ImDrawList* dl);
     bool m_showNavMesh = false;
+    bool m_navByGame = false; // the running bake has the game's code
     SDL_Process* m_navProcess = nullptr;
     std::string m_navOutput, m_navFile; // what the bake printed; the .navmesh that was read
     std::filesystem::file_time_type m_navTime{};

@@ -19,6 +19,28 @@ u32 get32(const std::string& in, size_t at) {
     return v;
 }
 
+namespace fs = std::filesystem;
+#if defined(_WIN32)
+constexpr const char *kOs = "windows", *kExe = ".exe", *kBuildScript = "build.bat";
+#elif defined(__APPLE__)
+constexpr const char *kOs = "macos", *kExe = "", *kBuildScript = "build.ps1";
+#else
+constexpr const char *kOs = "linux", *kExe = "", *kBuildScript = "build.ps1";
+#endif
+
+fs::path pathFrom(const std::string& utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
+
+// The first of these files that exists, as UTF-8
+std::string firstFile(const std::vector<fs::path>& files) {
+    std::error_code ec;
+    for (const fs::path& file : files)
+        if (fs::is_regular_file(file, ec)) {
+            const std::u8string found = file.u8string();
+            return {found.begin(), found.end()};
+        }
+    return {};
+}
+
 } // namespace
 
 bool readNavMesh(const std::string& bytes, NavMeshView& out) {
@@ -63,30 +85,22 @@ bool readNavMesh(const std::string& bytes, NavMeshView& out) {
 std::string navMeshFileFor(const std::string& sceneStem) { return "navmesh/" + sceneStem + ".navmesh"; }
 
 std::string headlessProgram(const std::string& projectDirectory, const std::string& projectName) {
-    namespace fs = std::filesystem;
     if (projectDirectory.empty() || projectName.empty()) return {};
-#if defined(_WIN32)
-    const char *os = "windows", *suffix = ".exe", *script = "build.bat";
-#elif defined(__APPLE__)
-    const char *os = "macos", *suffix = "", *script = "build.ps1";
-#else
-    const char *os = "linux", *suffix = "", *script = "build.ps1";
-#endif
-    const auto path = [](const std::string& utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); };
     std::error_code ec;
-    fs::path root = path(projectDirectory);
+    fs::path root = pathFrom(projectDirectory);
     if (!root.has_filename()) root = root.parent_path(); // a trailing slash
     const fs::path engine = root.parent_path().parent_path();
-    if (!fs::exists(root / script, ec) && root.parent_path().filename() == "samples" && fs::exists(engine / script, ec) &&
+    if (!fs::exists(root / kBuildScript, ec) && root.parent_path().filename() == "samples" && fs::exists(engine / kBuildScript, ec) &&
         fs::is_directory(engine / "engine" / "core", ec))
         root = engine;
-    const fs::path name = path(projectName + "_headless" + suffix);
-    for (const fs::path& tree : {root / "build" / os / "Release", root / "build" / "Release"})
-        if (fs::is_regular_file(tree / "bin" / name, ec)) {
-            const std::u8string found = (tree / "bin" / name).u8string();
-            return {found.begin(), found.end()};
-        }
-    return {};
+    const fs::path file = fs::path("bin") / pathFrom(projectName + "_headless" + kExe);
+    return firstFile({root / "build" / kOs / "Release" / file, root / "build" / "Release" / file});
+}
+
+std::string engineNavBaker(const std::string& engineDirectory) {
+    if (engineDirectory.empty()) return {};
+    const fs::path build = pathFrom(engineDirectory) / "build" / kOs, file = fs::path("bin") / (std::string("mealkit_navbake") + kExe);
+    return firstFile({build / "Editor" / file, build / "Release" / file, build / "Headless" / file});
 }
 
 NavBakeResult navBakeResult(const std::string& output, int exitCode) {
@@ -102,6 +116,11 @@ NavBakeResult navBakeResult(const std::string& output, int exitCode) {
             baked = true;
             if (const size_t at = line.find(" polygons "); at != std::string::npos)
                 result.polygons = static_cast<u32>(std::strtoul(line.c_str() + at + 10, nullptr, 10));
+        } else if (line.rfind("NAVMESH without ", 0) == 0) { // "Door:3 JumpPad:1"
+            for (const char c : line.substr(16)) {
+                if (c == ' ') result.without += ", ";
+                else result.without += c == ':' ? ' ' : c;
+            }
         } else if (const size_t at = line.find("[ERROR] "); at != std::string::npos) {
             result.error = line.substr(at + 8);
         }

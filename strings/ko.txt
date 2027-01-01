@@ -38,7 +38,6 @@ New instance file = 새 배치 파일
 Cannot read %s = %s 파일을 읽을 수 없어요
 %u x %u samples, %.2f m cells = 샘플 %u x %u개, 칸 %.2f m
 %zu instances = 배치 %zu개
-Brush (B) = 브러시 (B)
 Clear instances = 배치 모두 지우기
 Removes every instance of this file; Ctrl+Z brings them back = 이 파일의 배치를 모두 지워요. Ctrl+Z로 되돌려요
 Lifts the ground under the brush = 브러시 아래의 땅을 올려요
@@ -69,14 +68,6 @@ Flatten = 평평하게
 Smooth = 부드럽게
 Noise = 잔기복
 Paint layer = 층 칠하기
-Layer 1 = 층 1
-Layer 2 = 층 2
-Layer 3 = 층 3
-Layer 4 = 층 4
-Layer 5 = 층 5
-Layer 6 = 층 6
-Layer 7 = 층 7
-Layer 8 = 층 8
 New weights for layers 5 to 8 = 층 5~8 가중치 만들기
 The two layer weight images (splatmap, splatmap2) must load and be the same size. = 층 가중치 그림 두 장(splatmap, splatmap2)이 모두 열려야 하고 크기가 같아야 해요.
 New layer weights (all layer 0) = 새 층 가중치 (모두 층 1)
@@ -1092,3 +1083,8 @@ MkEditor did not answer: see its window = MkEditor가 응답하지 않아요. �
 # Rename, folders
 Group into a folder = 폴더로 묶기
 A folder holds top-level objects: move them to the top level first = 폴더에는 맨 위 오브젝트만 담겨요. 먼저 맨 위로 옮기세요
+
+# Brush tools
+Pick a tool to paint (B). Esc puts it down. = 칠할 도구를 고르세요 (B). Esc로 내려놓아요.
+Layer %d = 층 %d
+Layer %d: %s = 층 %d: %s

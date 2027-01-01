@@ -326,7 +326,7 @@ void App::fill(DrawList& list) {
     }
     if (prepareCapture()) fillScene(list, false, false); // a picture: without the selection highlight
     else addScene(list);
-    if (m_showThumbs || m_showLibrary) prepareThumbnail();
+    if (m_showThumbs || m_showLibrary || (m_brushOn && m_brush == kBrushPaintLayer)) prepareThumbnail();
     prepareSheet();
     prepareLookDev(m_lastDt);
     prepareSideViews();

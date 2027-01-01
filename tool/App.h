@@ -653,6 +653,8 @@ private:
     bool brushActive() const;
     bool brushInput(bool free); // true: the mouse belongs to the brush this frame
     void drawBrushInspector(Entity& e);
+    void drawLayerSwatches(const std::string& model, int count);
+    bool toolTile(const char* glyph, const char* name, const char* label, const char* about, f32 width, bool on);
     void drawBrushOutline(const Heightmap* map, Vec3 center, Vec3 size, u32 color);
     // AppTerrain.cpp
     SampleRect terrainBrushStep(Heightmap& map, const Transform& w, f32 dt); // the picked height brush, one update

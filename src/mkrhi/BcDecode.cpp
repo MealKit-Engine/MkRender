@@ -192,4 +192,30 @@ void decodeBcToRgba8(Format format, u32 width, u32 height, const void* data, u8*
         }
 }
 
+Format formatWithoutBc(Format format) {
+    if (!isBlockCompressed(format)) return format;
+    return format == Format::Bc7Srgb ? Format::Rgba8Srgb : Format::Rgba8Unorm;
+}
+
+TextureInit textureWithoutBc(const TextureInit& given, std::vector<u8>& pixels) {
+    TextureInit init = given;
+    if (!isBlockCompressed(given.format)) return init;
+    init.format = formatWithoutBc(given.format);
+    const u32 faces = given.cube ? 6u : 1u;
+    u64 total = 0;
+    for (u32 mip = 0; mip < given.mipLevels; ++mip) total += faces * textureMipBytes(init.format, std::max(1u, given.width >> mip), std::max(1u, given.height >> mip));
+    pixels.resize(total);
+    const u8* src = static_cast<const u8*>(given.data);
+    u8* dst = pixels.data();
+    for (u32 face = 0; face < faces; ++face)
+        for (u32 mip = 0; mip < given.mipLevels; ++mip) {
+            const u32 w = std::max(1u, given.width >> mip), h = std::max(1u, given.height >> mip);
+            decodeBcToRgba8(given.format, w, h, src, dst);
+            src += textureMipBytes(given.format, w, h);
+            dst += textureMipBytes(init.format, w, h);
+        }
+    init.data = pixels.data();
+    return init;
+}
+
 } // namespace mkrhi

@@ -57,7 +57,7 @@ struct GpuInfo {
     u32 waveLaneCountMin = 0;
     u32 waveLaneCountMax = 0;
     bool uma = false; // shares memory with the CPU like integrated graphics
-    bool bcTextures = true; // BC7/BC5 sampled by the GPU. Without it (most phones) the Vulkan backend decodes them to RGBA8 at load (4x the memory)
+    bool bcTextures = true; // BC7/BC5 sampled by the GPU. Without it (most phones) the Vulkan and WebGPU backends decode them to RGBA8 at load (4x the memory)
     std::string unsupported; // min-spec shortfalls found by the backend (Vulkan version/features). Empty if none
 };
 

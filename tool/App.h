@@ -434,6 +434,7 @@ private:
     int m_treeRow = 0; // rows drawn so far this frame, for the stripes
     void drawInspector();
     void drawFields(Entity& e);
+    void drawKnownFields(Entity& e, std::set<std::string>& shown);
     void drawManyInspector();
     std::vector<Vec3> m_manyEuler; // rotations of the selected objects while they are dragged there
     bool m_manyTurning = false;

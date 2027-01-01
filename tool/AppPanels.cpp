@@ -262,8 +262,11 @@ void App::drawMaterialPicker(Entity& e, const std::string& model) {
 void App::drawFields(Entity& e) {
     int remove = -1;
     const float removeWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
+    std::set<std::string> shown; // drawn with their names above (AppFields.cpp)
+    drawKnownFields(e, shown);
     for (size_t i = 0; i < e.fields.size(); ++i) {
         auto& [key, value] = e.fields[i];
+        if (shown.count(key)) continue;
         ImGui::PushID(static_cast<int>(i));
         const KindField* kf = findKindField(e.kind, key);
         if (kf && !kf->readOnly && kf->hint.find("pick=list:flow.from") != std::string::npos) {
@@ -303,6 +306,7 @@ void App::drawFields(Entity& e) {
             for (const KindField& f : k->fields)
                 if (std::none_of(e.fields.begin(), e.fields.end(), [&](const auto& l) { return l.first == f.path; })) e.fields.push_back({f.path, f.value});
     }
+    if (!form::foldSection(tr("Advanced"), tr("add a field line by name"))) return;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(tr("Add field")).x - ImGui::GetStyle().FramePadding.x * 4);
     ImGui::InputTextWithHint("##newfield", tr("field name"), m_newField, sizeof(m_newField));
     ImGui::SameLine();

@@ -15,6 +15,75 @@ bool goodName(const std::string& name) {
 
 } // namespace
 
+// The toon look and the outline (MaterialData: kMaterialToon, kMaterialOutline). own: drawMaterialInstance's row with a tick
+template <class Own> void App::drawToonValues(MaterialInstance& v, const MaterialData& base, const Own& own) {
+    using Outline = MaterialInstance::Outline;
+    const auto slider = [](f32 low, f32 high, const char* format = "%.3f") {
+        return [=](const char* label, f32& x) { return ImGui::SliderFloat(label, &x, low, high, format); };
+    };
+    const auto tick = [](const char* label, bool& on) { return checkbox(label, &on); };
+    const auto color = [](const char* label, std::array<f32, 3>& c) { return colorEdit(label, c.data(), ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float, true); };
+    // The base material's picture is inside its model, so there is no path to show. A tick starts with no picture
+    const auto picture = [&](const char* id, const char* label, std::optional<std::string>& value, u32 baseTexture) {
+        const bool had = value.has_value();
+        own(id, label, value, std::string(baseTexture == kNoTexture ? "" : tr("(the model's own)")), [this](const char* text, std::string& file) { return picturePicker(text, file); });
+        if (!had && value) value->clear();
+    };
+    const auto array = [](const f32 (&c)[3]) { return std::array<f32, 3>{c[0], c[1], c[2]}; };
+
+    form::section(tr("Toon"));
+    own("toon", tr("Toon shading"), v.toon, (base.features & kMaterialToon) != 0, tick);
+    ImGui::SetItemTooltip("%s", tr("Lit and shade colors with an edge between them, like VRM's MToon. Works in scenes lit physically too; the Unlit lighting model ignores it"));
+    if (v.toon.value_or((base.features & kMaterialToon) != 0)) {
+        own("shadeColor", tr("Shade color"), v.shadeColor, array(base.shadeColor), color);
+        picture("shadeTexture", tr("Shade picture"), v.shadeMultiplyTexture, base.shadeMultiplyTexture);
+        ImGui::SetItemTooltip("%s", tr("Multiplied with the shade color"));
+        own("shift", tr("Shade shift"), v.shadingShift, base.shadingShift, slider(-1.0f, 1.0f));
+        ImGui::SetItemTooltip("%s", tr("Where the shade starts: above 0 more of the surface is lit, below 0 less"));
+        own("toony", tr("Edge hardness"), v.shadingToony, base.shadingToony, slider(0.0f, 1.0f));
+        ImGui::SetItemTooltip("%s", tr("1: a sharp edge between light and shade. 0: a gradual one"));
+        picture("shiftTexture", tr("Shift picture"), v.shadingShiftTexture, base.shadingShiftTexture);
+        ImGui::SetItemTooltip("%s", tr("Its red channel is added to the shade shift, for spots that stay lit or in shade"));
+        own("shiftScale", tr("Shift picture strength"), v.shadingShiftTextureScale, base.shadingShiftTextureScale, slider(-2.0f, 2.0f));
+        picture("ramp", tr("Ramp picture"), v.shadingRampTexture, base.shadingRampTexture);
+        ImGui::SetItemTooltip("%s", tr("From left (shade) to right (lit): how much of the lit color shows, per channel"));
+        own("shadow", tr("Received shadows"), v.receiveShadow, base.receiveShadow, slider(0.0f, 1.0f));
+        ImGui::SetItemTooltip("%s", tr("0: no shadows of other objects or its own hair fall on it"));
+        own("gi", tr("Even ambient light"), v.giEqualization, base.giEqualization, slider(0.0f, 1.0f));
+        ImGui::SetItemTooltip("%s", tr("1: the ambient light is the same from every side, so it shapes nothing"));
+    }
+
+    form::section(tr("Outline"));
+    const auto modeOf = [&] {
+        return v.outlineWidthMode.value_or(!(base.features & kMaterialOutline) ? Outline::None : base.outlineWidthMode == kOutlineScreen ? Outline::Screen : Outline::World);
+    };
+    const Outline before = modeOf();
+    own("mode", tr("Line"), v.outlineWidthMode, before, [](const char* label, Outline& mode) {
+        const char* const names[] = {tr("No outline"), tr("Width in meters"), tr("Same width on screen")};
+        int at = static_cast<int>(mode);
+        if (!ImGui::Combo(label, &at, names, 3)) return false;
+        mode = static_cast<Outline>(at);
+        return true;
+    });
+    const Outline mode = modeOf();
+    if (mode != before) { // the units differ: a width that suits a character, or the base material's with its mode
+        if (!v.outlineWidthMode || mode == Outline::None) v.outlineWidth.reset();
+        else v.outlineWidth = mode == Outline::Screen ? 0.002f : 0.005f;
+    }
+    if (mode == Outline::None) return;
+    own("width", mode == Outline::Screen ? tr("Width (part of the height)") : tr("Width (m)"), v.outlineWidth, base.outlineWidth, slider(0.0f, mode == Outline::Screen ? 0.01f : 0.05f, "%.4f"));
+    if (mode == Outline::Screen) ImGui::SetItemTooltip("%s", tr("Of the picture's height: 0.002 is about 2 pixels at 1080"));
+    own("lineColor", tr("Color"), v.outlineColor, array(base.outlineColor), color);
+    picture("widthTexture", tr("Width picture"), v.outlineWidthMultiplyTexture, base.outlineWidthMultiplyTexture);
+    ImGui::SetItemTooltip("%s", tr("Its green channel multiplies the width: black for no line there"));
+    own("smooth", tr("Closed corners"), v.outlineSmoothNormals, base.outlineSmoothNormals != 0, tick);
+    ImGui::SetItemTooltip("%s", tr("Keeps the line whole at hard edges and seams"));
+    if (v.toon.value_or((base.features & kMaterialToon) != 0)) {
+        own("lineLight", tr("Takes the surface's light"), v.outlineLightingMix, base.outlineLightingMix, slider(0.0f, 1.0f));
+        ImGui::SetItemTooltip("%s", tr("0: the line has its own color everywhere. 1: it is multiplied with the lit surface's"));
+    }
+}
+
 bool App::materialDirty() const { return !m_matPath.empty() && m_matValues != m_matSaved; }
 
 void App::askNewMaterialInstance(const std::string& base, const MaterialInstance& from) {
@@ -144,7 +213,7 @@ void App::drawMaterialInstance() {
     }
 
     const float scale = ImGui::GetStyle().FontScaleDpi;
-    ImGui::SetNextWindowSize(ImVec2(360.0f * scale, 320.0f * scale), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(420.0f * scale, 480.0f * scale), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetWorkCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
     bool open = true;
     const std::string title = std::string(tr("Material Instance")) + "###materialinstance";
@@ -154,6 +223,8 @@ void App::drawMaterialInstance() {
         ImGui::TextDisabled("%s", m_matValues.base.c_str());
 
         MaterialData base;
+        const float buttons = 2.0f * ImGui::GetFrameHeightWithSpacing() + 2.0f * ImGui::GetStyle().ItemSpacing.y;
+        ImGui::BeginChild("values", ImVec2(0.0f, -buttons)); // Save stays in sight however long the list is
         if (!m_assets.baseMaterial(m_matValues.base, base)) {
             ImGui::TextColored(mkkit::danger(), "%s", tr("The base material isn't there"));
         } else {
@@ -186,10 +257,12 @@ void App::drawMaterialInstance() {
             own("emissive", tr("Emissive"), v.emissive, emissive, [](const char* label, std::array<f32, 3>& c) {
                 return colorEdit(label, c.data(), ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR, true);
             });
+            drawToonValues(v, base, own);
             if (v != before) m_assets.previewMaterial(m_matPath, v);
         }
         // One undo step for each finished change, not for each frame of a drag
         if (!ImGui::IsAnyItemActive()) commitMaterialStep();
+        ImGui::EndChild();
 
         ImGui::Separator();
         ImGui::BeginDisabled(!materialDirty());

@@ -46,6 +46,7 @@ struct ModelEntry {
     PickMesh pick; // its triangles, for clicking in the view
     std::vector<Vec3> hull; // edges of the collision hull in model space, two points each (CollisionShape.h)
     std::vector<Vec3> triangleEdges; // the same of its triangles, empty when skinned ("collision mesh")
+    bool smoothHull = false; // drawn with a material instance: made while it wanted outlineSmoothNormals
     bool skinned() const { return skeleton.valid(); }
 };
 
@@ -215,11 +216,12 @@ private:
     std::map<std::pair<std::string, std::string>, ModelEntry> m_variants; // (model, material field); not ok: error says why
     struct Instance {
         MaterialInstance values;
-        std::string fileError, baseError;
+        std::string fileError, baseError, pictureError;
         long long time = -2; // of the file as read
         std::chrono::steady_clock::time_point checked{};
         u32 material = 0;
         bool made = false, read = false, preview = false, stale = false;
+        bool smoothHull = false; // its outline wants the smoothed normals createMesh makes
     };
     std::map<std::string, Instance> m_instances; // by file
     Instance& instance(const std::string& path); // read and applied again when the file or its base has changed

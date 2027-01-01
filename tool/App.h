@@ -280,6 +280,7 @@ private:
     void commitMaterialStep();
     void stepMaterial(bool back);
     void drawMaterialInstance();
+    template <class Own> void drawToonValues(MaterialInstance& v, const MaterialData& base, const Own& own);
     void drawNewMaterialInstance();
     std::string m_matPath; // relative to assets; empty: none open
     MaterialInstance m_matValues, m_matSaved, m_matStep, m_matNew;

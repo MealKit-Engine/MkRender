@@ -446,10 +446,19 @@ struct FeatureKey {
     bool color;        // three linear color values (otherwise a single number)
     size_t offset;     // value within MaterialData
     bool main = true;  // a non-color key that turns the feature on (glowSpeed and glowFlicker only set values)
+    enum { Factor, Signed, Whole } number = Factor; // from 0 up, any number, a u32 that is 0 or 1
 };
 const FeatureKey kFeatureKeys[] = {
     {"outline", "Outline width (m)", kMaterialOutline, false, offsetof(MaterialData, outlineWidth)},
     {"outlineColor", "Outline color", kMaterialOutline, true, offsetof(MaterialData, outlineColor)},
+    {"outlineWidthMode", "Outline width: 0 = meters, 1 = share of the picture's height", kMaterialOutline, false, offsetof(MaterialData, outlineWidthMode), false, FeatureKey::Whole},
+    {"outlineSmoothNormals", "Outline closes hard edges (0 or 1)", kMaterialOutline, false, offsetof(MaterialData, outlineSmoothNormals), false, FeatureKey::Whole},
+    {"outlineLightingMix", "Outline takes the surface's light (0..1, toon)", kMaterialOutline, false, offsetof(MaterialData, outlineLightingMix), false},
+    {"toon", "Toon shade edge (0 soft .. 1 hard)", kMaterialToon, false, offsetof(MaterialData, shadingToony)},
+    {"shadeColor", "Toon shade color", kMaterialToon, true, offsetof(MaterialData, shadeColor)},
+    {"shadingShift", "Toon shade shift (-1..1, above 0 = more lit)", kMaterialToon, false, offsetof(MaterialData, shadingShift), false, FeatureKey::Signed},
+    {"receiveShadow", "Toon shadows received (0..1)", kMaterialToon, false, offsetof(MaterialData, receiveShadow), false},
+    {"giEqualization", "Toon even ambient light (0..1)", kMaterialToon, false, offsetof(MaterialData, giEqualization), false},
     {"wind", "Wind sway (m, vertex alpha)", kMaterialWind, false, offsetof(MaterialData, windStrength)},
     {"rim", "Rim light strength", kMaterialRim, false, offsetof(MaterialData, rimStrength)},
     {"rimColor", "Rim light color", kMaterialRim, true, offsetof(MaterialData, rimColor)},
@@ -573,8 +582,16 @@ void applyMaterialExtras(const char* json, MaterialData& material, std::vector<s
             problems.push_back("'" + v.key + "' needs " + (key->color ? "a color (3 numbers)" : "a number") + " (ignored)");
             continue;
         }
-        f32* target = reinterpret_cast<f32*>(reinterpret_cast<u8*>(&material) + key->offset);
-        for (size_t i = 0; i < want; ++i) target[i] = std::max(v.numbers[i], 0.0f);
+        u8* target = reinterpret_cast<u8*>(&material) + key->offset;
+        if (key->number == FeatureKey::Whole) {
+            const u32 whole = v.numbers[0] >= 0.5f ? 1u : 0u;
+            std::memcpy(target, &whole, sizeof(whole));
+        } else {
+            for (size_t i = 0; i < want; ++i) {
+                const f32 number = key->number == FeatureKey::Signed ? v.numbers[i] : std::max(v.numbers[i], 0.0f);
+                std::memcpy(target + i * sizeof(f32), &number, sizeof(number));
+            }
+        }
         if (!key->color && key->main) material.features |= key->feature; // only main keys turn features on (color alone leaves it off by default)
     }
 }

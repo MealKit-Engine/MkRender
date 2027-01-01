@@ -1269,7 +1269,9 @@ FrameParams App::frameParams(bool areas) const {
     p.time = m_shot ? 0.0f : static_cast<f32>(m_time);
     p.debugView = m_debugView; // the scene view only: probe bakes and the grading capture set None again
     PostParams& post = p.post;
-    post.toneMapping = env.postValue("toneMapping") != "false";
+    // "neutral" counts with toneMapping off, so an engine that doesn't know it still shows the painted colors
+    post.neutral = env.postValue("toneMapping") == "false" && env.postValue("neutral") == "true";
+    post.toneMapping = env.postValue("toneMapping") != "false" || post.neutral;
     post.punchy = env.postValue("punchy") != "false";
     parseFloat(env.postValue("exposure"), post.exposure);
     parseFloat(env.postValue("bloomIntensity"), post.bloomIntensity);

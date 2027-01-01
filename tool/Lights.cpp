@@ -181,6 +181,9 @@ void setAnimeLook(Environment& env) {
     env.skyColor = {0.22f, 0.28f, 0.4f};
     env.groundColor = {0.26f, 0.24f, 0.22f};
     env.setPost("toneMapping", "false");
+    env.setPost("neutral", "true");
+    // Bloom starts half a step below its threshold (Post.hlsl PSBloomDown): from 1.5 on, nothing up to white glows
+    if (std::strtof(env.postValue("bloomThreshold").c_str(), nullptr) < 1.5f) env.setPost("bloomThreshold", "1.5");
 }
 
 } // namespace mkrender::tool

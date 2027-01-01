@@ -125,10 +125,14 @@ void testAnimeLook() {
     env.sunDirection = {0.0f, 1.0f, 0.0f};
     env.fogDensity = 0.02f;
     setAnimeLook(env);
+    CHECK(env.postValue("neutral") == "true" && env.postValue("bloomThreshold") == "1.5"); // the effects work, and white doesn't glow
     CHECK(env.postValue("toneMapping") == "false" && env.sunDirection.y == 1.0f && env.fogDensity == 0.02f && env.postValue("bloomIntensity") == "0.25");
     const Vec3 lit = env.sunColor + (env.skyColor + env.groundColor) * 0.5f; // a wall facing the sun
     CHECK(std::fabs(lit.x - 1.0f) < 0.03f && std::fabs(lit.y - 1.0f) < 0.03f && std::fabs(lit.z - 1.0f) < 0.03f);
-    CHECK(Environment{}.postValue("toneMapping") == "true"); // a scene that says nothing looks as before
+    env.setPost("bloomThreshold", "3");
+    setAnimeLook(env);
+    CHECK(env.postValue("bloomThreshold") == "3");
+    CHECK(Environment{}.postValue("toneMapping") == "true" && Environment{}.postValue("neutral") == "false"); // a scene that says nothing looks as before
 }
 
 void testKinds() {

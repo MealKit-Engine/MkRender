@@ -35,7 +35,7 @@ int g_failures = 0;
 const char* const kStart =
     "# MealKit scene\n@format scene 6\n\n"
     "sun 0.4 0.8 0.3\nsunColor 1 0.95 0.85\nsky 0.18 0.36 0.85\ngroundColor 0.2 0.17 0.14\nfog 0.55 0.7 0.95 0.003\n"
-    "post toneMapping true\npost punchy true\npost exposure 0\npost lut \npost bloomIntensity 0.25\npost bloomThreshold 1\npost bloomTint 1 1 1\n"
+    "post toneMapping true\npost neutral false\npost punchy true\npost exposure 0\npost lut \npost bloomIntensity 0.25\npost bloomThreshold 1\npost bloomTint 1 1 1\n"
     "post vignette 0\npost vignetteSmoothness 0.5\npost grain 0\npost chromaticAberration 0\npost heightFogDensity 0\npost heightFogBase 0\n"
     "post heightFogFalloff 0.5\npost heightFogMaxOpacity 0.92\n"
     "\nentity\nid 1\nname Floor\nkind solid\nposition 0 0 0\nrotation 0 0 0 1\nscale 10 1 10\ncolor FFC8C8C8\nflags 0\nend\n"

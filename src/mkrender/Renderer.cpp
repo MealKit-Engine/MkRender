@@ -4,6 +4,7 @@
 
 #include "mkrender/DrawList.h"
 #include "mkrender/LightCluster.h"
+#include "mkrhi/BcDecode.h"
 #include "mkrhi/Log.h"
 
 #include <algorithm>
@@ -650,7 +651,7 @@ u16 toHalf(f32 v) { // 0 < v < 65504, normal values only
     return static_cast<u16>(std::clamp(exponent + 14, 1, 30) << 10 | static_cast<int>((fraction * 2.0f - 1.0f) * 1024.0f));
 }
 f32 srgbEncode(f32 v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; }
-constexpr u32 kPostToneMap = 1u, kPostFxaa = 2u, kPostDither = 4u, kPostSharpen = 8u, kPostPunchy = 16u, kPostEdgeUpscale = 64u; // Post.hlsl kPost*
+constexpr u32 kPostToneMap = 1u, kPostFxaa = 2u, kPostDither = 4u, kPostSharpen = 8u, kPostPunchy = 16u, kPostEdgeUpscale = 64u, kPostNeutral = 128u; // Post.hlsl kPost*
 constexpr u32 kLutWidth = kLutSize * kLutSize; // 32³ as a horizontal strip 1024 × 32 (32 cells per blue slice)
 
 // Color blindness correction (Fidaner-style daltonize): simulates the colors that person sees from linear RGB with Machado 2009 (severity 1.0),
@@ -1194,6 +1195,15 @@ struct Renderer::Impl {
     std::vector<u32> movedIds;   // drawMoved scratch
     std::vector<MaterialGpu> materials; // 0 = default white. Written to the upload ring every frame
     std::vector<mkrhi::Texture> textures;
+    // WebGPU: a material's textures must be pooled ones (square, power of two). For the others, by textureIndex: a square copy's
+    // pixels, kept until the first material takes it. Sprites and UI name their textures (useTextures) and read the original
+    struct SquareCopy {
+        mkrhi::TextureInit init;
+        std::vector<u8> pixels;
+        mkrhi::Texture texture;
+    };
+    std::unordered_map<u32, SquareCopy> squareCopies;
+    MaterialData withSquareTextures(MaterialData d);
     mkrhi::Texture toonRamp; // kToonRampWidth × 1, contents changed by setToonRamp
     f32 hatchSpacing = 4.0f, hatchStrength = 0.0f, hatchThreshold = 0.6f; // setHatching (strength 0 = off)
 
@@ -2043,8 +2053,27 @@ void Renderer::setMaterialSurfaceParams(u32 material, const f32 (&values)[kSurfa
     std::memcpy(m->materials[material].surfaceParams, values, sizeof(values));
 }
 
+// The material with the square copies in place of the textures it can't read. Terrain layers 4..7 and their splat map stay
+MaterialData Renderer::Impl::withSquareTextures(MaterialData d) {
+    if (squareCopies.empty()) return d;
+    for (u32* index : {&d.baseColorTexture, &d.normalTexture, &d.metallicRoughnessTexture, &d.emissiveTexture, &d.occlusionTexture, &d.outlineWidthMultiplyTexture,
+                       &d.shadeMultiplyTexture, &d.shadingShiftTexture, &d.shadingRampTexture, &d.matcapTexture, &d.rimMultiplyTexture, &d.hairHighlightTexture,
+                       &d.hairHighlightShiftTexture, &d.faceShadowTexture}) {
+        const auto it = squareCopies.find(*index);
+        if (it == squareCopies.end()) continue;
+        SquareCopy& copy = it->second;
+        if (!copy.texture) {
+            copy.init.data = copy.pixels.data();
+            copy.texture = device.createTexture(copy.init);
+            copy.pixels = {};
+        }
+        *index = device.textureIndex(copy.texture);
+    }
+    return d;
+}
+
 u32 Renderer::createMaterial(const MaterialData& d) {
-    const MaterialGpu g = toGpu(d);
+    const MaterialGpu g = toGpu(m->withSquareTextures(d));
     if (m->materials.size() >= 0xFFFF) { // vertex material is 16-bit
         MKRHI_WARN("createMaterial: too many materials, using the default");
         return 0;
@@ -2080,7 +2109,7 @@ void Renderer::updateMaterial(u32 index, const MaterialData& d) {
     if (!m || index >= m->materials.size()) return;
     const u32 surface = m->materials[index].features & 0xFFFF0000u;
     const MaterialGpu old = m->materials[index];
-    m->materials[index] = toGpu(d);
+    m->materials[index] = toGpu(m->withSquareTextures(d));
     if (!(m->materials[index].features & kMaterialTerrain)) // terrain keeps its layers 4..7 there (toGpu)
         std::memcpy(m->materials[index].surfaceParams, old.surfaceParams, sizeof(old.surfaceParams));
     if (!(m->materials[index].features & (kMaterialTerrain | kMaterialBlend))) m->materials[index].features |= surface;
@@ -2092,16 +2121,64 @@ void Renderer::updateMaterial(u32 index, const MaterialData& d) {
     }
 }
 
+namespace {
+// A 2D texture stretched to the next power of two square (4 to 512: a layer of the next pool size takes 22 MB), RGBA8, every mip
+// bilinear from the given one's. False: it is such a square already (up to 2048), or not a color format
+bool squareTexture(const mkrhi::TextureInit& given, mkrhi::TextureInit& square, std::vector<u8>& pixels) {
+    const auto powerOfTwo = [](u32 v) { return (v & (v - 1)) == 0; };
+    if (given.cube || !given.data || (given.width == given.height && powerOfTwo(given.width) && given.width >= 4 && given.width <= 2048)) return false;
+    std::vector<u8> decoded;
+    const mkrhi::TextureInit from = mkrhi::textureWithoutBc(given, decoded);
+    if (from.format != mkrhi::Format::Rgba8Unorm && from.format != mkrhi::Format::Rgba8Srgb) return false;
+    constexpr u32 kLargest = 512;
+    const u8* src = static_cast<const u8*>(from.data);
+    u32 w = from.width, h = from.height, mips = from.mipLevels;
+    const auto nextMip = [&] {
+        src += mkrhi::textureMipBytes(from.format, w, h);
+        w = std::max(1u, w / 2), h = std::max(1u, h / 2);
+        --mips;
+    };
+    while (std::max(w, h) > kLargest && mips > 1) nextMip();
+    u32 size = 4;
+    while (size < std::max(w, h) && size < kLargest) size *= 2;
+    square = {};
+    square.width = square.height = size;
+    square.mipLevels = mips;
+    square.format = from.format;
+    for (; mips > 0; nextMip(), size = std::max(1u, size / 2))
+        for (u32 y = 0; y < size; ++y)
+            for (u32 x = 0; x < size; ++x) {
+                const f32 u = std::clamp((static_cast<f32>(x) + 0.5f) * static_cast<f32>(w) / static_cast<f32>(size) - 0.5f, 0.0f, static_cast<f32>(w - 1));
+                const f32 v = std::clamp((static_cast<f32>(y) + 0.5f) * static_cast<f32>(h) / static_cast<f32>(size) - 0.5f, 0.0f, static_cast<f32>(h - 1));
+                const u32 x0 = static_cast<u32>(u), y0 = static_cast<u32>(v), x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
+                const f32 fx = u - static_cast<f32>(x0), fy = v - static_cast<f32>(y0);
+                for (u32 c = 0; c < 4; ++c) {
+                    const auto at = [&](u32 tx, u32 ty) { return static_cast<f32>(src[(static_cast<size_t>(ty) * w + tx) * 4 + c]); };
+                    const f32 top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx, bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+                    pixels.push_back(static_cast<u8>(top + (bottom - top) * fy + 0.5f));
+                }
+            }
+    return true;
+}
+} // namespace
+
 u32 Renderer::createTexture(const mkrhi::TextureInit& init) {
     const mkrhi::Texture t = m->device.createTexture(init);
     m->textures.push_back(t);
-    return m->device.textureIndex(t);
+    const u32 index = m->device.textureIndex(t);
+    Impl::SquareCopy copy;
+    if (!m->device.readsEveryTexture() && squareTexture(init, copy.init, copy.pixels)) m->squareCopies[index] = std::move(copy);
+    return index;
 }
 
 void Renderer::destroyTexture(u32 index) {
     if (!m) return;
     for (size_t i = 0; i < m->textures.size(); ++i) {
         if (m->device.textureIndex(m->textures[i]) != index) continue;
+        if (const auto copy = m->squareCopies.find(index); copy != m->squareCopies.end()) {
+            if (copy->second.texture) m->device.destroyTexture(copy->second.texture);
+            m->squareCopies.erase(copy);
+        }
         m->device.destroyTexture(m->textures[i]);
         m->textures[i] = m->textures.back();
         m->textures.pop_back();
@@ -3602,7 +3679,7 @@ void Renderer::Impl::runPost(PostChain& chain, const PostParams& post, const f32
                             postOptions.chromaticAberration ? std::clamp(post.chromaticAberration, 0.0f, 0.1f) : 0.0f,
                             std::fmod(time, 64.0f), std::clamp(resolution.sharpness, 0.0f, 1.0f)};
     const bool metered = &chain == &mainChain && autoExposureOn && post.autoExposure && tone;
-    const u32 flags = (tone ? kPostToneMap | kPostDither | (postOptions.antiAliasing ? kPostFxaa : 0u) | (post.punchy ? kPostPunchy : 0u) : 0u) |
+    const u32 flags = (tone ? kPostToneMap | kPostDither | (postOptions.antiAliasing ? kPostFxaa : 0u) | (post.neutral ? kPostNeutral : post.punchy ? kPostPunchy : 0u) : 0u) |
                       (sharpen ? kPostSharpen : 0u) | (edgeUpscale ? kPostEdgeUpscale : 0u) | (metered ? kPostAutoExposure : 0u);
     const u32 postTextures[4] = {bloomReady ? device.textureIndex(device.renderTargetTexture(chain.bloom[0])) : kNoTexture,
                              tone && (lut != 0 || postOptions.colorBlind != ColorBlindMode::Off) ? device.textureIndex(luts[lut].texture)

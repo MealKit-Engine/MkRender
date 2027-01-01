@@ -1,5 +1,7 @@
 #include "PickMesh.h"
 
+#include "mkrender/Renderer.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -27,15 +29,18 @@ PickMesh::PickMesh(const MeshData& mesh, const std::vector<MaterialData>& materi
         const u16 material = mesh.vertices[vertex].material;
         return material < materials.size() && (materials[material].features & feature) != 0;
     };
-    // One translucent material and the renderer draws the whole mesh with both faces (Renderer.cpp "magic")
-    bool blend = false;
-    for (u32 v = 0; v < mesh.vertices.size() && !blend; ++v) blend = has(v, kMaterialBlend);
+    // The magic look (static, translucent and glowing) and water are drawn with both faces (Renderer.cpp "magic")
+    const auto magic = [&](u32 vertex) {
+        if (!mesh.skin.empty() || !has(vertex, kMaterialBlend | kMaterialWater) || has(vertex, kMaterialLitBlend)) return false;
+        const f32* e = materials[mesh.vertices[vertex].material].emissive;
+        return has(vertex, kMaterialWater) || e[0] > 0.0f || e[1] > 0.0f || e[2] > 0.0f;
+    };
     m_triangles.reserve(mesh.indices.size() / 3);
     for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
         const Triangle t{mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2], false};
         if (std::max({t.a, t.b, t.c}) >= m_points.size()) continue;
         m_triangles.push_back(t);
-        m_triangles.back().bothSides = blend || has(t.a, kMaterialDoubleSided);
+        m_triangles.back().bothSides = has(t.a, kMaterialDoubleSided) || magic(t.a);
     }
     if (m_triangles.empty()) return;
     if (mesh.skin.size() == m_points.size()) {

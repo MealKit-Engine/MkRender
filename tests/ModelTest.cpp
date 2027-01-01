@@ -171,6 +171,26 @@ int main() {
     CHECK(m.pieceCount == 2 && m.pieces.vertices.size() == 8 && m.mesh.vertices.size() == 4 && m.shapeKeys.size() == 2);
     CHECK(isNear(m.boundsMax, {1, 1, 0}));
 
+    // A joint that turns with another one (VRMC_node_constraint; the engine's asset tests have the other kinds)
+    {
+        const std::string file = chain(folder, "follow.gltf", 20, 0.0f, true);
+        std::ifstream in(file, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        const size_t at = text.find(R"("name":"j5")");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) text.insert(at, R"("extensions":{"VRMC_node_constraint":{"specVersion":"1.0","constraint":{"rotation":{"source":2}}}},)");
+        std::ofstream(file, std::ios::binary) << text;
+        CHECK(loadGltf(file, m, error) && m.warnings.empty() && m.skeleton.constraints.size() == 1);
+        std::vector<JointPose> pose;
+        std::vector<Mat4> world;
+        restPose(m.skeleton, pose);
+        pose[2].rotation = {0, 0, 0.70710678f, 0.70710678f}; // a quarter turn: up becomes left, and with the second one down
+        jointMatrices(m.skeleton, pose, world);
+        CHECK(std::fabs(world[5].m[3][0] + 0.03f) < 1e-5f && std::fabs(world[6].m[3][1] - world[5].m[3][1] + 0.01f) < 1e-5f);
+        CHECK(pose[5].rotation.w == 1.0f); // the pose itself stays
+    }
+
     // Two skins as one skeleton, more than 64 joints, and the clip of a file without a mesh
     for (const f32 apart : {0.0f, 2.0f}) {
         CHECK(loadGltf(chain(folder, "chain.gltf", 200, apart, true), m, error) && m.warnings.empty());

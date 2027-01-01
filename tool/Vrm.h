@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Anim.h"
 #include "mkrender/Mesh.h"
 
 #include <string>
@@ -50,6 +51,7 @@ struct VrmSource {
     u32 version = 0; // 0: no VRM, 1: 0.x, 2: 1.0 (it looks the other way)
     std::vector<Expression> expressions;
     std::vector<Material> materials; // per glTF material
+    std::vector<JointConstraint> constraints; // joint, source: glTF nodes
     std::vector<std::string> problems;
 };
 

@@ -105,6 +105,14 @@ bool App::writeProject(const std::string& text) {
     return true;
 }
 
+void App::setProjectSetting(const std::string& key, const std::string& value) {
+    std::string text;
+    if (m_project.empty() || m_coedit.joined() || !readText(utf8Of(pathOf(m_project) / "mealkit.project"), text)) return;
+    if (m_projectUndoFor != m_project) m_projectUndo.clear(), m_projectUndoFor = m_project;
+    const std::string changed = setProjectValue(text, key, value);
+    if (changed != text && writeProject(changed)) m_projectUndo.push_back(text);
+}
+
 void App::drawProjectSettings() {
     if (!m_showProject || m_project.empty()) return;
     const float dpi = form::dpi();
@@ -179,10 +187,7 @@ void App::drawProjectSettings() {
     ImGui::SetItemTooltip("%s", tr("Lower it to see what upscaling and sharpening do"));
     ImGui::End();
 
-    if (!key.empty()) {
-        const std::string changed = setProjectValue(text, key, value);
-        if (changed != text && writeProject(changed)) m_projectUndo.push_back(text);
-    }
+    if (!key.empty()) setProjectSetting(key, value);
 }
 
 } // namespace mkrender::tool

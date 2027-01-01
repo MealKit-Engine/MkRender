@@ -2,6 +2,7 @@
 #include "AppShared.h"
 
 #include "AssetTrash.h"
+#include "Lights.h"
 
 #include <mkkit/AssetDrag.h>
 
@@ -223,6 +224,29 @@ void App::prepareLookDev(f64 dt) {
 
 // ---------------------------------------------------------------- Assets window
 
+bool App::toonModel(const std::string& path) {
+    if (path.empty()) return false;
+    const ModelEntry& m = m_assets.model(path);
+    return m.ok && std::any_of(m.materialData.begin(), m.materialData.end(), [](const MaterialData& d) { return (d.features & kMaterialToon) != 0; });
+}
+
+void App::lookForToon(const std::vector<std::string>& models) {
+    if (m_scene.environment.postValue("toneMapping") == "false") return;
+    if (std::none_of(models.begin(), models.end(), [&](const std::string& path) { return toonModel(path); })) return;
+    // Only a scene that isn't a file yet, with nothing of its own in it: no light set, no other model
+    const size_t withModel = static_cast<size_t>(std::count_if(m_scene.entities.begin(), m_scene.entities.end(), [](const Entity& e) { return !e.model.empty(); }));
+    const size_t placed = static_cast<size_t>(std::count_if(models.begin(), models.end(), [](const std::string& path) { return !path.empty(); }));
+    if (m_path.empty() && !m_coedit.joined() && withModel == placed && environmentLines(m_scene.environment) == environmentLines(Environment{})) {
+        Environment env = m_scene.environment;
+        setAnimeLook(env);
+        m_edit.update(m_scene.environment, env); // the same undo step as the model
+        say(trn("Toon model: this new scene has the anime look now (Environment window)"));
+    } else if (m_path.empty() || m_animeTold != m_path) {
+        m_animeTold = m_path;
+        say(trn("Toon model: for its painted colors, press Anime look in the Environment window"));
+    }
+}
+
 void App::placeAsset(const std::string& path, Vec3 at) {
     const std::string ext = lower(utf8Of(pathOf(path).extension()));
     if (ext == ".scene") {
@@ -248,6 +272,9 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         m_selected = roots.empty() ? 0 : roots.back();
         if (ext == ".scene") say(trn("Placed scene %s (%u objects)"), path.c_str(), static_cast<unsigned>(prefab.entities.size() - 1));
         else say(trn("Placed prefab %s (%u objects)"), path.c_str(), static_cast<unsigned>(prefab.entities.size()));
+        std::vector<std::string> models;
+        for (const Entity& e : prefab.entities) models.push_back(e.model);
+        lookForToon(models);
         return;
     }
     const std::string name = utf8Of(pathOf(path).stem());
@@ -269,6 +296,7 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         const ModelEntry& m = m_assets.model(path);
         if (m.ok) e.position.y -= m.boundsMin.y; // stand on the point
         addEntity(std::move(e));
+        lookForToon({path});
     }
 }
 

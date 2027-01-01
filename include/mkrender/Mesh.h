@@ -122,4 +122,5 @@ struct MaterialData {
 
 namespace mkrender {
 static_assert(sizeof(Vertex) == 36 && sizeof(SkinWeights) == 8 && sizeof(BoneMatrix) == 48 && sizeof(VertexOffset) == 24, "mkrender mesh layouts");
+inline constexpr u32 kMaxSkinJoints = 256; // palette slots of one skinned mesh: SkinWeights::joints has 8 bits for each
 } // namespace mkrender

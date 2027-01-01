@@ -21,6 +21,7 @@
 //   texturesize <pixels>            textures at most this wide and high
 //   attach <name> <x y z> <rotation x y z> <joint>   a named place on a joint where something is held (meters and degrees in the joint's frame;
 //                                                    the joint's name is the rest of the line)
+//   animations <file>               a glTF file (path under assets, the rest of the line) whose clips this model plays too: same joint names
 // A picture a glTF refers to can have its own "<picture>.import" with a texturesize line.
 // Lines this doesn't know are kept. No window, no GPU.
 namespace mkrender::tool {
@@ -52,6 +53,7 @@ struct ImportSettings {
     bool lods = true;
     u32 textureSize = 0;              // 0: as in the file
     std::vector<ImportAttach> attach;
+    std::vector<std::string> animations; // paths under assets
     std::vector<std::string> others;  // comments and lines of other settings, written back as they are
 };
 

@@ -432,6 +432,9 @@ void App::coeditFrame() {
         args >> file >> at.x >> at.y >> at.z;
         placeAsset(file, at);
         done();
+    } else if (word == "open") { // open <scene>: of this project, as a double click in Assets
+        openPlacedScene(rest);
+        done();
     } else if (word == "replace") { // replace <asset>: the selection with it
         replaceSelected(rest);
         done();

@@ -1,5 +1,6 @@
 // MkRender window: Hierarchy, Inspector, Composition, Environment, Stats, viewport overlay.
 #include "AppShared.h"
+#include "SubScene.h"
 #include "RenderDoc.h"
 
 #include "CollisionShape.h"
@@ -1042,6 +1043,11 @@ void App::drawOverlay() {
             } else if (e.is(kKindCamera)) color = IM_COL32(150, 220, 150, 240), glyph = "C";
             else if (e.is(kKindScatter)) color = IM_COL32(120, 200, 120, 200), glyph = "#";
             else if (e.is(kKindSprite)) color = IM_COL32(220, 160, 240, 220), glyph = "I";
+            else if (e.is(kKindGroup)) {
+                color = IM_COL32(170, 190, 255, 240), glyph = "G";
+                Vec3 lo, hi;
+                if (selected && boundsUnder(m_scene, e.id, lo, hi)) boxLines({}, lo, hi, selectedColor, 1.5f);
+            }
             const f32 r = 9.0f;
             dl->AddCircleFilled({x, y}, r, IM_COL32(20, 20, 24, 200));
             dl->AddCircle({x, y}, r, selected ? selectedColor : color, 0, selected ? 2.5f : 1.5f);

@@ -211,6 +211,7 @@ bool App::loadScenePath(const std::string& path) {
     m_externalChange = false;
     m_warnings = warnings;
     m_selected = 0;
+    m_selection.clear(); // else the same numbers stay selected in another scene
     m_pinned.clear();
     m_selectionHistory.clear();
     m_autosaveAt = m_time + m_autosaveMinutes * 60.0;
@@ -276,6 +277,7 @@ bool App::save() {
     addRecent(m_path);
     saveViewState();
     say(trn("Saved %s"), m_path.c_str());
+    if (!m_assets.assetsDir().empty()) updateSceneHolders(m_assets.relative(m_path));
     return true;
 }
 
@@ -331,6 +333,7 @@ void App::reloadKinds() {
     std::string error;
     if (m_kindsTime != std::filesystem::file_time_type{} && loadKinds(path, error)) {
         m_kindsLoaded = true;
+        m_noGroupKind = addGroupKind();
         size_t game = 0;
         for (const KindInfo& k : kinds()) game += k.game ? 1 : 0;
         say(trn("Object kinds: %u (%u from the game) from %s"), static_cast<unsigned>(kinds().size()), static_cast<unsigned>(game), path.c_str());
@@ -338,7 +341,7 @@ void App::reloadKinds() {
     }
     if (!error.empty()) say(trn("Object kinds: %s"), error.c_str());
     resetKinds();
-    m_kindsLoaded = false;
+    m_kindsLoaded = m_noGroupKind = false;
 }
 
 void App::checkExternalChange() {
@@ -951,7 +954,7 @@ void App::select(u32 id) {
 
 void App::frameSelected() {
     const Entity* e = m_scene.find(m_selected);
-    if (!e) return;
+    if (!e || (e->is(kKindGroup) && frameGroup(e->id))) return;
     const Transform t = worldTransform(m_scene, *e);
     Vec3 lo, hi;
     const bool shape = entityBounds(*e, lo, hi);

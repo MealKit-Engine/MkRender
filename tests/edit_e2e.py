@@ -122,6 +122,28 @@ def variant():
     c.check(c.objects[2].get("prefab") == "2 1 prefabs/big_lamp.prefab" and c.objects[3]["override"] == [], "the selection is linked to the new prefab")
     c.check("big_lamp" not in open(f"{c.assets}/prefabs/lamp.prefab").read(), "a prefab can't hold itself")
 
+def scene_in_scene():
+    c = Case("scene in scene", entity(1, "Floor", "0 -0.5 0", "8 1 8"))
+    def scene(name, entities): open(f"{c.assets}/scenes/{name}.scene", "w").write("# MealKit scene\n@format scene 6\n\nsun 0.4 0.8 0.3\nfog 1 0 0 0.25\n" + entities)
+    scene("room", entity(1, "Table", "1 0.5 0") + entity(2, "Chair", "0 0.5 2"))
+    scene("town", entity(1, "House", "0 0 0", kind="group"))
+    click = "mouse {0}\nwait 2\nbutton down\nwait 2\nbutton up\nwait 2\n"
+    c.run("place scenes/room.scene 5 0 0\nwait 2\nselect 2\nop set\\t3\\tcolor\\tFF0000FF\nwait 1\ncommand Save\nwait 2\n"
+          "place scenes/main.scene 0 0 0\nwait 2\n"  # not in itself
+          "open scenes/town.scene\nwait 2\nplace scenes/main.scene 0 0 50\nwait 2\ncommand Save\nwait 2\n"
+          "open scenes/room.scene\nwait 2\nplace scenes/town.scene 0 0 0\nwait 2\n"  # it holds this one
+          "op set\\t1\\tposition\\t-2 0.5 0\nwait 1\ncommand Save\nwait 2\n"
+          "open scenes/main.scene\nsleep 1300\nwait 4\n" + click.format("3 1 0") + "command Copy\ncommand Paste\nwait 2\n")
+    table = c.objects.get(3, {})
+    c.check(c.objects[2].get("kind") == "group" and c.objects[2].get("prefab") == "2 4294967295 scenes/room.scene" and table.get("parent") == "2", "its objects are under one group")
+    c.near(3, "position", [-2, 0.5, 0], "what was changed in the smaller scene is here")
+    c.check(table.get("color") == "FF0000FF" and table["override"] == ["color"], "what was changed here stays")
+    c.check(len(c.objects) == 7 and len([o for o in c.objects.values() if o.get("prefab", "").endswith("scenes/room.scene")]) == 6, f"a click takes the whole placed scene ({len(c.objects)} objects after a copy)")
+    town = open(f"{c.assets}/scenes/town.scene").read()
+    c.check(town.count("position -2 0.5 0") == 1 and "room.scene" not in town, "a scene that holds a scene that holds it was written too")
+    room = open(f"{c.assets}/scenes/room.scene").read()
+    c.check("group" not in room and "fog 1 0 0 0.25" in room and "fog 1 0 0 0.25" not in open(f"{c.assets}/scenes/main.scene").read(), "the smaller file has no group, and its environment stays its own")
+
 def undo():
     c = Case("undo", entity(1, "Floor", "0 -1 0"), LAMP)
     c.run("place prefabs/lamp.prefab 1 0 0\nwait 2\nop set\\t3\\tfield range\\t9\nwait 2\nundo\nwait 2")
@@ -135,7 +157,7 @@ def run(case):
     except Exception as e: failed.append(f"{case.__name__}: {e!r}"); print(f"  FAIL  {case.__name__}: {e!r}")
 
 with ThreadPoolExecutor(3) as pool:
-    list(pool.map(run, [vertex, surface, clipboard, replacing, instances, update, variant, undo]))
+    list(pool.map(run, [vertex, surface, clipboard, replacing, instances, update, variant, scene_in_scene, undo]))
 shutil.rmtree(work)
 print("\n".join(failed[-3:]))
 print("FAIL" if failed else "PASS")

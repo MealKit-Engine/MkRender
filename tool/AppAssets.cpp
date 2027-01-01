@@ -226,10 +226,9 @@ void App::prepareLookDev(f64 dt) {
 void App::placeAsset(const std::string& path, Vec3 at) {
     const std::string ext = lower(utf8Of(pathOf(path).extension()));
     if (ext == ".scene") {
-        guarded(Pending::OpenPath, m_assets.resolve(path));
-        return;
+        if (!canPlaceScene(path)) return;
     }
-    if (ext == ".prefab") {
+    if (ext == ".prefab" || ext == ".scene") { // a placed scene is an instance like a prefab's, under one group
         const Scene* found = m_prefabs.get(path);
         if (!found) {
             say(trn("Cannot place %s: %s"), path.c_str(), m_prefabs.error(path).c_str());
@@ -247,7 +246,8 @@ void App::placeAsset(const std::string& path, Vec3 at) {
         createGroup(placed.entities);
         m_selection = roots;
         m_selected = roots.empty() ? 0 : roots.back();
-        say(trn("Placed prefab %s (%u objects)"), path.c_str(), static_cast<unsigned>(prefab.entities.size()));
+        if (ext == ".scene") say(trn("Placed scene %s (%u objects)"), path.c_str(), static_cast<unsigned>(prefab.entities.size() - 1));
+        else say(trn("Placed prefab %s (%u objects)"), path.c_str(), static_cast<unsigned>(prefab.entities.size()));
         return;
     }
     const std::string name = utf8Of(pathOf(path).stem());
@@ -571,7 +571,10 @@ void App::drawAssets() {
                                 if (headers) ImGui::SetItemTooltip("%s", f.c_str());
                             }
                             if (models && ImGui::IsItemClicked()) m_lookModel = f; // Look Dev shows it
-                            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) placeAsset(f, m_pivot);
+                            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                                if (kind == ".scene") openPlacedScene(f);
+                                else placeAsset(f, m_pivot);
+                            }
                             if (ImGui::BeginDragDropSource()) {
                                 ImGui::SetDragDropPayload(kDragAsset, f.data(), f.size());
                                 mkkit::offerAssets(m_project, {f});
@@ -579,7 +582,9 @@ void App::drawAssets() {
                                 ImGui::EndDragDropSource();
                             }
                             if (ImGui::BeginPopupContextItem("assetctx")) {
+                                if (kind == ".scene" && menuItem(kIconOpenFile, tr("Open scene"))) openPlacedScene(f);
                                 if (menuItem(kIconAdd, tr("Place at the view center"))) placeAsset(f, m_pivot);
+                                if (kind == ".scene" && menuItem(kIconAdd, tr("Place at the origin (both scenes line up)"))) placeAsset(f, {});
                                 if ((kind == ".glb" || kind == ".prefab") && menuItem(kIconRefresh, tr("Replace the selection with this"), nullptr, false, m_selected != 0)) replaceSelected(f);
                                 if (menuItem(kIconFrame, tr("Find uses in this scene"))) findUses(f);
                                 if (menuItem(kIconCopy, tr("Copy path"))) ImGui::SetClipboardText(f.c_str());
@@ -636,7 +641,7 @@ void App::drawAssets() {
                 list(tr("Models"), ".glb", tr("Drag into the view to place, double-click places at the view center"));
                 list(tr("Prefabs"), ".prefab", tr("Placed objects stay linked: they follow the prefab except where you change them (Edit > Save selection as prefab makes one)"));
                 list(tr("Images"), ".png", tr("Placed as sprites"));
-                list(tr("Scenes"), ".scene", tr("Double-click opens"));
+                list(tr("Scenes"), ".scene", tr("Double-click opens. Drag into the view to place a scene in this one: it stays linked and follows its file"));
                 ImGui::EndTabBar();
             }
         }

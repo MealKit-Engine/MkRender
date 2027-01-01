@@ -87,6 +87,8 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Redo"), .chord = kRedo, .chord2 = kRedoAlt, .enabled = [this] { return materialKeys() ? !m_matRedo.empty() : graphKeys() ? m_matGraph.canStep(false) : m_edit.canStep(false); },
          .run = [this] { materialKeys() ? stepMaterial(false) : graphKeys() ? m_matGraph.step(false) : undo(true); },
          .section = trn("Edit"), .flags = mkkit::kRepeat},
+        {.name = trn("Rename"), .chord = ImGuiKey_F2, .enabled = selected, .run = [this] { startRename(m_selected); }, .section = trn("Edit")},
+        {.name = trn("Group into a folder"), .chord = ImGuiMod_Ctrl | ImGuiKey_G, .enabled = selected, .run = [this] { groupSelected(); }, .section = trn("Edit")},
         {.name = trn("Duplicate"), .chord = kDuplicate, .enabled = selected, .run = [this] { duplicateSelected(); }, .section = trn("Edit")},
         {.name = trn("Cut"), .chord = ImGuiMod_Ctrl | ImGuiKey_X, .enabled = selected, .run = [this] { copySelected(true); }, .section = trn("Edit")},
         {.name = trn("Copy"), .chord = ImGuiMod_Ctrl | ImGuiKey_C, .enabled = selected, .run = [this] { copySelected(false); }, .section = trn("Edit")},
@@ -423,6 +425,8 @@ void App::drawMenu() {
             c.menuItem("Copy");
             c.menuItem("Paste");
             ImGui::SetItemTooltip("%s", tr("Objects are copied as text: they can be pasted into another scene or another MkRender window"));
+            c.menuItem("Rename");
+            c.menuItem("Group into a folder");
             c.menuItem("Duplicate");
             c.menuItem("Delete");
             c.menuItem("Select all");
@@ -782,6 +786,7 @@ void App::drawTreeNode(const Entity& e) {
         m_selected = e.id;
         frameSelected();
     }
+    const ImVec2 rowMinAt = ImGui::GetItemRectMin(), rowMaxAt = ImGui::GetItemRectMax(); // for the rename field
     const auto badge = m_badges.find(e.id);
     if (ImGui::IsItemVisible()) {
         ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -809,7 +814,8 @@ void App::drawTreeNode(const Entity& e) {
             draw->AddText({x, rowMin.y}, ImGui::ColorConvertFloat4ToU32({c[0], c[1], c[2], 1.0f}), glyph);
             x += ImGui::GetFontSize() + ImGui::GetStyle().ItemInnerSpacing.x * 0.5f;
         }
-        text(e.name.empty() ? "(unnamed)" : e.name.c_str(), ImGui::GetColorU32(ImGuiCol_Text));
+        if (m_renaming != e.id) text(e.name.empty() ? "(unnamed)" : e.name.c_str(), ImGui::GetColorU32(ImGuiCol_Text));
+        else x = rowMax.x; // the field stands there
         // "!": a problem (red) or a warning (orange), the text on hover of the row
         if (badge != m_badges.end()) text("!", ImGui::ColorConvertFloat4ToU32(badge->second.error ? mkkit::danger() : mkkit::warning()));
         const KindInfo* kindInfo = findKind(e.kind);
@@ -832,7 +838,7 @@ void App::drawTreeNode(const Entity& e) {
         ImGui::EndDragDropSource();
     }
     if (ImGui::BeginDragDropTarget()) {
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragEntity)) reparent(*static_cast<const u32*>(p->Data), e.id);
+        acceptRowDrop(e.id);
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDragMaterial))
             dropMaterial(std::string(static_cast<const char*>(p->Data), static_cast<size_t>(p->DataSize)), e.id);
         ImGui::EndDragDropTarget();
@@ -866,6 +872,8 @@ void App::drawTreeNode(const Entity& e) {
             ImGui::EndMenu();
         }
         ImGui::Separator();
+        if (ImGui::MenuItem(tr("Rename"), keysOf("Rename").c_str())) startRename(e.id);
+        if (ImGui::MenuItem(tr("Group into a folder"), keysOf("Group into a folder").c_str())) groupSelected();
         if (menuItem(kIconCut, tr("Cut"), keysOf("Cut").c_str())) copySelected(true);
         if (menuItem(kIconCopy, tr("Copy"), keysOf("Copy").c_str())) copySelected(false);
         if (menuItem(kIconPaste, tr("Paste"), keysOf("Paste").c_str())) paste();
@@ -877,6 +885,10 @@ void App::drawTreeNode(const Entity& e) {
         ImGui::EndPopup();
     }
     const u32 id = e.id; // e may move when the list changes below
+    if (m_renaming == id) {
+        const f32 x = rowMinAt.x + ImGui::GetTreeNodeToLabelSpacing() + (glyph ? ImGui::GetFontSize() + ImGui::GetStyle().ItemInnerSpacing.x * 0.5f : 0.0f);
+        if (renameField({x, rowMinAt.y}, rowMaxAt.x)) finishRename(id);
+    }
     if (open && hasChildren) {
         for (size_t i = 0; i < m_scene.entities.size(); ++i)
             if (m_scene.entities[i].parent == id) drawTreeNode(m_scene.entities[i]);

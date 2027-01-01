@@ -88,8 +88,18 @@ void App::drawHierarchy() {
                     if (!e.parent && !e.folder.empty()) folders.insert(e.folder);
                 for (const std::string& folder : folders) {
                     treeRowStripe();
-                    const bool open =
-                        ImGui::TreeNodeEx(folder.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DrawLinesToNodes, "[%s]", folder.c_str());
+                    // A new folder and the selection's are open
+                    if (m_folderRenaming == folder) ImGui::SetNextItemOpen(true);
+                    const bool renaming = m_folderRenaming == folder;
+                    const bool open = ImGui::TreeNodeEx(folder.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DrawLinesToNodes, "[%s]",
+                                                        renaming ? "" : folder.c_str());
+                    const ImVec2 folderMin = ImGui::GetItemRectMin(), folderMax = ImGui::GetItemRectMax();
+                    bool ungroup = false, rename = false;
+                    if (ImGui::BeginPopupContextItem()) {
+                        rename = ImGui::MenuItem(tr("Rename"));
+                        ungroup = ImGui::MenuItem(tr("Ungroup"));
+                        ImGui::EndPopup();
+                    }
                     bool holdsHover = false; // closed, with the object under the mouse in the view inside
                     if (!open)
                         for (const Entity& e : m_scene.entities)
@@ -103,6 +113,14 @@ void App::drawHierarchy() {
                         }
                         ImGui::EndDragDropTarget();
                     }
+                    if (rename) startFolderRename(folder);
+                    if (ungroup) {
+                        std::vector<u32> inside;
+                        for (const Entity& e : m_scene.entities)
+                            if (!e.parent && e.folder == folder) inside.push_back(e.id);
+                        for (const u32 id : inside) m_edit.setFolder(id, {});
+                    }
+                    if (renaming && renameField({folderMin.x + ImGui::GetTreeNodeToLabelSpacing(), folderMin.y}, folderMax.x)) finishFolderRename(folder);
                     if (open) {
                         for (size_t i = 0; i < m_scene.entities.size(); ++i)
                             if (!m_scene.entities[i].parent && m_scene.entities[i].folder == folder) drawTreeNode(m_scene.entities[i]);

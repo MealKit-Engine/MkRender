@@ -1088,3 +1088,7 @@ MkEditor has no game code loaded: build the game there = MkEditor에 게임 코�
 Cannot play: the project's engine was not found (the engine line in mealkit.project) = 플레이할 수 없어요. 프로젝트의 엔진을 찾지 못했어요 (mealkit.project의 engine 줄)
 Cannot play: MkEditor is not built in %s (build the engine first) = 플레이할 수 없어요. %s에 MkEditor가 빌드돼 있지 않아요 (먼저 엔진을 빌드하세요)
 MkEditor did not answer: see its window = MkEditor가 응답하지 않아요. 그 창을 확인하세요
+
+# Rename, folders
+Group into a folder = 폴더로 묶기
+A folder holds top-level objects: move them to the top level first = 폴더에는 맨 위 오브젝트만 담겨요. 먼저 맨 위로 옮기세요

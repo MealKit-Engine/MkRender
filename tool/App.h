@@ -415,6 +415,16 @@ private:
     void drawLanguageButton();
     void drawHierarchy();
     void drawTreeNode(const Entity& e);
+    // Renaming in place, folders and sibling order (AppHierarchy.cpp)
+    void startRename(u32 id);
+    void startFolderRename(const std::string& folder);
+    bool renameField(ImVec2 at, f32 right);
+    void finishRename(u32 id);
+    void finishFolderRename(const std::string& folder);
+    void groupSelected();
+    void dropBeside(u32 id, u32 target, bool after);
+    void acceptRowDrop(u32 target);
+    bool m_renameFocus = false;
     void treeRowStripe();           // before each hierarchy row: every other one gets a faint band
     void treeRowMark(bool hovered); // after a row: outlined when its object is under the mouse in the view
     void treeLeafLine();            // after a leaf row under a node: its connecting line reaches over the empty arrow space
@@ -824,7 +834,8 @@ private:
     Vec3 m_euler; // degrees, kept while the rotation is edited (no jumps from quaternion round trips)
     char m_filter[64] = {};
     char m_newField[64] = {};
-    u32 m_renaming = 0;
+    u32 m_renaming = 0;   // the object whose name is being typed in the Hierarchy
+    std::string m_folderRenaming;
     char m_rename[128] = {};
 
     // Camera (orbit around a pivot)

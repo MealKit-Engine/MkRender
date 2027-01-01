@@ -31,7 +31,13 @@ struct ModelEntry {
     std::vector<std::string> warnings;
     u32 triangles = 0, materials = 0, textures = 0;
     std::vector<std::string> materialNames; // per material, "" without a name
-    std::vector<u32> materialIds;           // per material: its renderer index
+    std::vector<u32> materialIds;           // per material: its renderer index, or that of the .material file it is drawn with
+    struct MaterialLine { // the ones of its .import file ("material")
+        size_t material;  // index
+        std::string file;
+        bool smoothHull = false; // the meshes were made while the file wanted outlineSmoothNormals
+    };
+    std::vector<MaterialLine> materialLines;
     std::vector<MaterialData> materialData; // per material, with renderer texture indices (material instances start from it)
     std::vector<u32> baseTextures;  // per material: renderer index of its base color texture (terrain layers)
     std::vector<f32> roughness;     // per material roughness factor
@@ -122,6 +128,7 @@ public:
     // The same drawn with the object's `material` field (SceneFile.h materialFile): every vertex on that material. model(path) when the
     // field is empty, or what it names isn't there (materialError says why)
     const ModelEntry& model(const std::string& path, const std::string& material);
+    std::string materialLineError(const std::string& path); // of the .material files in its import settings, "" when fine
     std::string materialError(const std::string& path, const std::string& material); // "" when fine
     // Material instance files: the base material's values (false when it isn't there), the renderer material of an instance
     // (0: none), and values shown before they are saved (the file is read again after endPreview)
@@ -236,6 +243,7 @@ private:
     std::map<std::string, Instance> m_instances; // by file
     Instance& instance(const std::string& path); // read and applied again when the file or its base has changed
     void staleInstances();
+    ModelEntry& loaded(const std::string& path); // as it was when it was read: model() follows its .material files
     void uploadMeshes(ModelData& data, ModelEntry& entry); // vertex materials already renderer indices
     std::map<u32, TerrainEntry> m_terrains;
     struct HeightmapFile {

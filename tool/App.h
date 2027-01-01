@@ -288,6 +288,7 @@ private:
     std::filesystem::file_time_type m_matTime{};
     bool m_showMatInstance = false, m_matFocused = false, m_matNewPopup = false;
     char m_matNewName[64] = {};
+    std::string m_matNewFor; // the model whose base material is drawn with the new one; "": none
     void drawNameScene(); // where no file dialog can open: the name of a new scene
     bool m_nameScene = false;
     char m_sceneName[64] = {};
@@ -637,6 +638,8 @@ private:
     };
     ImportView& importOf(const std::string& model); // read again when the file changes
     void drawModelImport(const std::string& model, const ModelEntry& entry); // scale, far-away versions, texture size
+    void drawMaterialLines(const std::string& model, const ModelEntry& entry); // one material of the model on a .material file
+    void setMaterialLine(const std::string& model, const std::string& name, const std::string& file); // "": the model's own
     void drawTextureSizeMenu(const std::string& picture);                    // a picture's own limit (Assets window)
     void drawCollisionSettings(const std::string& model, const ModelEntry& entry);
     void applyImportChanges(); // once a frame, before anything holds a ModelEntry: loads again what was imported differently

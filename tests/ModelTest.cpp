@@ -224,6 +224,9 @@ int main() {
 
     const std::string effects = "@format import 1\nattach tip 0 1 0 0 0 0 my hand\ntrail base tip 0.25 #10203040 #FF0000 add picture textures/slash.png on SwordOn off SwordOff\n"
                                 "trail base tip 1 #FFFFFF\neffect fx/torch tip on Lit stay\neffect torch tip\n";
+    const std::string materials = "@format import 1\nmaterial materials/face.material N00  Face (x)\nmaterial materials/hair.material hair\n";
+    CHECK(parseImport(materials).materials.size() == 2 && parseImport(materials).materials[0].first == "N00  Face (x)" && importText(parseImport(materials)) == materials);
+    CHECK(parseImport("material face.glb a\nmaterial materials/a.material\n").others.size() == 2);
     const ImportSettings effectLines = parseImport(effects);
     CHECK(effectLines.effects.size() == 4 && effectLines.others.empty() && importText(effectLines) == effects);
     CHECK(effectLines.effects.size() == 4 && effectLines.effects[0].color == 0x40302010u && effectLines.effects[0].colorEnd == 0xFF0000FFu && effectLines.effects[1].colorEnd == 0x00FFFFFFu);

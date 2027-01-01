@@ -14,6 +14,7 @@ namespace mkrender::tool {
 namespace {
 
 constexpr const char* kKindNames[] = {"hull", "box", "sphere", "capsule", "mesh", "none"};
+constexpr size_t kMaxMaterials = 256; // the same
 constexpr size_t kMaxShapes = 64; // the engine's (asset/CollisionImport.h)
 
 std::vector<std::string> words(std::string_view line) {
@@ -151,6 +152,11 @@ ImportSettings parseImport(std::string_view text) {
             out.bones.emplace_back(w[1], line.substr(start, last - start + 1));
             continue;
         }
+        if (w[0] == "material" && w.size() > 2 && w[1].ends_with(".material") && out.materials.size() < kMaxMaterials) {
+            const size_t file = line.find(w[1], line.find("material") + 8), start = line.find_first_not_of(" \t", file + w[1].size()), last = line.find_last_not_of(" \t");
+            out.materials.emplace_back(line.substr(start, last - start + 1), w[1]);
+            continue;
+        }
         f32 v = 0.0f;
         const bool value = w.size() == 2 && number(w[1], v);
         if (w[0] == "scale" && value && v >= 0.001f && v <= 1000.0f) {
@@ -214,6 +220,7 @@ std::string importText(const ImportSettings& s) {
     }
     for (const std::string& file : s.animations) body += "animations " + file + "\n";
     for (const auto& [bone, joint] : s.bones) body += "bone " + bone + " " + joint + "\n";
+    for (const auto& [name, file] : s.materials) body += "material " + file + " " + name + "\n";
     for (const std::string& line : s.others) body += line + "\n";
     return body.empty() ? body : "@format import 1\n" + body;
 }

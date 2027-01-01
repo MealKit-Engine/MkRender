@@ -135,6 +135,7 @@ void App::askNewMaterialInstance(const std::string& base, const MaterialInstance
     m_matNew = from;
     m_matNew.base = base;
     m_matNewName[0] = 0;
+    m_matNewFor.clear();
     m_matNewPopup = true;
 }
 
@@ -226,6 +227,8 @@ void App::drawNewMaterialInstance() {
             m_libraryScanned = -10.0; // listed at once
             m_libraryPick = path;
             openMaterialInstance(path);
+            std::string name;
+            if (const std::string model = materialFile(m_matNew.base, &name); !m_matNewFor.empty() && model == m_matNewFor) setMaterialLine(model, name, path);
         } else {
             say(trn("Cannot write %s"), path.c_str());
         }
@@ -327,6 +330,17 @@ void App::drawMaterialInstance() {
         if (ImGui::Button(tr("Redo"))) stepMaterial(false);
         ImGui::EndDisabled();
         if (ImGui::Button(tr("Put on the selection"))) applyMaterial(m_matPath);
+        std::string name;
+        const std::string model = materialFile(m_matValues.base, &name);
+        if (!model.empty() && m_matPath.find(' ') == std::string::npos) {
+            const auto& lines = importOf(model).settings.materials;
+            const bool on = std::find(lines.begin(), lines.end(), std::pair(name, m_matPath)) != lines.end();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(m_coedit.active());
+            if (ImGui::Button(on ? tr("Take off its base material") : tr("Put on its base material only"))) setMaterialLine(model, name, on ? std::string() : m_matPath);
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("%s", tr("The model is drawn with this on that one material, wherever it is used. Its other materials stay"));
+        }
     }
     ImGui::End();
     if (!open) { // unsaved changes stay, and the quit question asks about them

@@ -29,4 +29,5 @@ jobs:
       - name: Golden
         run: |
           set -o pipefail
-          cd build && ./mkrender_golden 2>&1 | grep -E "FAIL|fence|LOST|shots|see_through"
+          echo "warm-up log follows"
+          cd build && ./mkrender_golden 2>&1 | grep -vE "light limits"

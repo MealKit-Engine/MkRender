@@ -1,7 +1,7 @@
 # Sample level
 
-A small level made in MkRender from an empty scene, without editing a text file: painted and raised terrain, three models (one is an
-animated character), lights and sky, a cutscene and a material instance. The models are the MealKit samples.
+A small level made in MkRender from an empty scene, without editing a text file: painted and raised terrain, three models (one is a
+skinned character; its file has no animation clips), lights and sky, a cutscene and a material instance. The models are the MealKit samples.
 
 Open it with `MkRender --project samples/level samples/level/assets/scenes/level.scene`.
 

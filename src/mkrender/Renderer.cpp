@@ -239,7 +239,7 @@ void invert(const f32 m[16], f32 out[16]) {
     for (int i = 0; i < 16; ++i) out[i] = inv[i] / det;
 }
 
-// shaders/Forward.hlsl Material, Toon and loadHull (288 bytes)
+// shaders/Forward.hlsl Material, Toon, loadHull and ToonExtras (384 bytes)
 struct MaterialGpu {
     f32 baseColor[4];
     f32 emissive[3];
@@ -268,9 +268,23 @@ struct MaterialGpu {
     u32 outlineWidthMode;
     f32 outlineLightingMix;
     u32 outlineSmoothNormals;
-    u32 pad;
+    u32 toonExtras; // kToon*: which of the values from here on are used
+    f32 matcapColor[3];
+    u32 matcapTexture;
+    f32 parametricRimColor[3];
+    f32 parametricRimFresnelPower;
+    f32 parametricRimLift, rimLightingMix;
+    u32 rimMultiplyTexture, faceShadowTexture;
+    f32 hairHighlightColor[3];
+    f32 hairHighlightPosition;
+    f32 hairHighlightWidth, hairHighlightSoftness;
+    u32 hairHighlightTexture, hairHighlightShiftTexture;
+    f32 hairHighlightShiftTextureScale;
+    f32 faceShadowCenter;
+    u32 pad[2];
 };
-static_assert(sizeof(MaterialGpu) == 288);
+static_assert(sizeof(MaterialGpu) == 384);
+constexpr u32 kToonMatcap = 1u, kToonRim = 2u, kToonHair = 4u, kToonFace = 8u; // Forward.hlsl
 constexpr f32 kSolidAlpha = 0.98f, kBlendShadowAlpha = 0.5f; // Forward.hlsl
 constexpr u32 kTerrainLayers8 = kMaterialUnlit; // Forward.hlsl: the bit means this on terrain, set by toGpu only
 
@@ -1943,6 +1957,25 @@ MaterialGpu toGpu(const MaterialData& d) {
     g.outlineWidthMode = d.outlineWidthMode;
     g.outlineLightingMix = std::clamp(d.outlineLightingMix, 0.0f, 1.0f);
     g.outlineSmoothNormals = d.outlineSmoothNormals;
+    const auto shines = [](const f32 (&c)[3]) { return c[0] != 0.0f || c[1] != 0.0f || c[2] != 0.0f; };
+    g.toonExtras = (d.matcapTexture != kNoTexture && shines(d.matcapColor) ? kToonMatcap : 0u) | (shines(d.parametricRimColor) ? kToonRim : 0u) |
+                   (shines(d.hairHighlightColor) ? kToonHair : 0u) | (d.faceShadowTexture != kNoTexture ? kToonFace : 0u);
+    std::memcpy(g.matcapColor, d.matcapColor, sizeof(g.matcapColor));
+    g.matcapTexture = d.matcapTexture;
+    std::memcpy(g.parametricRimColor, d.parametricRimColor, sizeof(g.parametricRimColor));
+    g.parametricRimFresnelPower = std::max(d.parametricRimFresnelPower, 1e-5f);
+    g.parametricRimLift = d.parametricRimLift;
+    g.rimLightingMix = std::clamp(d.rimLightingMix, 0.0f, 1.0f);
+    g.rimMultiplyTexture = d.rimMultiplyTexture;
+    g.faceShadowTexture = d.faceShadowTexture;
+    g.faceShadowCenter = d.faceShadowCenter;
+    std::memcpy(g.hairHighlightColor, d.hairHighlightColor, sizeof(g.hairHighlightColor));
+    g.hairHighlightPosition = d.hairHighlightPosition;
+    g.hairHighlightWidth = std::max(d.hairHighlightWidth, 1e-4f);
+    g.hairHighlightSoftness = std::clamp(d.hairHighlightSoftness, 0.0f, 1.0f);
+    g.hairHighlightTexture = d.hairHighlightTexture;
+    g.hairHighlightShiftTexture = d.hairHighlightShiftTexture;
+    g.hairHighlightShiftTextureScale = d.hairHighlightShiftTextureScale;
     if (d.features & kMaterialWater) { // water reuses the style slots (Forward.hlsl waterShade); the features that read them are off
         std::memcpy(g.outlineColor, d.waterDeepColor, sizeof(g.outlineColor));
         g.outlineWidth = d.waterDepth;

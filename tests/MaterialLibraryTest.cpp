@@ -85,6 +85,16 @@ void testInstance() {
     CHECK(parseMaterialInstance("@format material 1\nbase a.glb#red\ntoon 0\noutlineWidthMode none\n", m, error));
     applyMaterialInstance(m, d);
     CHECK((d.features & (kMaterialToon | kMaterialOutline)) == 0);
+    // Matcap, rim light, hair highlight and face shadow map
+    const std::string shine = "@format material 1\nbase a.glb#hair\nmatcapColor 0.5 1 1\nparametricRimColor 0 0.5 0\nhairHighlightColor 0.25 0.25 0.5\nparametricRimFresnelPower 3\n"
+                              "parametricRimLift -0.25\nrimLightingMix 0.5\nhairHighlightPosition 0.5\nhairHighlightWidth 0.25\nhairHighlightSoftness 0\nhairHighlightShiftTextureScale -0.5\nfaceShadowCenter 0.25\n"
+                              "matcapTexture textures/ball.png\nrimMultiplyTexture none\nhairHighlightTexture textures/ring.png\nhairHighlightShiftTexture textures/strands.png\nfaceShadowTexture textures/face.png\n";
+    CHECK(parseMaterialInstance(shine, m, error) && writeMaterialInstance(m) == shine);
+    CHECK(m.matcapTexture == "textures/ball.png" && m.rimMultiplyTexture == "" && m.faceShadowTexture == "textures/face.png");
+    d = {};
+    applyMaterialInstance(m, d);
+    CHECK(d.features == 0 && d.matcapColor[0] == 0.5f && d.parametricRimColor[1] == 0.5f && d.parametricRimFresnelPower == 3.0f && d.parametricRimLift == -0.25f && d.rimLightingMix == 0.5f);
+    CHECK(d.hairHighlightColor[2] == 0.5f && d.hairHighlightPosition == 0.5f && d.hairHighlightWidth == 0.25f && d.hairHighlightSoftness == 0.0f && d.hairHighlightShiftTextureScale == -0.5f && d.faceShadowCenter == 0.25f);
     for (const char* bad : {"toon yes", "outlineWidthMode 1", "shadeColor 1 1", "shadingShift", "shadeMultiplyTexture", "shadingShift nan", "sparkle 1"})
         CHECK(!parseMaterialInstance(std::string("@format material 1\nbase a.glb#red\n") + bad + "\n", m, error) && error.find(bad) != std::string::npos);
 }
@@ -94,6 +104,7 @@ void testModelValues() {
         "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
         "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
         "materials":[{"name":"Face","extras":{"mealkit_toon":0.8,"mealkit_shadeColor":[0.5,0.25,0.125],"mealkit_shadingShift":-0.25,"mealkit_receiveShadow":0,
+        "mealkit_parametricRimColor":[0,0,0.5],"mealkit_parametricRimLift":-0.5,"mealkit_hairHighlightColor":[1,1,1],"mealkit_hairHighlightPosition":-0.25,
         "mealkit_outline":0.002,"mealkit_outlineWidthMode":1,"mealkit_outlineSmoothNormals":1}}]})");
     ModelData model;
     std::string error;
@@ -102,6 +113,7 @@ void testModelValues() {
     const MaterialData& d = model.materials[0];
     CHECK(d.features == (kMaterialToon | kMaterialOutline) && d.shadingToony == 0.8f && d.shadeColor[1] == 0.25f && d.shadingShift == -0.25f && d.receiveShadow == 0.0f);
     CHECK(d.outlineWidth == 0.002f && d.outlineWidthMode == kOutlineScreen && d.outlineSmoothNormals == 1);
+    CHECK(d.parametricRimColor[2] == 0.5f && d.parametricRimLift == -0.5f && d.hairHighlightColor[0] == 1.0f && d.hairHighlightPosition == -0.25f);
 }
 
 } // namespace

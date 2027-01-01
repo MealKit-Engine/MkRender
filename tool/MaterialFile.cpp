@@ -29,11 +29,13 @@ template <class T> struct Line {
 using M = MaterialInstance;
 constexpr Line<f32> kNumbers[] = {{"metallic", &M::metallic}, {"roughness", &M::roughness}, {"shadingShift", &M::shadingShift}, {"shadingToony", &M::shadingToony},
                                   {"shadingShiftTextureScale", &M::shadingShiftTextureScale}, {"giEqualization", &M::giEqualization}, {"receiveShadow", &M::receiveShadow},
-                                  {"outlineWidth", &M::outlineWidth}, {"outlineLightingMix", &M::outlineLightingMix}};
-constexpr Line<std::array<f32, 3>> kColors[] = {{"emissive", &M::emissive}, {"shadeColor", &M::shadeColor}, {"outlineColor", &M::outlineColor}};
+                                  {"outlineWidth", &M::outlineWidth}, {"outlineLightingMix", &M::outlineLightingMix},
+                                  {"parametricRimFresnelPower", &M::parametricRimFresnelPower}, {"parametricRimLift", &M::parametricRimLift}, {"rimLightingMix", &M::rimLightingMix},
+                                  {"hairHighlightPosition", &M::hairHighlightPosition}, {"hairHighlightWidth", &M::hairHighlightWidth}, {"hairHighlightSoftness", &M::hairHighlightSoftness},
+                                  {"hairHighlightShiftTextureScale", &M::hairHighlightShiftTextureScale}, {"faceShadowCenter", &M::faceShadowCenter}};
+constexpr Line<std::array<f32, 3>> kColors[] = {{"emissive", &M::emissive}, {"shadeColor", &M::shadeColor}, {"outlineColor", &M::outlineColor},
+                                                {"matcapColor", &M::matcapColor}, {"parametricRimColor", &M::parametricRimColor}, {"hairHighlightColor", &M::hairHighlightColor}};
 constexpr Line<bool> kSwitches[] = {{"toon", &M::toon}, {"outlineSmoothNormals", &M::outlineSmoothNormals}};
-constexpr Line<std::string> kPictures[] = {{"shadeMultiplyTexture", &M::shadeMultiplyTexture}, {"shadingShiftTexture", &M::shadingShiftTexture},
-                                           {"shadingRampTexture", &M::shadingRampTexture}, {"outlineWidthMultiplyTexture", &M::outlineWidthMultiplyTexture}};
 constexpr const char* kOutlineModes[] = {"none", "worldCoordinates", "screenCoordinates"}; // MaterialInstance::Outline
 
 } // namespace
@@ -81,8 +83,8 @@ bool parseMaterialInstance(std::string_view text, MaterialInstance& out, std::st
                 if (f32 v = 0.0f; key == line.key && (ok = numbers(value, &v, 1))) out.*line.value = v;
             for (const auto& line : kSwitches)
                 if (key == line.key && (ok = value == "0" || value == "1")) out.*line.value = value == "1";
-            for (const auto& line : kPictures)
-                if (key == line.key && (ok = !value.empty())) out.*line.value = value == "none" ? std::string() : value;
+            for (const MaterialPicture& line : kMaterialPictures)
+                if (key == line.key && (ok = !value.empty())) out.*line.path = value == "none" ? std::string() : value;
         }
         if (!ok) return error = "line " + std::to_string(line) + " is not understood: " + std::string(row), false;
     }
@@ -114,8 +116,8 @@ std::string writeMaterialInstance(const MaterialInstance& m) {
         if (l.value != &M::emissive && m.*l.value) line(l.key, (m.*l.value)->data(), 3);
     for (const auto& l : kNumbers)
         if (l.value != &M::metallic && l.value != &M::roughness && m.*l.value) line(l.key, &*(m.*l.value), 1);
-    for (const auto& l : kPictures)
-        if (m.*l.value) text(l.key, (m.*l.value)->empty() ? "none" : *(m.*l.value));
+    for (const MaterialPicture& l : kMaterialPictures)
+        if (m.*l.path) text(l.key, (m.*l.path)->empty() ? "none" : *(m.*l.path));
     return out;
 }
 
@@ -141,6 +143,17 @@ void applyMaterialInstance(const MaterialInstance& instance, MaterialData& mater
     if (instance.outlineColor) std::copy(instance.outlineColor->begin(), instance.outlineColor->end(), material.outlineColor);
     number(instance.outlineLightingMix, material.outlineLightingMix);
     if (instance.outlineSmoothNormals) material.outlineSmoothNormals = *instance.outlineSmoothNormals ? 1u : 0u;
+    if (instance.matcapColor) std::copy(instance.matcapColor->begin(), instance.matcapColor->end(), material.matcapColor);
+    if (instance.parametricRimColor) std::copy(instance.parametricRimColor->begin(), instance.parametricRimColor->end(), material.parametricRimColor);
+    number(instance.parametricRimFresnelPower, material.parametricRimFresnelPower);
+    number(instance.parametricRimLift, material.parametricRimLift);
+    number(instance.rimLightingMix, material.rimLightingMix);
+    if (instance.hairHighlightColor) std::copy(instance.hairHighlightColor->begin(), instance.hairHighlightColor->end(), material.hairHighlightColor);
+    number(instance.hairHighlightPosition, material.hairHighlightPosition);
+    number(instance.hairHighlightWidth, material.hairHighlightWidth);
+    number(instance.hairHighlightSoftness, material.hairHighlightSoftness);
+    number(instance.hairHighlightShiftTextureScale, material.hairHighlightShiftTextureScale);
+    number(instance.faceShadowCenter, material.faceShadowCenter);
 }
 
 } // namespace mkrender::tool

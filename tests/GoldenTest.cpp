@@ -198,6 +198,7 @@ struct SceneIds {
     MeshId head = kNoMesh, glass = kNoMesh, maskQuad = kNoMesh, portal = kNoMesh, magicBox = kNoMesh; // see_through shots (makeSeeThrough)
     std::vector<MeshId> toonBalls; // toon_materials (makeToon)
     MeshId outlineWorld = kNoMesh, outlineSmooth = kNoMesh, outlineScreen = kNoMesh, outlineSkinned = kNoMesh, outlineMasked = kNoMesh, outlineLit = kNoMesh; // toon_outlines
+    std::vector<MeshId> outlineThin; // toon_outlines_thin
     u32 spriteTexture = 0, smallTexture = 0;
     u16 roughMaterial = 0; // the surface shot gives it the test surface shader
 };
@@ -381,6 +382,13 @@ void makeToon(Renderer& r, SceneIds& ids) {
     line.outlineColor[0] = line.outlineColor[1] = line.outlineColor[2] = 0.7f;
     line.outlineLightingMix = 1.0f;
     ids.outlineLit = r.createMesh(sphereMesh(add(line)));
+    line.outlineColor[0] = line.outlineColor[1] = line.outlineColor[2] = 0.0f;
+    line.outlineLightingMix = 0.0f;
+    for (const f32 pixels : {1.0f, 0.5f, 0.15f, 0.5f}) { // the last one without the toon look
+        line.outlineWidth = pixels / static_cast<f32>(kHeight);
+        if (ids.outlineThin.size() == 3) line.features &= ~kMaterialToon, line.metallic = 0.0f;
+        ids.outlineThin.push_back(r.createMesh(sphereMesh(add(line))));
+    }
 }
 
 SceneIds makeScene(Renderer& r) {
@@ -889,6 +897,7 @@ constexpr Shot kShots[] = {
     toonShot("toon_materials", LightingModel::Pbr, 1),
     toonShot("toon_materials_toon", LightingModel::Toon, 1), // the same picture but for the floor and the caster
     toonShot("toon_outlines", LightingModel::Pbr, 2),
+    toonShot("toon_outlines_thin", LightingModel::Pbr, 3), // a pixel wide and less: lines that fade, no dots
     {"surface", LightingModel::Pbr, false}, // lit_pbr with a project surface shader on the rough material (tests/surfaces)
     {"surface_vertex", LightingModel::Pbr, false}, // a surface shader with surfOffset: moved meshes and their shadows
     {"sprites", LightingModel::Unlit, true},
@@ -1188,6 +1197,11 @@ void fillToon(DrawList& list, const SceneIds& ids, u32 kind) {
         list.add(ids.toonBalls[0], {at(2.2f, 0.7f, 1.9f), white, {}, {1.4f, 1.4f, 1.4f}});
         list.add(ids.toonBalls[5], {at(2.2f, 0.7f, -0.9f), rgba(190, 220, 255), {}, {1.4f, 1.4f, 1.4f}}); // tinted by the instance
         list.add(ids.box, {at(2.2f, 2.4f, 0.6f), rgba(200, 200, 205), turn, {1.8f, 0.1f, 4.2f}});
+        return;
+    }
+    if (kind == 3) { // near and far: the lines are a share of the picture, so as thin in both rows
+        for (size_t i = 0; i < ids.outlineThin.size(); ++i)
+            for (const f32 z : {-0.9f, 3.0f}) list.add(ids.outlineThin[i], {at(-2.1f + 1.4f * static_cast<f32>(i), 0.6f, z), white, {}, {1.1f, 1.1f, 1.1f}});
         return;
     }
     list.add(ids.outlineWorld, {at(-2.3f, 0.5f, -0.9f), white, turn, {0.8f, 0.8f, 0.8f}}); // its corners come apart

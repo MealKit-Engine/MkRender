@@ -110,6 +110,8 @@ A project's particle shader (`shaders/ParticleSurface.hlsli`, one function `surf
 
 **Attach points**: under **Hold a model at a joint** in the Animation window, set the joint, offset and rotation and **Save attach point** with a name. They are kept in the model's `.import` file; game code places things there with `asset::attachPlace`.
 
+**Effects and trails** in the same window puts particle effects and weapon trails at the attach points and switches them by the events of the animation state file, without game code. They are `effect` and `trail` lines in the `.import` file. Trails are shown on the character as the clip plays or is dragged along the ruler; a particle effect is only marked where it plays (MkFx shows what it looks like).
+
 A model or picture can be dragged from the Assets window onto the Inspector's **Model** and **Image** boxes.
 
 **Comparing objects**: **Pin** in the Inspector (or View > Compare Objects) shows up to four pinned objects side by side with the selected one. Differences are highlighted, values can be typed, and a cell's menu copies it to the selected object.

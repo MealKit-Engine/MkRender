@@ -192,5 +192,22 @@ int main() {
         aim.poseLayer(states, layers[1], 0.5f, skeleton, clips, pose);
         CHECK(is(3, 3, 3, 3)); // half of up - shoot on top
     }
+    // What an effect's events say at a moment
+    {
+        const std::vector<AnimFileEvent> events{{0, 0.2f, "On"}, {0, 0.6f, "Off"}};
+        const auto on = [&](float phase, bool loop, const char* from = "On", const char* to = "Off") { return animEventOn({{&events, phase, loop}}, from, to); };
+        CHECK(!on(0.1f, true) && on(0.3f, true) && !on(0.7f, true) && on(0.3f, false) && !on(0.1f, false) && on(0.0f, false, "", ""));
+        CHECK(on(0.1f, true, "Off", "On") && !on(0.1f, false, "Off", "On") && on(0.9f, false, "On", "") && !on(0.9f, true, "Never", ""));
+        AnimFileState once;
+        once.points = {{"c"}}, once.loop = false, once.speed = 2.0f;
+        std::vector<AnimationClip> clips(1);
+        clips[0].name = "c", clips[0].duration = 1.0f;
+        AnimPreview p;
+        p.phase = 0.5f;
+        CHECK(p.rewind({once}, clips, 0.2f) && std::fabs(p.phase - 0.1f) < 1e-5f && !p.rewind({once}, clips, 0.2f));
+        once.loop = true;
+        p.phase = 0.1f;
+        CHECK(p.rewind({once}, clips, 0.2f) && std::fabs(p.phase - 0.7f) < 1e-5f);
+    }
     return g_failed ? 1 : 0;
 }

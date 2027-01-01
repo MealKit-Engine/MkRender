@@ -25,6 +25,9 @@
 //   animations <file>               a glTF file (path under assets, the rest of the line) whose clips this model plays too, fitted when
 //                                   the skeletons differ
 //   bone <human bone> <joint>       which joint (the rest of the line, or none) is hips, leftUpperArm ... where the names don't say it (Retarget.h)
+//   effect <effect> <attach point> [on <event>] [off <event>] [stay]
+//   trail <attach point> <attach point> <seconds> <color> [<end color>] [add] [picture <file>] [on <event>] [off <event>] [stay]
+//                                   particle effects and weapon trails that stay at attach points, switched by animation events (asset/Attached.h)
 // A picture a glTF refers to can have its own "<picture>.import" with a texturesize line.
 // Lines this doesn't know are kept. No window, no GPU.
 namespace mkrender::tool {
@@ -49,6 +52,19 @@ struct ImportAttach {
     Vec3 position, rotation; // rotation in degrees
 };
 
+struct ImportEffect {
+    std::string effect;     // empty: a trail
+    std::string point, tip; // attach points; tip: a trail's other edge
+    std::string on, off;    // animation events; on empty: always
+    bool stay = false;      // stays on when the state whose event started it ends
+    f32 seconds = 0.25f;    // from here on: a trail
+    u32 color = 0xFFFFFFFFu, colorEnd = 0x00FFFFFFu; // rgba()
+    bool add = false;
+    std::string picture;    // under assets, without spaces
+    bool trail() const { return effect.empty(); }
+};
+inline constexpr size_t kMaxImportEffects = 32; // the engine's
+
 struct ImportSettings {
     CollisionKind kind = CollisionKind::Hull;
     std::vector<ImportShape> shapes;  // used when kind is Shapes
@@ -56,6 +72,7 @@ struct ImportSettings {
     bool lods = true;
     u32 textureSize = 0;              // 0: as in the file
     std::vector<ImportAttach> attach;
+    std::vector<ImportEffect> effects;
     std::vector<std::string> animations; // paths under assets
     std::vector<std::pair<std::string, std::string>> bones; // human bone, joint ("none": no joint)
     std::vector<std::string> others;  // comments and lines of other settings, written back as they are

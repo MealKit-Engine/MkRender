@@ -60,6 +60,16 @@ struct AnimWeight {
 // 1D: the two points around x. 2D: inverse squared distance, exactly one point when on it
 std::vector<AnimWeight> animBlendWeights(const AnimFileState& state, float x, float y);
 
+// Events of a state that plays, at a place of its cycle
+struct AnimEventsAt {
+    const std::vector<AnimFileEvent>* events = nullptr;
+    float phase = 0.0f;
+    bool loop = true;
+};
+// Whether what starts with event `on` and ends with `off` is on then (the engine's asset/Attached.h effectOn, from the events' places alone: a loop is taken
+// to have run before). on "": always. off "": to the end of the state
+bool animEventOn(const std::vector<AnimEventsAt>& states, std::string_view on, std::string_view off);
+
 struct AnimPreview {
     size_t state = 0, from = 0; // indices into the file's states
     float phase = 0.0f, fromPhase = 0.0f; // cycles
@@ -67,6 +77,8 @@ struct AnimPreview {
     float fade = 1.0f, fadeSeconds = 0.0f; // 0..1 from `from` to `state`
     // Switches as a transition would: the old state fades out over the new one's blendIn
     void go(const std::vector<AnimFileState>& states, size_t to);
+    // Back by some seconds, without a fade. False: before the state began
+    bool rewind(const std::vector<AnimFileState>& states, const std::vector<AnimationClip>& clips, float seconds);
     // One update with the parameter values (a name that is not in them is 0)
     void advance(const std::vector<AnimFileState>& states, const std::vector<AnimationClip>& clips, const std::map<std::string, float>& params, float dt);
     void pose(const std::vector<AnimFileState>& states, const Skeleton& skeleton, const std::vector<AnimationClip>& clips, std::vector<JointPose>& out) const;

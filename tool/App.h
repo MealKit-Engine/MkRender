@@ -463,6 +463,14 @@ private:
     void drawAnimBones(const std::string& path, const ModelEntry& model); // which joint is which human bone, here and in its animation files (Retarget.h)
     void drawAttachPoints();                    // saved with the character's model
     void addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model); // after e's pose is in m_pose
+    // Effects and weapon trails at attach points (AppEffects.cpp)
+    void drawAnimEffects(const std::string& model);                                   // the list, saved with the model
+    void drawEffectMarks(const Entity& e, const ModelEntry& model);                   // where particle effects play now
+    void addAttachedTrails(DrawList& list, const Entity& e, const ModelEntry& model); // of the Animation window's moment
+    bool animMoment(const ModelEntry& model, f32 back, std::vector<JointPose>& pose, std::vector<AnimEventsAt>& events) const; // `back` seconds ago; false: before it began
+    bool attachPointPlace(const Entity& e, const ModelEntry& model, const std::vector<Mat4>& joints, const ImportAttach& point, Vec3& out) const;
+    std::vector<std::string> m_effectNames; // assets/effects
+    f64 m_effectNamesAt = 0.0;
     struct AnimView {
         u32 entity = 0;          // posed by the window while it is open, 0: none
         std::string clip;
@@ -471,6 +479,7 @@ private:
         int event = -1;          // picked, index into `events` of the window's state
         std::string state;       // "file state"
         char name[64] = "";      // of the picked or the next event
+        std::vector<AnimFileEvent> clipEvents; // of the window's state, while it shows a clip
         bool states = false, joints = false; // the state preview instead of a clip; joints drawn on the posed character
         std::string holdJoint, holdModel; // the preview of a model held at a joint; the model held is never saved
         Vec3 holdOffset, holdTurn;        // from the joint: meters and degrees

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
@@ -56,6 +57,45 @@ bool readShape(const std::vector<std::string>& w, ImportShape& out) {
     return true;
 }
 
+// #RRGGBB or #RRGGBBAA
+bool color(const std::string& text, u32& out) {
+    if ((text.size() != 7 && text.size() != 9) || text[0] != '#' || text.find_first_not_of("0123456789abcdefABCDEF", 1) != std::string::npos) return false;
+    const u32 v = static_cast<u32>(std::strtoul((text.size() == 7 ? text.substr(1) + "FF" : text.substr(1)).c_str(), nullptr, 16));
+    out = v >> 24 | (v >> 8 & 0xFF00u) | (v << 8 & 0xFF0000u) | v << 24;
+    return true;
+}
+std::string colorText(u32 c) {
+    char buf[16];
+    std::snprintf(buf, sizeof buf, c >> 24 == 255 ? "#%02X%02X%02X" : "#%02X%02X%02X%02X", c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24);
+    return buf;
+}
+
+// As the engine reads it (asset/CollisionImport.cpp); a line it would refuse is kept as written
+bool readEffect(const std::vector<std::string>& w, ImportEffect& out) {
+    const bool trail = w[0] == "trail";
+    if (!trail && w[0] != "effect") return false;
+    if (w.size() < (trail ? 5u : 3u)) return false;
+    size_t at = 3;
+    if (trail) {
+        out.point = w[1], out.tip = w[2];
+        if (!number(w[3], out.seconds) || !(out.seconds > 0.0f) || out.seconds > 10.0f || !color(w[4], out.color)) return false;
+        out.colorEnd = out.color & 0x00FFFFFFu;
+        at = w.size() > 5 && color(w[5], out.colorEnd) ? 6 : 5;
+    } else {
+        out.effect = w[1], out.point = w[2];
+    }
+    for (; at < w.size(); ++at) {
+        if (w[at] == "stay") out.stay = true;
+        else if (w[at] == "add" && trail) out.add = true;
+        else if (at + 1 == w.size()) return false;
+        else if (w[at] == "on") out.on = w[++at];
+        else if (w[at] == "off") out.off = w[++at];
+        else if (w[at] == "picture" && trail) out.picture = w[++at];
+        else return false;
+    }
+    return !out.on.empty() || (out.off.empty() && !out.stay);
+}
+
 void put(std::string& out, f32 v) {
     char buf[32];
     const std::to_chars_result r = std::to_chars(buf, buf + sizeof buf, v == 0.0f ? 0.0f : v);
@@ -96,6 +136,10 @@ ImportSettings parseImport(std::string_view text) {
                 out.attach.push_back(std::move(a));
                 continue;
             }
+        }
+        if (ImportEffect effect; out.effects.size() < kMaxImportEffects && readEffect(w, effect)) {
+            out.effects.push_back(std::move(effect));
+            continue;
         }
         if (w[0] == "animations" && w.size() > 1 && out.animations.size() < kMaxShapes) {
             const size_t start = line.find_first_not_of(" \t", line.find("animations") + 10), last = line.find_last_not_of(" \t");
@@ -151,6 +195,22 @@ std::string importText(const ImportSettings& s) {
         body += "attach " + a.name;
         put(body, a.position), put(body, a.rotation);
         body += " " + a.joint + "\n";
+    }
+    for (const ImportEffect& e : s.effects) {
+        if (e.trail()) {
+            body += "trail " + e.point + " " + e.tip;
+            put(body, e.seconds);
+            body += " " + colorText(e.color);
+            if (e.colorEnd != (e.color & 0x00FFFFFFu)) body += " " + colorText(e.colorEnd);
+            if (e.add) body += " add";
+            if (!e.picture.empty() && e.picture.find(' ') == std::string::npos) body += " picture " + e.picture;
+        } else {
+            body += "effect " + e.effect + " " + e.point;
+        }
+        if (!e.on.empty()) body += " on " + e.on;
+        if (!e.on.empty() && !e.off.empty()) body += " off " + e.off;
+        if (!e.on.empty() && e.stay) body += " stay";
+        body += '\n';
     }
     for (const std::string& file : s.animations) body += "animations " + file + "\n";
     for (const auto& [bone, joint] : s.bones) body += "bone " + bone + " " + joint + "\n";

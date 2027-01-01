@@ -222,6 +222,13 @@ int main() {
     const std::string bones = "@format import 1\nbone hips my  hip\nbone head none\n";
     CHECK(parseImport(bones).bones.size() == 2 && parseImport(bones).bones[0].second == "my  hip" && importText(parseImport(bones)) == bones);
 
+    const std::string effects = "@format import 1\nattach tip 0 1 0 0 0 0 my hand\ntrail base tip 0.25 #10203040 #FF0000 add picture textures/slash.png on SwordOn off SwordOff\n"
+                                "trail base tip 1 #FFFFFF\neffect fx/torch tip on Lit stay\neffect torch tip\n";
+    const ImportSettings effectLines = parseImport(effects);
+    CHECK(effectLines.effects.size() == 4 && effectLines.others.empty() && importText(effectLines) == effects);
+    CHECK(effectLines.effects.size() == 4 && effectLines.effects[0].color == 0x40302010u && effectLines.effects[0].colorEnd == 0xFF0000FFu && effectLines.effects[1].colorEnd == 0x00FFFFFFu);
+    CHECK(parseImport("trail base tip 1 red\neffect torch tip off End\n").others.size() == 2);
+
     // A clip of a figure with hanging arms on one in a T pose with other names, twice as large (the engine's asset tests have the rest)
     {
         const auto figure = [](std::initializer_list<std::tuple<const char*, i32, Vec3>> joints) {

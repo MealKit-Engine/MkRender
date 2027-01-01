@@ -1037,7 +1037,12 @@ Offset = 간격
 Attach point = 부착 지점
 Save attach point = 부착 지점 저장
 Delete attach point = 부착 지점 삭제
-Saved next to the model. Game code asks for it by name; the model held here is only a preview. = 모델 옆에 저장해요. 게임 코드는 이름으로 찾아요. 여기 든 모델은 미리보기예요.
+Saved next to the model. The model held here is only a preview until you press Hold it in the game. = 모델 옆에 저장해요. 게임에서도 들기를 누르기 전까지 여기 든 모델은 미리보기예요.
+Hold it in the game = 게임에서도 들기
+Saves the model as held at this place: games draw it there without code. Below you can have it held only between two animation events = 이 자리에 든 모델로 저장해요. 게임이 코드 없이 그 자리에 그려요. 아래에서 두 애니메이션 이벤트 사이에만 들게 할 수도 있어요
+%s is held at %s in the game too = 게임에서도 %s을(를) %s에 들어요
+Held: %s = 든 모델: %s
+The model's path has a space in it: rename it first, the game can't read such a line = 모델 경로에 빈칸이 있어요. 게임이 그런 줄을 읽지 못하니 먼저 이름을 바꾸세요
 Fog = 안개
 The scene's fog in this view. Turn it off to see a large scene while editing; the game is not changed = 이 화면의 씬 안개예요. 큰 씬을 편집할 때 끄면 잘 보여요. 게임은 바뀌지 않아요
 

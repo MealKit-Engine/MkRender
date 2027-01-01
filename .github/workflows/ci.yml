@@ -1,20 +1,25 @@
-name: CI # macOS is in macos.yml
+# Windows; macOS is in macos.yml, on main only. A pull request's run stops when it is merged or closed: main's run tests the same code.
+# The compiler cache (sccache) is one GitHub cache per job, saved by main only: pull requests read it.
+# Precompiled headers are off for it: SDL's files couldn't be cached with them.
+name: CI
 
 on:
   push:
     branches: [main] # a pull request's commits run once, through pull_request
     paths-ignore: ["**.md", "docs/**"] # the same list in ci.yml and macos.yml
   pull_request:
+    types: [opened, synchronize, reopened, closed] # closed: takes the place of the run that is still going, and every job is skipped
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
-concurrency: # a newer commit stops the run of the one before
-  group: ci-${{ github.ref }}
+concurrency: # a newer commit stops the run of the one before. The pull request's number: once merged, github.ref is main
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     name: Windows MSVC (${{ matrix.backend }})
+    if: github.event.action != 'closed'
     runs-on: windows-latest
     strategy:
       matrix:
@@ -35,9 +40,32 @@ jobs:
           if ((Get-FileHash dxc.zip -Algorithm SHA256).Hash -ne "ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1") { throw "DXC hash mismatch" }
           Expand-Archive dxc.zip "$env:RUNNER_TEMP/dxc"
           "MKRENDER_DXC=$("$env:RUNNER_TEMP/dxc/bin/x64/dxc.exe".Replace('\','/'))" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compiler cache (sccache)
+        uses: mozilla-actions/sccache-action@v0.0.11
+      - name: Compiler cache settings
+        shell: bash
+        run: |
+          echo 'SCCACHE_DIR=${{ runner.temp }}/sccache' >> "$GITHUB_ENV"
+          echo 'SCCACHE_CACHE_SIZE=500M' >> "$GITHUB_ENV"
+          echo 'CMAKE_C_COMPILER_LAUNCHER=sccache' >> "$GITHUB_ENV"
+          echo 'CMAKE_CXX_COMPILER_LAUNCHER=sccache' >> "$GITHUB_ENV"
+      - name: Newest compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-${{ matrix.backend }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sccache-${{ matrix.backend }}-
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMKRHI_BACKEND=${{ matrix.backend }} -DMKRENDER_DXC="${{ env.MKRENDER_DXC }}"
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DMKRHI_BACKEND=${{ matrix.backend }} -DMKRENDER_DXC="${{ env.MKRENDER_DXC }}"
       - name: Build
         run: cmake --build build
+      - name: Compiler cache statistics
+        run: sccache --show-stats
+      - name: Save the compiler cache
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-${{ matrix.backend }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Test (no GPU)
         run: ctest --test-dir build --output-on-failure

@@ -181,6 +181,11 @@ def attach():
     tip = points.get("stick_tip", [0, 0, 0])
     c.check(tip[1] > 1.0, f"the handle moved the tip up from 0.9 m, and the file has it ({tip})")
     c.check("trail stick_base stick_tip" in text, "a trail runs between them")
+    c.run("select 1\nview 6\nhold hand models/stick.gltf\nwait 4\nhold-in-game\nwait 4\nhold-in-game\nwait 4\nhold-mouse 0 0\nwait 3\nbutton down\nwait 2\nhold-mouse 0 -40\nwait 3\nbutton up\nwait 3")
+    lines = [l.split() for l in open(f"{c.assets}/models/rod.gltf.import").read().splitlines()]
+    c.check([w for w in lines if w[0] == "hold"] == [["hold", "models/stick.gltf", "grip"]], f"the stick is held in the game, once ({lines})")
+    grip = [w for w in lines if w[0] == "attach" and w[1] == "grip"]
+    c.check(len(grip) == 1 and float(grip[0][3]) > 0.05, f"its point has the handle ({grip})")
     c.near(1, "position", [0, 0, 0], "the figure itself stayed")
 
 def run(case):

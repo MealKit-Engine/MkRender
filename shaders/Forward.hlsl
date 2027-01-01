@@ -258,6 +258,25 @@ uint4 loadHull(FrameConstants frame, uint index)
     return mkBuffer(pc.ring).Load4(frame.materials.x + min(index, frame.materials.y - 1) * kMaterialBytes + 268);
 }
 
+// Meters one pixel covers at this clip space w (an orthographic view: 1)
+float pixelSize(FrameConstants frame, float w)
+{
+    float perMeter = length(float3(frame.viewProj[0][1], frame.viewProj[1][1], frame.viewProj[2][1]));
+    return 2.0 * abs(w) / max(perMeter * frame.waterView.w, 1e-6);
+}
+
+// In pixels: a thinner outline would miss pixels and look dotted. It is drawn this wide, and PSOutline gives it that much less of its color
+static const float kThinnestOutline = 1.5;
+
+// The outline's width in meters at a point, as the material has it
+float outlineWidthAt(FrameConstants frame, Material mat, uint4 hull, float2 uv, float pixel)
+{
+    float width = mat.outlineWidth;
+    if (hull.y == 1u) // a share of the picture's height
+        width *= pixel * frame.waterView.w;
+    return hull.x != kNoTexture ? width * mkSampleLevel2D(hull.x, g_linearWrap, uv, 0).g : width;
+}
+
 // MK_GPU_CULLED (Renderer::setGpuCulling): the instances and picks come from the culling pass's output buffer (g_buffers[pc.paletteOffset],
 // free for static meshes), instanceOffset and lightOffset being offsets in it
 #ifndef MK_GPU_CULLED
@@ -504,14 +523,11 @@ VSOutput transformVertex(VSInput input, bool outline)
 #endif
     if (outline)
     {
-        float width = mat.outlineWidth;
-        if (hull.y == 1u) // a share of the picture's height: that many meters at this depth
-        {
-            float perMeter = length(float3(frame.viewProj[0][1], frame.viewProj[1][1], frame.viewProj[2][1]));
-            width *= 2.0 * abs(mul(float4(world, 1.0), frame.viewProj).w) / max(perMeter, 1e-6);
-        }
-        if (hull.x != kNoTexture)
-            width *= mkSampleLevel2D(hull.x, g_linearWrap, input.uv, 0).g;
+        float pixel = pixelSize(frame, mul(float4(world, 1.0), frame.viewProj).w);
+        float width = outlineWidthAt(frame, mat, hull, input.uv, pixel);
+        float thinnest = pixel * kThinnestOutline;
+        if (width > 0.0 && width < thinnest) // none stays none
+            width = lerp(width, thinnest, saturate(width / thinnest * 10.0));
         world += normalize(hull.w != 0u ? rotateByQuat(inst.rotation, hullNormal / inst.scale) : normal) * width;
     }
 
@@ -2482,8 +2498,11 @@ float4 PSOutline(VSOutput input) : SV_Target
         discard;
     float edge = dissolveEdge(mat, input);
     float3 color = mat.outlineColor;
-    float lit = asfloat(loadHull(frame, input.material).z);
-    if (lit > 0.0 && (mat.features & kMaterialToon)) // MToon's outlineLightingMix: times the color the surface has here
+    uint4 hull = loadHull(frame, input.material);
+    float lit = (mat.features & kMaterialToon) ? asfloat(hull.z) : 0.0; // MToon's outlineLightingMix: times the color the surface has here
+    float pixel = pixelSize(frame, mul(float4(input.worldPos, 1.0), frame.viewProj).w);
+    float ink = saturate(outlineWidthAt(frame, mat, hull, input.uv, pixel) / (pixel * kThinnestOutline)); // the rest is the surface's color
+    if (lit > 0.0 || ink < 1.0)
     {
         float3 albedo = input.albedo * base.rgb;
         float3 emissive = mat.emissive * sampleTexture(mat.textures.w, input.uv, float4(1, 1, 1, 1)).rgb;
@@ -2494,11 +2513,15 @@ float4 PSOutline(VSOutput input) : SV_Target
         if (pc.debugView == 0u && !(mat.features & kMaterialUnlit)) // 1: the Unlit lighting model (Renderer.cpp outlinePush)
         {
             float shadow = lerp(1.0, sunShadow(frame, input.worldPos, n), saturate(dot(n, frame.sunDir.xyz) * 4.0));
-            surface = toonShade(frame, input, albedo, n, v, ambientAt(frame, input.worldPos, n), shadow);
+            float3 ambient = ambientAt(frame, input.worldPos, n);
+            if (mat.features & kMaterialToon)
+                surface = toonShade(frame, input, albedo, n, v, ambient, shadow);
+            else // about what the lighting models make of it
+                surface = albedo * (ambient + frame.sunColor.rgb * (saturate(dot(n, frame.sunDir.xyz)) * shadow));
         }
         if (mat.features & kMaterialRim)
             surface += rimLight(mat, max(dot(n, v), 1e-4));
-        color *= lerp(float3(1.0, 1.0, 1.0), surface + emissive, lit);
+        color = lerp(surface + emissive, color * lerp(float3(1.0, 1.0, 1.0), surface + emissive, lit), ink);
     }
     return finishColor(frame, input, color + mat.dissolveColor * edge);
 }

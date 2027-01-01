@@ -7,6 +7,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace mkrender::tool {
@@ -37,10 +38,19 @@ struct AnimFileState {
     bool rootSimY = false, loop = true;
     float speed = 1.0f, blendIn = 0.15f;
     std::vector<AnimFileTransition> transitions;
+    int layer = -1;     // index into the file's layers, -1 = the states before the first layer
+    bool empty = false; // of a layer: shows what is under it
     bool uses(std::string_view clip) const;
 };
 
-std::vector<AnimFileState> animStates(std::string_view text);
+struct AnimFileLayer { // a "layer <name>" line and its settings; its states name it
+    std::string name;
+    std::vector<std::pair<std::string, float>> mask; // joint, weight of it and what is under it
+    bool additive = false;
+    std::string additiveFrom, weightParam;
+    float weight = 1.0f;
+};
+std::vector<AnimFileState> animStates(std::string_view text, std::vector<AnimFileLayer>* layers = nullptr); // every state, the layers' too
 
 // The state preview: blends, plays and fades as the engine does (AnimStates.cpp weightsOf, updateAnim, animPose; view side only)
 struct AnimWeight {
@@ -60,6 +70,9 @@ struct AnimPreview {
     // One update with the parameter values (a name that is not in them is 0)
     void advance(const std::vector<AnimFileState>& states, const std::vector<AnimationClip>& clips, const std::map<std::string, float>& params, float dt);
     void pose(const std::vector<AnimFileState>& states, const Skeleton& skeleton, const std::vector<AnimationClip>& clips, std::vector<JointPose>& out) const;
+    // Plays as one of the file's layers (state and from are states of it): puts its pose on top of out
+    void poseLayer(const std::vector<AnimFileState>& states, const AnimFileLayer& layer, float weight, const Skeleton& skeleton,
+                   const std::vector<AnimationClip>& clips, std::vector<JointPose>& out) const;
 };
 
 // Each returns the whole new text. state: index into animStates(text), event: index into its events. Names are one word

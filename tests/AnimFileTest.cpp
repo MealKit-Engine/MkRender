@@ -136,5 +136,61 @@ int main() {
         preview.advance(states, clips, {}, 10.0f);
         CHECK(preview.phase == 1.0f && preview.fade == 1.0f); // not looping: it stays at the end
     }
+    // Layers: the engine's rules (module-asset AssetTests animation_layers has the same numbers)
+    {
+        const std::string file = "state run\n  clip run\nlayer upper\n  mask spine\n  mask arm 0.5\n  weight aiming\nstate none\n  empty\n  blendIn 0.5\n"
+                                 "state shoot\n  clip shoot\n  blendIn 0.5\nlayer aim\n  additive shoot\nstate run\n  clip up\n";
+        std::vector<AnimFileLayer> layers;
+        const auto states = animStates(file, &layers);
+        CHECK(states.size() == 4 && layers.size() == 2 && states[0].layer == -1 && states[1].layer == 0 && states[2].layer == 0 && states[3].layer == 1);
+        CHECK(states[1].empty && !states[2].empty && layers[0].mask.size() == 2 && layers[0].mask[1].second == 0.5f && layers[0].weightParam == "aiming");
+        CHECK(layers[1].additive && layers[1].additiveFrom == "shoot" && layers[1].mask.empty() && layers[1].weight == 1.0f);
+        // An event of the last state before a layer stays in front of the layer
+        CHECK(animAddEvent(file, 0, 0.5f, "Step").starts_with("state run\n  clip run\n  event 0.5 Step\nlayer upper\n"));
+        Skeleton skeleton;
+        skeleton.joints.resize(4);
+        const std::pair<const char*, int> joints[] = {{"hips", -1}, {"spine", 0}, {"arm", 1}, {"leg", 0}};
+        for (size_t j = 0; j < 4; ++j) skeleton.joints[j].name = joints[j].first, skeleton.joints[j].parent = joints[j].second;
+        std::vector<AnimationClip> clips(3);
+        const std::pair<const char*, float> places[] = {{"run", 1.0f}, {"shoot", 5.0f}, {"up", 9.0f}};
+        for (size_t c = 0; c < 3; ++c) {
+            clips[c].name = places[c].first;
+            clips[c].frames = 2;
+            clips[c].duration = 1.0f;
+            clips[c].poses.resize(8);
+            for (auto& p : clips[c].poses) p.translation.x = places[c].second;
+        }
+        AnimPreview base, upper, aim;
+        upper.state = upper.from = 1;
+        aim.state = aim.from = 3;
+        std::vector<mkrender::tool::JointPose> pose;
+        const auto is = [&](float hips, float spine, float arm, float leg) {
+            const float want[] = {hips, spine, arm, leg};
+            for (size_t j = 0; j < 4; ++j)
+                if (std::fabs(pose[j].translation.x - want[j]) > 1e-4f) return false;
+            return true;
+        };
+        const auto posed = [&](float weight) {
+            base.pose(states, skeleton, clips, pose);
+            upper.poseLayer(states, layers[0], weight, skeleton, clips, pose);
+        };
+        posed(1.0f);
+        CHECK(is(1, 1, 1, 1)); // empty
+        upper.go(states, 2);
+        upper.advance(states, clips, {}, 0.25f);
+        posed(1.0f);
+        CHECK(is(1, 3, 2, 1)); // half faded in, the arm at half of that
+        upper.advance(states, clips, {}, 0.125f);
+        upper.go(states, 1); // back before it was in: it goes out from there
+        posed(1.0f);
+        CHECK(is(1, 4, 2.5f, 1));
+        upper.go(states, 2);
+        upper.advance(states, clips, {}, 1.0f);
+        posed(0.5f);
+        CHECK(is(1, 3, 2, 1));
+        base.pose(states, skeleton, clips, pose);
+        aim.poseLayer(states, layers[1], 0.5f, skeleton, clips, pose);
+        CHECK(is(3, 3, 3, 3)); // half of up - shoot on top
+    }
     return g_failed ? 1 : 0;
 }

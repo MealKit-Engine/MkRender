@@ -89,6 +89,7 @@ void readPlayLine(AnimFileState& s, const std::vector<std::string_view>& w) {
     const std::string_view key = w[0];
     float value = 0.0f;
     if (key == "clip" && w.size() == 2) s.points.assign(1, {std::string(w[1]), 0.0f, 0.0f});
+    else if (key == "empty" && w.size() == 1) s.empty = s.layer >= 0;
     else if (key == "blend" && (w.size() == 2 || w.size() == 3)) {
         s.points.clear();
         s.blendParam = std::string(w[1]);
@@ -106,14 +107,28 @@ void readPlayLine(AnimFileState& s, const std::vector<std::string_view>& w) {
     }
 }
 
+void readLayerLine(AnimFileLayer& l, const std::vector<std::string_view>& w) {
+    float value = 1.0f;
+    if (w[0] == "mask" && (w.size() == 2 || (w.size() == 3 && number(w[2], value) && value >= 0.0f && value <= 1.0f))) l.mask.emplace_back(std::string(w[1]), value);
+    else if (w[0] == "additive" && w.size() <= 2) {
+        l.additive = true;
+        l.additiveFrom = w.size() == 2 ? std::string(w[1]) : std::string();
+    } else if (w[0] == "weight" && w.size() == 2) {
+        if (!number(w[1], value)) l.weightParam = std::string(w[1]);
+        else if (value >= 0.0f && value <= 1.0f) l.weight = value, l.weightParam.clear();
+    }
+}
+
 } // namespace
 
 bool AnimFileState::uses(std::string_view clip) const { return std::find(clips.begin(), clips.end(), clip) != clips.end(); }
 
 bool animEventName(std::string_view name) { return !name.empty() && name.find_first_of(" \t\r\n#") == std::string_view::npos; }
 
-std::vector<AnimFileState> animStates(std::string_view text) {
+std::vector<AnimFileState> animStates(std::string_view text, std::vector<AnimFileLayer>* layersOut) {
     std::vector<AnimFileState> states;
+    std::vector<AnimFileLayer> layers;
+    bool layerHead = false; // after a "layer" line, before its first state
     const std::vector<std::string> lines = split(text);
     size_t blendIndent = std::string::npos; // inside a "blend" line's points
     size_t pointIndent = std::string::npos; // the same as the engine counts it
@@ -125,9 +140,21 @@ std::vector<AnimFileState> animStates(std::string_view text) {
     for (size_t i = 0; i < lines.size(); ++i) {
         const std::vector<std::string_view> w = words(lines[i]);
         if (w.empty()) continue;
+        if (w[0] == "layer" && w.size() > 1 && engineIndent(lines[i]) == 0) {
+            sortPoints();
+            layers.push_back({std::string(w[1]), {}, false, {}, {}, 1.0f});
+            layerHead = true;
+            continue;
+        }
+        if (layerHead && w[0] != "state") {
+            readLayerLine(layers.back(), allWords(lines[i]));
+            continue;
+        }
         if (w[0] == "state" && w.size() > 1) {
             sortPoints();
+            layerHead = false;
             states.push_back({std::string(w[1]), {}, {}, i, i});
+            states.back().layer = static_cast<int>(layers.size()) - 1;
             blendIndent = std::string::npos;
             continue;
         }
@@ -158,6 +185,8 @@ std::vector<AnimFileState> animStates(std::string_view text) {
         }
     }
     sortPoints();
+    for (AnimFileState& s : states) s.empty = s.empty && s.points.empty();
+    if (layersOut) *layersOut = std::move(layers);
     return states;
 }
 
@@ -335,6 +364,48 @@ void statePose(const AnimFileState& s, const Skeleton& skeleton, const std::vect
     }
 }
 
+Quat product(Quat a, Quat b) { // turns by b, then by a
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+// How far `to` is from `from`, as a pose to put on top of any: rotations in the parent's space, scale as a factor
+JointPose difference(const JointPose& from, const JointPose& to) {
+    const auto ratio = [](float a, float b) { return std::fabs(a) > 1e-6f ? b / a : 1.0f; };
+    JointPose d;
+    d.translation = to.translation - from.translation;
+    d.rotation = product(to.rotation, {-from.rotation.x, -from.rotation.y, -from.rotation.z, from.rotation.w});
+    d.scale = {ratio(from.scale.x, to.scale.x), ratio(from.scale.y, to.scale.y), ratio(from.scale.z, to.scale.z)};
+    return d;
+}
+
+JointPose mixed(const JointPose& a, const JointPose& b, float weight) {
+    std::vector<JointPose> out;
+    blendPoses({a}, {b}, weight, out);
+    return out[0];
+}
+
+// An additive layer's state: how far its clips have moved from the first frame of their own, or of the layer's clip
+void stateDifference(const AnimFileLayer& layer, const AnimFileState& s, const Skeleton& skeleton, const std::vector<AnimationClip>& clips, float phase,
+                     float x, float y, std::vector<JointPose>& out) {
+    std::vector<JointPose> first, pose;
+    out.assign(skeleton.joints.size(), JointPose{});
+    float sum = 0.0f;
+    for (const AnimWeight& w : animBlendWeights(s, x, y)) {
+        if (w.weight <= 0.0f) continue;
+        sum += w.weight;
+        const AnimationClip* clip = findClip(clips, s.points[w.point].clip);
+        const AnimationClip* start = layer.additiveFrom.empty() ? clip : findClip(clips, layer.additiveFrom);
+        std::vector<JointPose> change(out.size());
+        if (clip && start) {
+            samplePose(skeleton, *start, 0.0f, false, first);
+            samplePose(skeleton, *clip, phase * clip->duration, s.loop, pose);
+            for (size_t j = 0; j < change.size(); ++j) change[j] = difference(first[j], pose[j]);
+        }
+        blendPoses(out, change, w.weight / sum, out);
+    }
+}
+
 float param(const std::map<std::string, float>& params, const std::string& name) {
     const auto found = params.find(name);
     return name.empty() || found == params.end() ? 0.0f : found->second;
@@ -344,10 +415,12 @@ float param(const std::map<std::string, float>& params, const std::string& name)
 
 void AnimPreview::go(const std::vector<AnimFileState>& states, size_t to) {
     if (to >= states.size() || to == state) return;
+    const bool back = fade < 1.0f && to == from && state < states.size() && (states[state].empty || states[to].empty); // a layer goes on from where it is
+    const float reached = back ? 1.0f - fade : 0.0f;
     from = state, fromPhase = phase, fromX = x, fromY = y;
     state = to, phase = 0.0f;
     fadeSeconds = states[to].blendIn;
-    fade = fadeSeconds > 0.0f ? 0.0f : 1.0f;
+    fade = fadeSeconds > 0.0f ? reached : 1.0f;
 }
 
 void AnimPreview::advance(const std::vector<AnimFileState>& states, const std::vector<AnimationClip>& clips, const std::map<std::string, float>& params,
@@ -371,6 +444,45 @@ void AnimPreview::pose(const std::vector<AnimFileState>& states, const Skeleton&
     std::vector<JointPose> before;
     statePose(states[from], skeleton, clips, fromPhase, fromX, fromY, before);
     blendPoses(before, out, fade, out);
+}
+
+void AnimPreview::poseLayer(const std::vector<AnimFileState>& states, const AnimFileLayer& layer, float weight, const Skeleton& skeleton,
+                            const std::vector<AnimationClip>& clips, std::vector<JointPose>& out) const {
+    if (state >= states.size() || weight <= 0.0f) return;
+    const AnimFileState* before = fade < 1.0f && from < states.size() ? &states[from] : nullptr;
+    const size_t count = std::min(out.size(), skeleton.joints.size());
+    std::vector<float> mask(skeleton.joints.size(), layer.mask.empty() ? 1.0f : -1.0f);
+    for (const auto& [name, value] : layer.mask)
+        if (const i32 joint = jointNamed(skeleton, name, -1); joint >= 0) mask[static_cast<size_t>(joint)] = value;
+    for (size_t j = 0; j < mask.size(); ++j) {
+        const i32 parent = skeleton.joints[j].parent;
+        if (mask[j] < 0.0f) mask[j] = parent >= 0 ? mask[static_cast<size_t>(parent)] : 0.0f;
+    }
+    std::vector<JointPose> pose, old;
+    if (layer.additive) {
+        stateDifference(layer, states[state], skeleton, clips, phase, x, y, pose);
+        if (before) {
+            stateDifference(layer, *before, skeleton, clips, fromPhase, fromX, fromY, old);
+            blendPoses(old, pose, fade, pose);
+        }
+        for (size_t j = 0; j < count; ++j) {
+            if (mask[j] * weight <= 0.0f) continue;
+            const JointPose d = mixed({}, pose[j], mask[j] * weight);
+            out[j].translation = out[j].translation + d.translation;
+            out[j].rotation = product(d.rotation, out[j].rotation);
+            out[j].scale = {out[j].scale.x * d.scale.x, out[j].scale.y * d.scale.y, out[j].scale.z * d.scale.z};
+        }
+        return;
+    }
+    // An empty state has no pose of its own: the other one covers as much as it is faded in
+    const bool now = !states[state].empty, then = before && !before->empty;
+    if (!now && !then) return;
+    if (now) statePose(states[state], skeleton, clips, phase, x, y, pose);
+    if (then) statePose(*before, skeleton, clips, fromPhase, fromX, fromY, now ? old : pose);
+    if (now && then) blendPoses(old, pose, fade, pose);
+    const float cover = now ? (before && !then ? fade : 1.0f) : 1.0f - fade;
+    for (size_t j = 0; j < count; ++j)
+        if (const float w = mask[j] * weight * cover; w > 0.0f) out[j] = mixed(out[j], pose[j], w);
 }
 
 } // namespace mkrender::tool

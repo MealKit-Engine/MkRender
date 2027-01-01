@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.65.0 LANGUAGES C CXX)
+project(mkrender VERSION 0.65.1 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -108,9 +108,11 @@ elseif(MKRHI_BACKEND STREQUAL "WebGPU")
     # Browser (Emscripten): the browser's WebGPU through Emscripten's emdawnwebgpu port (same webgpu_cpp.h API); the native Dawn
     # package is still needed for its Tint (a build-time tool)
     if(NOT EMSCRIPTEN)
-        set(Dawn_DIR ${MKRHI_DAWN_DIR})
-        find_package(Threads REQUIRED)
-        find_package(Dawn REQUIRED)
+        if(NOT TARGET dawn::webgpu_dawn) # a host that brings its own (the engine for the iOS Simulator) sets MKRENDER_TINT too
+            set(Dawn_DIR ${MKRHI_DAWN_DIR})
+            find_package(Threads REQUIRED)
+            find_package(Dawn REQUIRED)
+        endif()
     endif()
     if(NOT MKRENDER_TINT)
         find_program(MKRENDER_TINT NAMES tint HINTS "${MKRHI_DAWN_DIR}/../../../bin" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)

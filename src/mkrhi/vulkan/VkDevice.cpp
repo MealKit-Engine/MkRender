@@ -296,10 +296,7 @@ VkImageView createView(VkDevice device, VkImage image, VkFormat format, VkImageA
 }
 
 // The format a texture is created with: BC7/BC5 become RGBA8 on GPUs without BC (decoded at load)
-Format storedFormat(Format f, bool bc) {
-    if (bc || !isBlockCompressed(f)) return f;
-    return f == Format::Bc7Srgb ? Format::Rgba8Srgb : Format::Rgba8Unorm;
-}
+Format storedFormat(Format f, bool bc) { return bc ? f : formatWithoutBc(f); }
 
 VkFormat toVk(Format f) {
     switch (f) {
@@ -704,7 +701,7 @@ bool Device::init(const DeviceDesc& desc) {
         return false;
     };
 
-    if (volkInitialize() != VK_SUCCESS) return fail("Vulkan is not available (" MKRHI_VULKAN_LOADER " not found). Update the GPU driver.");
+    if (loadVulkan() != VK_SUCCESS) return fail("Vulkan is not available (" MKRHI_VULKAN_LOADER " not found). Update the GPU driver.");
     if (volkGetInstanceVersion() < VK_API_VERSION_1_1)
         return fail("Vulkan 1.1 is required, but the Vulkan loader is " + versionText(volkGetInstanceVersion()) +
                     ". Update the GPU driver.");
@@ -1450,27 +1447,8 @@ Texture Device::renderTargetTexture(RenderTarget target) const { return {target 
 
 Texture Device::createTexture(const TextureInit& given) {
     // No BC on this GPU: every face and mip decoded to RGBA8, packed in the same order (BcDecode.h)
-    TextureInit init = given;
     std::vector<u8> decoded;
-    if (storedFormat(given.format, m->bcTextures) != given.format) {
-        init.format = storedFormat(given.format, false);
-        const u32 faces = given.cube ? 6u : 1u;
-        u64 total = 0;
-        for (u32 face = 0; face < faces; ++face)
-            for (u32 mip = 0; mip < given.mipLevels; ++mip)
-                total += textureMipBytes(init.format, std::max(1u, given.width >> mip), std::max(1u, given.height >> mip));
-        decoded.resize(total);
-        const u8* src = static_cast<const u8*>(given.data);
-        u8* dst = decoded.data();
-        for (u32 face = 0; face < faces; ++face)
-            for (u32 mip = 0; mip < given.mipLevels; ++mip) {
-                const u32 w = std::max(1u, given.width >> mip), h = std::max(1u, given.height >> mip);
-                decodeBcToRgba8(given.format, w, h, src, dst);
-                src += textureMipBytes(given.format, w, h);
-                dst += textureMipBytes(init.format, w, h);
-            }
-        init.data = decoded.data();
-    }
+    const TextureInit init = m->bcTextures ? given : textureWithoutBc(given, decoded);
     Impl::TextureEntry entry;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -2298,7 +2276,7 @@ void CommandList::copyToTexture(Texture texture, u32 x, u32 y, u32 width, u32 he
 std::string gpuMinimumError(const GpuInfo& info) { return info.unsupported; }
 
 bool queryGpu(GpuInfo& out, std::string* error) {
-    if (volkInitialize() != VK_SUCCESS) {
+    if (loadVulkan() != VK_SUCCESS) {
         if (error) *error = "Vulkan is not available (" MKRHI_VULKAN_LOADER " not found)";
         return false;
     }

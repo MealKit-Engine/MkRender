@@ -1,6 +1,7 @@
 #include "Wgpu.h"
 
 #include "../Files.h"
+#include "mkrhi/BcDecode.h"
 #include "mkrhi/Log.h"
 
 #include <algorithm>
@@ -138,7 +139,6 @@ std::string missingFeatures(const wgpu::Adapter& adapter) {
     };
     wgpu::Limits limits;
     adapter.GetLimits(&limits);
-    need(adapter.HasFeature(wgpu::FeatureName::TextureCompressionBC), "BC texture compression");
     need(adapter.HasFeature(wgpu::FeatureName::RG11B10UfloatRenderable), "RG11B10 render targets");
     need(limits.maxImmediateSize >= Device::kPushConstantBytes, "64 bytes of immediates");
     need(limits.maxSampledTexturesPerShaderStage >= kSampledTexturesNeeded,
@@ -165,6 +165,7 @@ void describeGpu(const wgpu::Adapter& adapter, GpuInfo& info) {
     info.uma = a.adapterType == wgpu::AdapterType::IntegratedGPU;
     info.waveLaneCountMin = a.subgroupMinSize;
     info.waveLaneCountMax = a.subgroupMaxSize;
+    info.bcTextures = adapter.HasFeature(wgpu::FeatureName::TextureCompressionBC);
     const std::string missing = missingFeatures(adapter);
     info.unsupported = missing.empty() ? std::string() : info.adapter + " lacks " + missing + " (WebGPU)";
 }
@@ -502,6 +503,13 @@ bool Device::init(const DeviceDesc& desc) {
     wgpu::SurfaceDescriptor surfaceDesc;
     surfaceDesc.nextInChain = &source;
     m->surface = m->instance.CreateSurface(&surfaceDesc);
+#elif defined(__APPLE__)
+    if (!desc.window) return fail("WebGPU needs the window's CAMetalLayer");
+    wgpu::SurfaceSourceMetalLayer source;
+    source.layer = desc.window;
+    wgpu::SurfaceDescriptor surfaceDesc;
+    surfaceDesc.nextInChain = &source;
+    m->surface = m->instance.CreateSurface(&surfaceDesc);
 #else
     return fail("WebGPU surfaces aren't implemented on this OS yet");
 #endif
@@ -521,7 +529,9 @@ bool Device::init(const DeviceDesc& desc) {
     // float texture), TimestampQuery (GPU timers, at pass boundaries)
     m->float32Filterable = m->adapter.HasFeature(wgpu::FeatureName::Float32Filterable);
     m->timestamps = m->adapter.HasFeature(wgpu::FeatureName::TimestampQuery);
-    std::vector<wgpu::FeatureName> features = {wgpu::FeatureName::TextureCompressionBC, wgpu::FeatureName::RG11B10UfloatRenderable};
+    std::vector<wgpu::FeatureName> features = {wgpu::FeatureName::RG11B10UfloatRenderable};
+    if (gpu.bcTextures) features.push_back(wgpu::FeatureName::TextureCompressionBC);
+    else MKRHI_INFO("No BC texture compression on this GPU: BC7/BC5 textures are decoded to RGBA8 at load");
     if (m->float32Filterable) features.push_back(wgpu::FeatureName::Float32Filterable);
     if (m->timestamps) features.push_back(wgpu::FeatureName::TimestampQuery);
     wgpu::Limits limits;
@@ -557,9 +567,10 @@ bool Device::init(const DeviceDesc& desc) {
         cacheDesc.dawnStoreCacheDataCallbackInfo.userdata1 = m;
     }
     // Native only: timestamps at full precision (Dawn quantizes them by default against timing attacks in browsers)
-    static const char* const kDisabledToggles[] = {"timestamp_quantization"};
+    // The second one: Dawn turns shadow samplers off on Metal below a GPU family that the iOS Simulator doesn't claim, yet they work there
+    static const char* const kDisabledToggles[] = {"timestamp_quantization", "metal_disable_sampler_compare"};
     wgpu::DawnTogglesDescriptor toggles;
-    toggles.disabledToggleCount = 1;
+    toggles.disabledToggleCount = 2;
     toggles.disabledToggles = kDisabledToggles;
     if (!desc.pipelineCache.empty()) toggles.nextInChain = reinterpret_cast<const wgpu::ChainedStruct*>(&cacheDesc);
     deviceDesc.nextInChain = &toggles;
@@ -1024,7 +1035,7 @@ Texture Device::createTexture(u32 width, u32 height, Format format) {
     wgpu::TextureDescriptor td;
     td.dimension = wgpu::TextureDimension::e2D;
     td.size = {width, height, 1};
-    td.format = toWgpu(format);
+    td.format = toWgpu(m->gpu.bcTextures ? format : formatWithoutBc(format));
     td.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst; // WebGPU textures start zeroed
     entry.texture = m->device.CreateTexture(&td);
     entry.view = entry.texture.CreateView();
@@ -1034,7 +1045,9 @@ Texture Device::createTexture(u32 width, u32 height, Format format) {
     return {id};
 }
 
-Texture Device::createTexture(const TextureInit& init) {
+Texture Device::createTexture(const TextureInit& given) {
+    std::vector<u8> decoded;
+    const TextureInit init = m->gpu.bcTextures ? given : textureWithoutBc(given, decoded);
     Impl::TextureEntry entry;
     entry.cube = init.cube;
     const u32 layers = init.cube ? 6u : 1u;

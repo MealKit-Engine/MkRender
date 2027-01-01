@@ -1,6 +1,6 @@
 # MkRender
 
-The renderer of the [MealKit](https://github.com/MealKit-Engine/MealKit) engine as engine-free libraries, part of the MealKit tool family. Free, MIT.
+The renderer of the [MealKit Engine](https://github.com/MealKit-Engine/MealKit) as engine-free libraries, part of the MealKit tool family. Free, MIT.
 
 > **Beta (v0.x).** APIs may change between versions.
 

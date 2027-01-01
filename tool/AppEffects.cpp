@@ -1,5 +1,5 @@
-// MkRender window: the effects and weapon trails at the attach points of the character in the Animation window (`effect` and `trail` lines in
-// <model>.import, ImportSettings.h). Trails are drawn from the clip itself, so they also show while it is dragged along the ruler; a particle effect is
+// MkRender window: the effects, weapon trails and held models at the attach points of the character in the Animation window (`effect`, `trail` and `hold`
+// lines in <model>.import, ImportSettings.h). Trails are drawn from the clip itself, so they also show while it is dragged along the ruler; a particle effect is
 // only marked where it plays (MkFx shows what it looks like).
 #include "AnimFile.h"
 #include "AppShared.h"
@@ -101,7 +101,7 @@ void App::addAttachedTrails(DrawList& list, const Entity& e, const ModelEntry& m
 
 void App::drawEffectMarks(const Entity& e, const ModelEntry& model) {
     const ImportSettings& settings = importOf(e.model).settings;
-    if (std::none_of(settings.effects.begin(), settings.effects.end(), [](const ImportEffect& line) { return !line.trail(); })) return;
+    if (std::none_of(settings.effects.begin(), settings.effects.end(), [](const ImportEffect& line) { return !line.effect.empty(); })) return;
     std::vector<JointPose> pose;
     std::vector<AnimEventsAt> events;
     if (!animMoment(model, 0.0f, pose, events)) return;
@@ -109,7 +109,7 @@ void App::drawEffectMarks(const Entity& e, const ModelEntry& model) {
     jointMatrices(model.skeleton, pose, joints);
     ImDrawList& draw = *ImGui::GetBackgroundDrawList();
     for (const ImportEffect& line : settings.effects) {
-        if (line.trail() || !animEventOn(events, line.on, line.off)) continue;
+        if (line.effect.empty() || !animEventOn(events, line.on, line.off)) continue;
         for (const ImportAttach& point : settings.attach) {
             Vec3 at;
             ImVec2 screen;
@@ -125,17 +125,7 @@ void App::drawEffectMarks(const Entity& e, const ModelEntry& model) {
     }
 }
 
-void App::drawAnimEffects(const std::string& model) {
-    if (!ImGui::CollapsingHeader(tr("Effects and trails"))) return;
-    ImportSettings& settings = importOf(model).settings;
-    ImGui::PushID("effects");
-    if (settings.attach.empty()) {
-        ImGui::TextWrapped("%s", tr("Save an attach point first, under Hold a model at a joint: effects and trails stay at attach points."));
-        if (ImGui::Button(tr("Hold a model at a joint"))) m_anim.openHold = true;
-        ImGui::PopID();
-        return;
-    }
-    ImGui::BeginDisabled(m_coedit.active()); // the others don't get the file
+bool App::drawAttachedLines(ImportSettings& settings, bool held) {
     bool changed = false;
     size_t removed = settings.effects.size();
     const auto pointCombo = [&](const char* id, std::string& name) {
@@ -162,8 +152,9 @@ void App::drawAnimEffects(const std::string& model) {
     };
     for (size_t i = 0; i < settings.effects.size(); ++i) {
         ImportEffect& line = settings.effects[i];
+        if (line.model.empty() == held) continue;
         ImGui::PushID(static_cast<int>(i));
-        ImGui::SeparatorText(line.trail() ? tr("Trail") : trf("Effect %s", line.effect.c_str()).c_str());
+        ImGui::SeparatorText(line.trail() ? tr("Trail") : held ? trf("Held: %s", utf8Of(pathOf(line.model).stem()).c_str()).c_str() : trf("Effect %s", line.effect.c_str()).c_str());
         if (line.trail()) {
             form::label(tr("From"));
             pointCombo("##from", line.point);
@@ -184,6 +175,16 @@ void App::drawAnimEffects(const std::string& model) {
             form::label(tr("Picture"));
             changed = picturePicker("##picture", line.picture) || changed;
             changed = ImGui::Checkbox(tr("Glows"), &line.add) || changed;
+        } else if (held) {
+            form::label(tr("Model"));
+            if (ImGui::BeginCombo("##model", line.model.c_str(), ImGuiComboFlags_HeightLarge)) {
+                for (const std::string& file : m_assets.modelFiles())
+                    if (file.find(' ') == std::string::npos && ImGui::Selectable(file.c_str(), file == line.model)) line.model = file, changed = true;
+                ImGui::EndCombo();
+            }
+            if (const ModelEntry& shown = m_assets.model(line.model); !shown.ok) ImGui::TextColored(mkkit::danger(), "%s", shown.error.c_str());
+            form::label(tr("Attach point"));
+            pointCombo("##point", line.point);
         } else {
             form::label(tr("Effect"));
             if (ImGui::BeginCombo("##effect", line.effect.c_str())) {
@@ -207,6 +208,21 @@ void App::drawAnimEffects(const std::string& model) {
         ImGui::PopID();
     }
     if (removed < settings.effects.size()) settings.effects.erase(settings.effects.begin() + static_cast<std::ptrdiff_t>(removed)), changed = true;
+    return changed;
+}
+
+void App::drawAnimEffects(const std::string& model) {
+    if (!ImGui::CollapsingHeader(tr("Effects and trails"))) return;
+    ImportSettings& settings = importOf(model).settings;
+    ImGui::PushID("effects");
+    if (settings.attach.empty()) {
+        ImGui::TextWrapped("%s", tr("Save an attach point first, under Hold a model at a joint: effects and trails stay at attach points."));
+        if (ImGui::Button(tr("Hold a model at a joint"))) m_anim.openHold = true;
+        ImGui::PopID();
+        return;
+    }
+    ImGui::BeginDisabled(m_coedit.active()); // the others don't get the file
+    bool changed = drawAttachedLines(settings, false);
     ImGui::Separator();
     ImGui::BeginDisabled(settings.effects.size() >= kMaxImportEffects);
     if (ImGui::Button(tr("Add trail"))) {

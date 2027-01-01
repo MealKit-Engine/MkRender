@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -1164,6 +1165,8 @@ void fillCorner(DrawList& list, const SceneIds& ids) {
     list.add(ids.ball, {{0.6f, 0.55f, 1.3f}, rgba(240, 240, 240), {}, {1.1f, 1.1f, 1.1f}});
 }
 
+u32 gWarmUpItems = ~0u; // how many of fillSeeThrough's things to add (the warm-up before its shots)
+
 void fillSeeThrough(DrawList& list, const SceneIds& ids, u32 kind) {
     const u32 white = rgba(255, 255, 255);
     list.add(ids.box, {{0, -0.25f, 0}, rgba(200, 200, 205), {}, {12, 0.5f, 12}, kInstanceChecker});
@@ -1175,14 +1178,17 @@ void fillSeeThrough(DrawList& list, const SceneIds& ids, u32 kind) {
     }
     // Added near to far: the order on the picture must come from the distance
     const Quat toCamera = axisAngle({0, 1, 0}, -0.62f);
-    list.add(ids.glass, {{2.05f, 0.75f, -2.35f}, white, toCamera, {1.1f, 1.3f, 0.06f}}); // in front of the second head
-    list.add(ids.glass, {{-0.2f, 1.1f, 1.7f}, white, toCamera, {2.4f, 2.2f, 0.06f}});    // behind the first
-    list.addSkinned(ids.head, {{1.1f, 0.75f, -1.1f}, white, toCamera, {1.3f, 1.3f, 1.3f}}, nullptr, 0);
-    list.addSkinned(ids.head, {{-0.6f, 1.05f, 0.1f}, white, toCamera, {2.1f, 2.1f, 2.1f}}, nullptr, 0);
-    list.add(ids.ball, {{0.9f, 0.5f, 2.6f}, rgba(220, 90, 70), {}, {1.0f, 1.0f, 1.0f}});
-    list.add(ids.maskQuad, {{-2.2f, 0.7f, -1.2f}, white, toCamera, {1.1f, 1.4f, 1.0f}});
-    list.add(ids.portal, {{2.9f, 0.6f, 0.6f}, white, toCamera, {1.0f, 1.0f, 1.0f}});
-    if (kind == 2) list.add(ids.water, {{0.0f, 0.6f, 0.0f}, white, {}, {12.0f, 1.0f, 12.0f}});
+    const std::function<void()> items[] = {
+        [&] { list.add(ids.glass, {{2.05f, 0.75f, -2.35f}, white, toCamera, {1.1f, 1.3f, 0.06f}}); }, // in front of the second head
+        [&] { list.add(ids.glass, {{-0.2f, 1.1f, 1.7f}, white, toCamera, {2.4f, 2.2f, 0.06f}}); },    // behind the first
+        [&] { list.addSkinned(ids.head, {{1.1f, 0.75f, -1.1f}, white, toCamera, {1.3f, 1.3f, 1.3f}}, nullptr, 0); },
+        [&] { list.addSkinned(ids.head, {{-0.6f, 1.05f, 0.1f}, white, toCamera, {2.1f, 2.1f, 2.1f}}, nullptr, 0); },
+        [&] { list.add(ids.ball, {{0.9f, 0.5f, 2.6f}, rgba(220, 90, 70), {}, {1.0f, 1.0f, 1.0f}}); },
+        [&] { list.add(ids.maskQuad, {{-2.2f, 0.7f, -1.2f}, white, toCamera, {1.1f, 1.4f, 1.0f}}); },
+        [&] { list.add(ids.portal, {{2.9f, 0.6f, 0.6f}, white, toCamera, {1.0f, 1.0f, 1.0f}}); },
+        [&] { if (kind == 2) list.add(ids.water, {{0.0f, 0.6f, 0.0f}, white, {}, {12.0f, 1.0f, 12.0f}}); },
+    };
+    for (u32 i = 0; i < std::size(items) && i < gWarmUpItems; ++i) items[i]();
 }
 
 void fillToon(DrawList& list, const SceneIds& ids, u32 kind) {
@@ -1753,6 +1759,20 @@ int main(int argc, char** argv) {
         renderer.setForwardPlus(forwardPlus);
         if (shot.looks == 3)
             for (u32& b : ids.gpuParticles) b = renderer.createGpuParticles(4096);
+        // A pipeline is compiled when it is first drawn, on GitHub's Mac inside the GPU's time limit for one frame: the see-through shots bring a
+        // dozen new ones, so first draw their things one more at a time
+        if (shot.seeThrough && shot.seeThrough != 3 && !shot.taa) {
+            for (gWarmUpItems = 1; gWarmUpItems <= 8; ++gWarmUpItems) {
+                pumpMessages(window);
+                list.clear();
+                fill(list, ids, shot);
+                if (!renderer.beginFrame(frameFor(shot, lights))) continue;
+                list.submit(renderer);
+                renderer.endFrame();
+                renderer.waitIdle();
+            }
+            gWarmUpItems = ~0u;
+        }
         captured = {};
         const std::vector<UiQuad>& ui = shot.uiBlur ? blurred : shot.uiBlends ? blends : panel;
         const int frames = shot.ssgi ? 32 : shot.gi ? 20 : shot.looks == 3 ? kGpuParticleFrames : kFrames; // the probes refresh 16 per frame: 16 frames for all 256, then a few for the bounces

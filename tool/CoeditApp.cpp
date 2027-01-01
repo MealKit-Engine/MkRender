@@ -516,7 +516,10 @@ void App::coeditFrame() {
         m_anim.holdIndex = -1;
         m_showAnim = m_anim.openHold = true;
         done();
-    } else if (word == "weapon-trail") { // the button under it
+    } else if (word == "hold-in-game") { // the button under it
+        if (const Entity* e = m_scene.find(m_anim.entity)) holdInGame(e->model);
+        done();
+    } else if (word == "weapon-trail") { // the one beside it
         if (const Entity* e = m_scene.find(m_anim.entity)) addWeaponTrail(e->model);
         done();
     } else if (word == "hold-mouse") { // hold-mouse <x> <y>: that many pixels from the handle of the hold place; "button" then takes it

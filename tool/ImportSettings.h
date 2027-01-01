@@ -28,6 +28,7 @@
 //   effect <effect> <attach point> [on <event>] [off <event>] [stay]
 //   trail <attach point> <attach point> <seconds> <color> [<end color>] [add] [picture <file>] [on <event>] [off <event>] [stay]
 //                                   particle effects and weapon trails that stay at attach points, switched by animation events (asset/Attached.h)
+//   hold <model file> <attach point> [on <event>] [off <event>] [stay]   another model held there, a path under assets without spaces
 //   material <file.material> <material name>
 //                                   that material of the model (the name is the rest of the line) is drawn with a material instance (MaterialFile.h,
 //                                   a path under assets without spaces), the others stay as they are
@@ -56,7 +57,8 @@ struct ImportAttach {
 };
 
 struct ImportEffect {
-    std::string effect;     // empty: a trail
+    std::string effect;     // empty: a trail, or model
+    std::string model;      // a held model
     std::string point, tip; // attach points; tip: a trail's other edge
     std::string on, off;    // animation events; on empty: always
     bool stay = false;      // stays on when the state whose event started it ends
@@ -64,7 +66,7 @@ struct ImportEffect {
     u32 color = 0xFFFFFFFFu, colorEnd = 0x00FFFFFFu; // rgba()
     bool add = false;
     std::string picture;    // under assets, without spaces
-    bool trail() const { return effect.empty(); }
+    bool trail() const { return effect.empty() && model.empty(); }
 };
 inline constexpr size_t kMaxImportEffects = 32; // the engine's
 

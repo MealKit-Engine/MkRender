@@ -713,6 +713,7 @@ void App::addScene(DrawList& list) {
                 inst.scale = w.scale;
                 list.addSkinned(m.mesh, inst, palette.data(), static_cast<u32>(palette.size()));
                 addHeldModel(list, e, m); // m_pose is what was just drawn
+                addHeldLines(list, e, m);
                 addAttachedTrails(list, e, m);
                 continue;
             }

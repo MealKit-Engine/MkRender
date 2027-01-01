@@ -110,7 +110,7 @@ A project's particle shader (`shaders/ParticleSurface.hlsli`, one function `surf
 
 **Animation Graph** (**View > Animation Graph**, or **Graph** in the Animation window's State preview, or `--anim-graph`): the states of an `assets/animation/<set>.anim` file as boxes and their transitions as arrows with the conditions, one group per layer. Set the parameters and fire triggers on the left and the selected character changes state as it would in the game. Transitions are added (Shift+drag between two states), changed, reordered and removed; only the transition's own line of the file is rewritten. Box places are not saved, and states themselves are still written in the file.
 
-**Attach points**: under **Hold a model at a joint** in the Animation window, set the joint, offset and rotation and **Save attach point** with a name. They are kept in the model's `.import` file; game code places things there with `asset::attachPlace`.
+**Attach points**: under **Hold a model at a joint** in the Animation window, set the joint, offset and rotation and **Save attach point** with a name. They are kept in the model's `.import` file; game code places things there with `asset::attachPlace`. **Hold it in the game** saves the model that is held too (a `hold` line): games draw it there without code, always or between two animation events.
 
 **Effects and trails** in the same window puts particle effects and weapon trails at the attach points and switches them by the events of the animation state file, without game code. They are `effect` and `trail` lines in the `.import` file. Trails are shown on the character as the clip plays or is dragged along the ruler; a particle effect is only marked where it plays (MkFx shows what it looks like).
 

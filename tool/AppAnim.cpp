@@ -107,26 +107,84 @@ void App::addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model)
     if (!m_showAnim || m_fullDetail || e.id != m_anim.entity || m_anim.holdModel.empty()) return;
     const i32 joint = m_anim.pinned ? jointNamed(model.skeleton, m_anim.pinJoint, m_anim.pinIndex) : jointNamed(model.skeleton, m_anim.holdJoint, m_anim.holdIndex);
     if (joint < 0) return;
+    // Saved as a held model at this joint: that one is drawn, as the game does (addHeldLines)
+    const ImportSettings& settings = importOf(e.model).settings;
+    for (const ImportEffect& line : settings.effects)
+        if (line.model == m_anim.holdModel)
+            for (const ImportAttach& point : settings.attach)
+                if (point.name == line.point && point.joint == (m_anim.pinned ? m_anim.pinJoint : m_anim.holdJoint)) return;
     std::vector<Mat4> matrices;
     jointMatrices(model.skeleton, m_pose, matrices);
     const Transform w = worldTransform(m_scene, e);
     const ModelEntry& held = m_assets.model(m_anim.holdModel);
     if (!held.ok) return;
-    InstanceData inst;
     const Transform at = heldPlace(w, jointPlace(matrices[static_cast<size_t>(joint)], {}, {}, {1.0f, 1.0f, 1.0f}), m_anim.pinned ? m_anim.pinOffset : m_anim.holdOffset,
                                    m_anim.pinned ? m_anim.pinTurn : m_anim.holdTurn);
+    addModelAt(list, held, at, w.scale);
+}
+
+void App::addModelAt(DrawList& list, const ModelEntry& model, const Transform& at, Vec3 scale) {
+    InstanceData inst;
     inst.position = at.position;
     inst.rotation = at.rotation;
-    inst.scale = w.scale;
-    if (held.skinned()) {
+    inst.scale = scale;
+    if (model.skinned()) {
         std::vector<JointPose> rest;
         std::vector<BoneMatrix> palette;
-        restPose(held.skeleton, rest);
-        skinPalette(held.skeleton, rest, palette);
-        list.addSkinned(held.mesh, inst, palette.data(), static_cast<u32>(palette.size()));
+        restPose(model.skeleton, rest);
+        skinPalette(model.skeleton, rest, palette);
+        list.addSkinned(model.mesh, inst, palette.data(), static_cast<u32>(palette.size()));
     } else {
-        list.add(held.mesh, inst);
+        list.add(model.mesh, inst);
     }
+}
+
+void App::addHeldLines(DrawList& list, const Entity& e, const ModelEntry& model) {
+    const ImportSettings& settings = importOf(e.model).settings;
+    if (std::none_of(settings.effects.begin(), settings.effects.end(), [](const ImportEffect& line) { return !line.model.empty(); })) return;
+    std::vector<AnimEventsAt> events; // none outside the Animation window: what an event brings out stays away
+    std::vector<JointPose> unused;
+    if (m_showAnim && !m_fullDetail && e.id == m_anim.entity) animMoment(model, 0.0f, unused, events);
+    std::vector<Mat4> matrices;
+    jointMatrices(model.skeleton, m_pose, matrices);
+    const Transform w = worldTransform(m_scene, e);
+    for (const ImportEffect& line : settings.effects) {
+        if (line.model.empty() || line.model.find_first_of(" \t") != std::string::npos || (!line.on.empty() && !animEventOn(events, line.on, line.off))) continue;
+        const auto point = std::find_if(settings.attach.begin(), settings.attach.end(), [&](const ImportAttach& p) { return p.name == line.point; });
+        const i32 joint = point == settings.attach.end() ? -1 : jointNamed(model.skeleton, point->joint, -1);
+        const ModelEntry& held = m_assets.model(line.model);
+        if (joint < 0 || !held.ok) continue;
+        addModelAt(list, held, heldPlace(w, jointPlace(matrices[static_cast<size_t>(joint)], {}, {}, {1.0f, 1.0f, 1.0f}), point->position, point->rotation), w.scale);
+    }
+}
+
+void App::holdInGame(const std::string& model) {
+    ImportSettings& settings = importOf(model).settings;
+    if (m_anim.holdModel.empty() || !m_assets.model(m_anim.holdModel).ok || settings.effects.size() >= kMaxImportEffects) return;
+    if (m_anim.holdModel.find_first_of(" \t") != std::string::npos) return say(trn("The model's path has a space in it: rename it first, the game can't read such a line"));
+    const bool pinned = m_anim.pinned;
+    const ImportAttach place{"", pinned ? m_anim.pinJoint : m_anim.holdJoint, pinned ? m_anim.pinOffset : m_anim.holdOffset, pinned ? m_anim.pinTurn : m_anim.holdTurn};
+    if (place.joint.empty()) return;
+    // The saved point it stands at, else one of the name that is typed, else "grip"
+    std::string name = pinned ? "" : m_anim.attachShown;
+    if (name.empty()) {
+        const std::string wanted = !pinned && m_anim.attachName[0] ? m_anim.attachName : "grip";
+        name = wanted;
+        for (int n = 2; pointNamed(settings.attach, name) != settings.attach.end(); ++n) name = wanted + std::to_string(n);
+        settings.attach.push_back({name, place.joint, place.position, place.rotation});
+    }
+    if (std::none_of(settings.effects.begin(), settings.effects.end(), [&](const ImportEffect& l) { return l.model == m_anim.holdModel && l.point == name; })) {
+        ImportEffect line;
+        line.model = m_anim.holdModel, line.point = name;
+        settings.effects.push_back(line);
+    }
+    saveImport(model);
+    std::snprintf(m_anim.attachName, sizeof(m_anim.attachName), "%s", name.c_str()); // its point has the handle now
+    m_anim.attachShown = m_anim.attachName;
+    m_anim.pinned = false;
+    m_anim.holdJoint = place.joint, m_anim.holdOffset = place.position, m_anim.holdTurn = place.rotation;
+    if (pinned) m_anim.holdIndex = m_anim.pinIndex;
+    say(trn("%s is held at %s in the game too"), m_anim.holdModel.c_str(), name.c_str());
 }
 
 void App::holdMoved(bool done) {
@@ -481,6 +539,15 @@ void App::drawAttachPoints() {
     ImGui::EndDisabled();
     if (!m_anim.holdModel.empty()) {
         ImGui::BeginDisabled(m_anim.holdJoint.empty() || !m_assets.model(m_anim.holdModel).ok);
+        const bool saved = std::any_of(view.settings.effects.begin(), view.settings.effects.end(), [&](const ImportEffect& l) {
+            const auto at = pointNamed(points, l.point);
+            return l.model == m_anim.holdModel && at != points.end() && at->joint == m_anim.holdJoint;
+        });
+        ImGui::BeginDisabled(saved || view.settings.effects.size() >= kMaxImportEffects);
+        if (ImGui::Button(tr("Hold it in the game"))) holdInGame(model);
+        ImGui::SetItemTooltip("%s", tr("Saves the model as held at this place: games draw it there without code. Below you can have it held only between two animation events"));
+        ImGui::EndDisabled();
+        ImGui::SameLine();
         if (ImGui::Button(tr("Add weapon trail"))) addWeaponTrail(model);
         ImGui::SetItemTooltip("%s", tr("Saves an attach point at the base and one at the tip of the held model, with a trail between them. Then drag them in the view where they don't fit"));
         ImGui::EndDisabled();
@@ -489,10 +556,11 @@ void App::drawAttachPoints() {
         if (!m_anim.holdModel.empty()) ImGui::SameLine();
         if (ImGui::Button(tr("Undo import change"))) undoImport(model);
     }
+    if (std::any_of(view.settings.effects.begin(), view.settings.effects.end(), [](const ImportEffect& l) { return !l.model.empty(); }) && drawAttachedLines(view.settings, true)) saveImport(model);
     ImGui::EndDisabled();
     if (!m_anim.attachName[0] || m_anim.holdJoint.empty()) ImGui::TextDisabled("%s", tr("To save an attach point, pick a joint and type a name."));
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", shown ? tr("Changes to a saved point are saved next to the model at once.") : tr("Saved next to the model. Game code asks for it by name; the model held here is only a preview."));
+    ImGui::TextDisabled("%s", shown ? tr("Changes to a saved point are saved next to the model at once.") : tr("Saved next to the model. The model held here is only a preview until you press Hold it in the game."));
     ImGui::PopTextWrapPos();
     ImGui::PopID();
 }

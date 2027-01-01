@@ -510,6 +510,21 @@ void App::coeditFrame() {
         }
         std::fflush(stdout);
         return;
+    } else if (word == "hold") { // hold <joint> <model>: in the Animation window of the selected object, with its section open
+        std::istringstream args(rest);
+        args >> m_anim.holdJoint >> m_anim.holdModel;
+        m_anim.holdIndex = -1;
+        m_showAnim = m_anim.openHold = true;
+        done();
+    } else if (word == "weapon-trail") { // the button under it
+        if (const Entity* e = m_scene.find(m_anim.entity)) addWeaponTrail(e->model);
+        done();
+    } else if (word == "hold-mouse") { // hold-mouse <x> <y>: that many pixels from the handle of the hold place; "button" then takes it
+        std::istringstream args(rest);
+        f32 dx = 0, dy = 0, x = 0, y = 0;
+        args >> dx >> dy;
+        if (project(m_anim.handleAt, x, y)) ImGui::GetIO().AddMousePosEvent(x + dx, y + dy);
+        done();
     } else if (word == "log") {
         std::printf("SCRIPT %lld %s\n", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), rest.c_str());
         done();

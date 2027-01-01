@@ -1,5 +1,7 @@
 #include "MaterialFile.h"
 
+#include "Strings.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -58,7 +60,7 @@ bool parseMaterialInstance(std::string_view text, MaterialInstance& out, std::st
             continue;
         }
         if (!format) {
-            if (row != "@format material 1") return error = "the first line is not '@format material 1'", false;
+            if (row != "@format material 1") return error = tr("the first line is not '@format material 1'"), false;
             format = true;
             continue;
         }
@@ -86,10 +88,10 @@ bool parseMaterialInstance(std::string_view text, MaterialInstance& out, std::st
             for (const MaterialPicture& line : kMaterialPictures)
                 if (key == line.key && (ok = !value.empty())) out.*line.path = value == "none" ? std::string() : value;
         }
-        if (!ok) return error = "line " + std::to_string(line) + " is not understood: " + std::string(row), false;
+        if (!ok) return error = trf("line %d is not understood: %s", static_cast<int>(line), std::string(row).c_str()), false;
     }
-    if (!format) return error = "the file is empty", false;
-    if (out.base.empty()) return error = "no 'base <model file>.glb#<material name>' line", false;
+    if (!format) return error = tr("the file is empty"), false;
+    if (out.base.empty()) return error = tr("no 'base <model file>.glb#<material name>' line"), false;
     return true;
 }
 

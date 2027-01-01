@@ -29,6 +29,7 @@ struct ModelEntry {
     bool ok = false;
     std::string error;
     std::vector<std::string> warnings;
+    size_t ownWarnings = 0; // the first ones, about the model itself; the rest are its animation files' (ClipFile::problems)
     u32 triangles = 0, materials = 0, textures = 0;
     std::vector<std::string> materialNames; // per material, "" without a name
     std::vector<u32> materialIds;           // per material: its renderer index, or that of the .material file it is drawn with
@@ -50,6 +51,8 @@ struct ModelEntry {
         std::vector<i16> human;          // Skeleton::human
         std::vector<BonePair> pairs;     // which of its joints moves which here; empty: joints go by name
         u32 clips = 0;                   // taken
+        u32 bones = 0;                   // joints that have one here
+        std::vector<std::string> problems;
         bool same = false;               // the same skeleton: clips as they are
     };
     std::vector<ClipFile> clipFiles;
@@ -193,6 +196,7 @@ public:
 
     // Model files under assets (relative paths, sorted). Scanned on first call and by rescan()
     const std::vector<std::string>& modelFiles();
+    u32 clipCount(const std::string& path); // animations in a model file, without loading it
     std::vector<std::string> files(const char* extension) const; // e.g. ".scene"
     void rescan() { m_scanned = false; }
 
@@ -282,6 +286,7 @@ private:
     u32 uploadTexture(const TextureImage& image);
     MeshId m_box = kNoMesh;
     std::vector<std::string> m_modelFiles;
+    std::map<std::string, std::pair<long long, u32>> m_clipCounts; // by full path: write time, clipCount
     bool m_scanned = false;
 };
 

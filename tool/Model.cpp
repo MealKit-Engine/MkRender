@@ -2,6 +2,7 @@
 
 #include "ImportSettings.h"
 #include "Retarget.h"
+#include "Strings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -302,11 +303,11 @@ bool readSkins(const cgltf_data& data, const std::vector<JointConstraint>& const
         addFollowed(data, constraints, wanted);
         buildSkeleton(wanted, state.nodes, out);
         if (wanted.empty() || out.joints.size() > kMaxJoints) {
-            why = std::to_string(all) + " joints, " + std::to_string(out.joints.size()) + " of them move vertices (max " + std::to_string(kMaxJoints) + ")";
+            why = trf("%d joints, %d of them move vertices (max %d)", static_cast<int>(all), static_cast<int>(out.joints.size()), static_cast<int>(kMaxJoints));
             out = {};
             return false;
         }
-        warnings.push_back(std::to_string(all) + " joints (max " + std::to_string(kMaxJoints) + "): " + std::to_string(all - out.joints.size()) + " that move no vertex are left out");
+        warnings.push_back(trf("%d joints (max %d): %d that move no vertex are left out", static_cast<int>(all), static_cast<int>(kMaxJoints), static_cast<int>(all - out.joints.size())));
     }
     const size_t joints = out.joints.size();
     std::unordered_map<const cgltf_node*, u16> index;
@@ -719,12 +720,12 @@ void applyMaterialExtras(const char* json, MaterialData& material, std::vector<s
         for (const FeatureKey& k : kFeatureKeys)
             if (name == k.key) key = &k;
         if (!key) {
-            problems.push_back("unknown engine feature '" + v.key + "' (ignored)");
+            problems.push_back(trf("unknown engine feature '%s' (ignored)", v.key.c_str()));
             continue;
         }
         const size_t want = key->color ? 3 : 1;
         if (v.numbers.size() != want) {
-            problems.push_back("'" + v.key + "' needs " + (key->color ? "a color (3 numbers)" : "a number") + " (ignored)");
+            problems.push_back(trf(key->color ? trn("'%s' needs a color (3 numbers) (ignored)") : trn("'%s' needs a number (ignored)"), v.key.c_str()));
             continue;
         }
         u8* target = reinterpret_cast<u8*>(&material) + key->offset;
@@ -1006,12 +1007,11 @@ struct Loader {
         int w = 0, h = 0, comp = 0;
         stbi_uc* pixels = bytes ? stbi_load_from_memory(bytes, static_cast<int>(size), &w, &h, &comp, 4) : nullptr;
         if (!pixels) {
-            out.warnings.push_back("texture " + std::string(embedded ? "(data URI)" : name) + ": " + (bytes ? stbi_failure_reason() : "image data not found"));
+            out.warnings.push_back(trf("texture %s: %s", embedded ? "(data URI)" : name.c_str(), bytes ? stbi_failure_reason() : tr("image data not found")));
             return kNoTexture;
         }
         if (embedded)
-            out.warnings.push_back("texture " + std::string(image->name ? image->name : "(data URI)") +
-                                   " is inside the .gltf as a data URI: the game does not read it (export a .glb, or the images as files)");
+            out.warnings.push_back(trf("texture %s is inside the .gltf as a data URI: the game does not read it (export a .glb, or the images as files)", image->name ? image->name : "(data URI)"));
         t.width = static_cast<u32>(w);
         t.height = static_cast<u32>(h);
         t.rgba.assign(pixels, pixels + static_cast<size_t>(w) * h * 4);
@@ -1031,18 +1031,17 @@ struct Loader {
 
     void warnUnsupported(const cgltf_material& m) {
         const std::string name = m.name ? m.name : "?";
-        const auto warn = [&](const char* what) { out.warnings.push_back("material " + name + ": " + what + " is not supported (ignored)"); };
-        if (m.has_pbr_specular_glossiness) warn("specular-glossiness");
-        if (m.has_transmission || m.has_diffuse_transmission || m.has_volume) warn("transmission");
-        if (m.has_sheen) warn("sheen");
-        for (const std::string& what : vrm.materials[static_cast<size_t>(&m - data->materials)].ignored) out.warnings.push_back("material " + name + ": " + what);
+        const auto warn = [&](const char* what) { out.warnings.push_back(trf("material %s: %s is not supported (ignored)", name.c_str(), tr(what))); };
+        if (m.has_pbr_specular_glossiness) warn(trn("specular-glossiness"));
+        if (m.has_transmission || m.has_diffuse_transmission || m.has_volume) warn(trn("transmission"));
+        if (m.has_sheen) warn(trn("sheen"));
+        for (const std::string& what : vrm.materials[static_cast<size_t>(&m - data->materials)].ignored) out.warnings.push_back(trf("material %s: %s", name.c_str(), what.c_str()));
     }
 
     // Like texture(), but a vertex has one place on its pictures: the base color's
     u32 placed(const cgltf_material& m, const cgltf_texture_view& view, u8 usage, const char* what) {
         if (!view.texture || TexturePlace(&view).same(TexturePlace(leadingTexture(&m)))) return texture(view, usage);
-        out.warnings.push_back(std::string("material ") + (m.name ? m.name : "?") + ": the " + what +
-                               " texture has a place or texture coordinates of its own, other than the material's first one (left out)");
+        out.warnings.push_back(trf("material %s: the %s texture has a place or texture coordinates of its own, other than the material's first one (left out)", m.name ? m.name : "?", tr(what)));
         return kNoTexture;
     }
 };
@@ -1113,6 +1112,12 @@ void computeBounds(ModelData& model) {
     if (model.mesh.vertices.empty()) model.boundsMin = model.boundsMax = {};
 }
 
+namespace {
+std::string readError(cgltf_result r) {
+    return r == cgltf_result_file_not_found ? tr("the file is not there") : trf("invalid or unreadable glTF (cgltf error %d)", static_cast<int>(r));
+}
+} // namespace
+
 bool loadGltfMaterials(const std::string& path, std::vector<GltfMaterial>& out, std::string& error) {
     out.clear();
     cgltf_options options{};
@@ -1121,7 +1126,7 @@ bool loadGltfMaterials(const std::string& path, std::vector<GltfMaterial>& out, 
     cgltf_data* data = nullptr;
     const cgltf_result r = cgltf_parse_file(&options, path.c_str(), &data);
     if (r != cgltf_result_success) {
-        error = "invalid or unreadable glTF (cgltf error " + std::to_string(static_cast<int>(r)) + ")";
+        error = readError(r);
         return false;
     }
     for (cgltf_size i = 0; i < data->materials_count; ++i) {
@@ -1137,6 +1142,28 @@ bool loadGltfMaterials(const std::string& path, std::vector<GltfMaterial>& out, 
     return true;
 }
 
+u32 countAnimations(const std::string& path) {
+    std::ifstream in(pathOf(path), std::ios::binary);
+    u32 head[5] = {}; // a .glb: magic, version, length, then the length and the kind of its first part, the JSON. The pictures and meshes after it stay unread
+    std::string json;
+    if (!in.read(reinterpret_cast<char*>(head), sizeof(head))) return 0;
+    if (head[0] == 0x46546C67u) {
+        if (head[3] > head[2]) return 0;
+        json.resize(head[3]);
+        if (!in.read(json.data(), static_cast<std::streamsize>(json.size()))) return 0;
+    } else if (!readFile(pathOf(path), json)) {
+        return 0;
+    }
+    if (json.find("\"animations\"") == std::string::npos) return 0;
+    cgltf_options options{};
+    options.type = cgltf_file_type_gltf;
+    cgltf_data* data = nullptr;
+    if (cgltf_parse(&options, json.data(), json.size(), &data) != cgltf_result_success) return 0;
+    const u32 count = static_cast<u32>(data->animations_count);
+    cgltf_free(data);
+    return count;
+}
+
 bool loadAnimations(const std::string& path, AnimationFile& out, std::string& error) {
     out = {};
     cgltf_options options{};
@@ -1147,7 +1174,7 @@ bool loadAnimations(const std::string& path, AnimationFile& out, std::string& er
     if (r == cgltf_result_success) r = cgltf_load_buffers(&options, data, path.c_str());
     if (r == cgltf_result_success) r = cgltf_validate(data);
     if (r != cgltf_result_success) {
-        error = "invalid or unreadable glTF (cgltf error " + std::to_string(static_cast<int>(r)) + ")";
+        error = readError(r);
         if (data) cgltf_free(data);
         return false;
     }
@@ -1156,7 +1183,7 @@ bool loadAnimations(const std::string& path, AnimationFile& out, std::string& er
     const bool found = importClips(*data, readImport(path), out); // as written, so a scale of the file's own (a character) has nothing to undo
     out.turned = vrm.version == 2;
     cgltf_free(data);
-    if (!found) error = "no animations";
+    if (!found) error = tr("no animations");
     return found;
 }
 
@@ -1170,7 +1197,7 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
     if (r == cgltf_result_success) r = cgltf_load_buffers(&options, data, path.c_str());
     if (r == cgltf_result_success) r = cgltf_validate(data);
     if (r != cgltf_result_success) {
-        error = "invalid or unreadable glTF (cgltf error " + std::to_string(static_cast<int>(r)) + ")";
+        error = readError(r);
         if (data) cgltf_free(data);
         return false;
     }
@@ -1190,11 +1217,11 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
             findTips(*data, skinState.nodes, out.skeleton);
             findHuman(loader.vrm.bones, *data, settings, skinState.nodes, out.skeleton, out.warnings);
             addConstraints(*data, skinState, loader.vrm.constraints, out.skeleton);
-            if (const u32 left = linkConstraints(out.skeleton)) out.warnings.push_back(std::to_string(left) + " joint constraint(s) can't work (left out)");
+            if (const u32 left = linkConstraints(out.skeleton)) out.warnings.push_back(trf("%u joint constraint(s) can't work (left out)", left));
             for (size_t a = 0; a < data->animations_count; ++a) out.clips.push_back(bakeClip(data->animations[a], skinState, out.skeleton, a));
             loader.skin = &skinState;
         } else if (!why.empty()) {
-            out.warnings.push_back("skin not animated: " + why);
+            out.warnings.push_back(trf("skin not animated: %s", why.c_str()));
         }
     }
     const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
@@ -1222,16 +1249,16 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
                 std::memcpy(md.baseColor, pbr.base_color_factor, sizeof(md.baseColor));
                 md.metallic = pbr.metallic_factor;
                 md.roughness = pbr.roughness_factor;
-                md.baseColorTexture = loader.placed(*m, pbr.base_color_texture, 0, "base color");
-                md.metallicRoughnessTexture = loader.placed(*m, pbr.metallic_roughness_texture, 1, "metallic-roughness");
+                md.baseColorTexture = loader.placed(*m, pbr.base_color_texture, 0, trn("base color"));
+                md.metallicRoughnessTexture = loader.placed(*m, pbr.metallic_roughness_texture, 1, trn("metallic-roughness"));
             }
             std::memcpy(md.emissive, m->emissive_factor, sizeof(md.emissive));
             if (m->has_emissive_strength)
                 for (f32& e : md.emissive) e *= m->emissive_strength.emissive_strength;
-            md.emissiveTexture = loader.placed(*m, m->emissive_texture, 0, "emissive");
-            md.normalTexture = loader.placed(*m, m->normal_texture, 2, "normal");
+            md.emissiveTexture = loader.placed(*m, m->emissive_texture, 0, trn("emissive"));
+            md.normalTexture = loader.placed(*m, m->normal_texture, 2, trn("normal"));
             md.normalScale = m->normal_texture.scale;
-            md.occlusionTexture = loader.placed(*m, m->occlusion_texture, 1, "occlusion"); // linear data, like metallicRoughness
+            md.occlusionTexture = loader.placed(*m, m->occlusion_texture, 1, trn("occlusion")); // linear data, like metallicRoughness
             if (m->occlusion_texture.texture) md.occlusionStrength = m->occlusion_texture.scale;
             if (m->has_clearcoat) {
                 md.clearcoat = m->clearcoat.clearcoat_factor;
@@ -1258,7 +1285,7 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
             }
             std::vector<std::string> problems;
             applyMaterialExtras(m->extras.data, md, problems);
-            for (const std::string& p : problems) out.warnings.push_back("material " + name + ": " + p);
+            for (const std::string& p : problems) out.warnings.push_back(trf("material %s: %s", name.c_str(), p.c_str()));
         }
         out.materials.push_back(md);
         out.mtoon.push_back(toon);
@@ -1267,7 +1294,7 @@ bool loadGltf(const std::string& path, ModelData& out, std::string& error) {
     cgltf_free(data);
     if (out.mesh.indices.empty()) {
         AnimationFile clips;
-        error = loadAnimations(path, clips, error) ? "only animations, no mesh: add it to a model under Animation files in the Inspector" : "no triangle meshes";
+        error = loadAnimations(path, clips, error) ? tr("only animations, no mesh: add it to a model under Animation files in the Inspector") : tr("no triangle meshes");
         return false;
     }
     for (size_t e = loader.vrm.expressions.size(); e-- > 0;)

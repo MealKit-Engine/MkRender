@@ -1,4 +1,6 @@
 #include "Assets.h"
+
+#include "Strings.h"
 #include "SceneFile.h"
 #include "CollisionShape.h"
 
@@ -294,7 +296,7 @@ ModelEntry& Assets::loaded(const std::string& path) {
     for (const auto& [name, file] : settings.materials) { // their base is mostly this very model, whose materials are known by now
         const auto found = std::find(entry.materialNames.begin(), entry.materialNames.end(), name);
         if (found == entry.materialNames.end()) {
-            unnamed.push_back("it has no material named " + name + " (" + file + ")");
+            unnamed.push_back(trf("it has no material named %s (%s)", name.c_str(), file.c_str()));
             continue;
         }
         const size_t index = static_cast<size_t>(found - entry.materialNames.begin());
@@ -323,20 +325,25 @@ ModelEntry& Assets::loaded(const std::string& path) {
     entry.bones = static_cast<u32>(data.skeleton.joints.size());
     entry.skeleton = std::move(data.skeleton);
     entry.clips = std::move(data.clips);
+    entry.ownWarnings = entry.warnings.size();
     for (const std::string& file : settings.animations) {
         AnimationFile clips;
+        ModelEntry::ClipFile from;
+        from.file = file;
         std::string error;
         std::vector<std::string> problems;
-        if (!entry.skinned()) problems.push_back("for models with a skeleton (ignored)");
+        if (!entry.skinned()) problems.push_back(tr("for models with a skeleton (ignored)"));
         else if (loadAnimations(resolve(file), clips, error)) {
-            ModelEntry::ClipFile from{file, {}, clips.skeleton.human, pairBones(clips.skeleton, entry.skeleton)};
+            from.human = clips.skeleton.human;
+            from.pairs = pairBones(clips.skeleton, entry.skeleton);
             for (const Skeleton::Joint& j : clips.skeleton.joints) from.joints.push_back(j.name);
             from.same = from.pairs.empty() || sameRig(clips.skeleton, entry.skeleton, from.pairs, settings.scale / clips.scale);
-            from.clips = shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems, data.turned);
-            entry.clipFiles.push_back(std::move(from));
+            from.clips = shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems, data.turned, &from.bones);
         }
         else problems.push_back(error);
         for (const std::string& p : problems) entry.warnings.push_back(file + ": " + p);
+        from.problems = std::move(problems);
+        entry.clipFiles.push_back(std::move(from));
     }
     return entry;
 }
@@ -391,7 +398,7 @@ Assets::Instance& Assets::instance(const std::string& path) {
         if (!in.read || time != in.time) {
             in.read = true;
             in.time = time;
-            std::string text, error = "there is no file " + path;
+            std::string text, error = trf("there is no file %s", path.c_str());
             MaterialInstance values;
             if (exists && readBytes(file, text) && parseMaterialInstance(text, values, error)) {
                 in.values = values;
@@ -476,13 +483,13 @@ const ModelEntry& Assets::model(const std::string& path, const std::string& mate
         std::string name;
         const std::string file = materialFile(material, &name);
         if (file.empty()) {
-            entry.error = "material " + material + ": not <model file>.glb#<material name> or a .material file";
+            entry.error = trf("material %s: not <model file>.glb#<material name> or a .material file", material.c_str());
             return base;
         }
         const ModelEntry& source = model(file);
         const auto found = std::find(source.materialNames.begin(), source.materialNames.end(), name);
         if (!source.ok || found == source.materialNames.end()) {
-            entry.error = source.ok ? file + " has no material named " + name : file + ": " + source.error;
+            entry.error = source.ok ? trf("%s has no material named %s", file.c_str(), name.c_str()) : file + ": " + source.error;
             return base;
         }
         id = source.materialIds[static_cast<size_t>(found - source.materialNames.begin())];
@@ -1087,6 +1094,14 @@ const std::vector<std::string>& Assets::modelFiles() {
         std::sort(m_modelFiles.begin(), m_modelFiles.end());
     }
     return m_modelFiles;
+}
+
+u32 Assets::clipCount(const std::string& path) {
+    const std::string file = resolve(path);
+    const long long time = writeTime(file);
+    const auto [it, added] = m_clipCounts.try_emplace(file, time, 0u);
+    if (added || it->second.first != time) it->second = {time, countAnimations(file)};
+    return it->second.second;
 }
 
 std::vector<std::string> Assets::files(const char* extension) const {

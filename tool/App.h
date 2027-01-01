@@ -467,6 +467,10 @@ private:
     void drawAnimHold(const ModelEntry& model); // the joint and the model held there
     void drawAnimBones(const std::string& path, const ModelEntry& model); // which joint is which human bone, here and in its animation files (Retarget.h)
     void drawAttachPoints();                    // saved with the character's model
+    bool drawAttachGizmo();                     // the handle of the hold place in the view; true: it stands there instead of the object's
+    void drawAttachMarks(const Entity& e, const ModelEntry& model); // the saved points in the view, with their names
+    void holdMoved(bool done);                  // the offset or rotation was changed: the saved point shown there follows, and its file when done
+    void addWeaponTrail(const std::string& model); // points at the base and the tip of the held model, and a trail between them
     void addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model); // after e's pose is in m_pose
     // Effects and weapon trails at attach points (AppEffects.cpp)
     void drawAnimEffects(const std::string& model);                                   // the list, saved with the model
@@ -490,6 +494,15 @@ private:
         Vec3 holdOffset, holdTurn;        // from the joint: meters and degrees
         char attachName[48] = "";         // the attach point being edited
         i32 holdIndex = -1;               // of holdJoint, for joints of the same name
+        bool holding = false;             // "Hold a model at a joint" is open this frame: its place has the handle in the view
+        std::string attachShown;          // the saved point that holdOffset and holdTurn show: changing them changes it
+        bool attachMoving = false;        // by the handle
+        Vec3 handleAt;                    // where the handle stands in the view
+        // The held model stays here while points on it are moved (pinned), else it stands at the place above
+        bool pinned = false;
+        std::string pinJoint;
+        i32 pinIndex = -1;
+        Vec3 pinOffset, pinTurn;
         bool openHold = false;            // opens "Hold a model at a joint" on the next frame
         std::string set, stateName; // the previewed file and its state
         AnimPreview preview;
@@ -643,6 +656,8 @@ private:
     void setMaterialLine(const std::string& model, const std::string& name, const std::string& file); // "": the model's own
     void drawTextureSizeMenu(const std::string& picture);                    // a picture's own limit (Assets window)
     void drawCollisionSettings(const std::string& model, const ModelEntry& entry);
+    void undoImport(const std::string& model); // the last change, when it was to this model's file
+    std::string m_modelLanguage; // the models' notes are in
     void applyImportChanges(); // once a frame, before anything holds a ModelEntry: loads again what was imported differently
     std::set<std::string> m_reimport; // models whose import settings changed
     bool m_reimportAll = false;       // a picture's did: any model may use it
@@ -767,6 +782,9 @@ private:
 
     // Hierarchy: the kind icon before each name (the editor's scene tree icons) and a "!" badge for problems found in the scene
     const char* entityIcon(const Entity& e) const;
+    // What an object of that kind is called in the screen's language. With a model it says so: a figure dropped into the view is a character without
+    // collision, whatever the scene file calls its kind. brief: without the part in brackets (the Hierarchy)
+    std::string kindText(const std::string& kind, const Entity& e, bool brief = false);
     struct Badge {
         bool error = false; // red; else orange (a warning)
         std::string text;

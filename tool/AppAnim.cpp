@@ -80,30 +80,43 @@ bool App::animShownPose(const Entity& e, const ModelEntry& model, std::vector<Jo
 }
 
 namespace {
-// b first, then a
-Quat combine(Quat a, Quat b) {
-    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
-            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+// A place in a joint's frame (meters and degrees) in the world, as the engine's attachPlace: `joint` is its jointPlace within the object
+Transform heldPlace(const Transform& object, const JointPlace& joint, Vec3 offset, Vec3 turn) {
+    const Vec3 local = joint.position + rotate(joint.rotation, offset);
+    Transform out;
+    out.position = object.position + rotate(object.rotation, {local.x * object.scale.x, local.y * object.scale.y, local.z * object.scale.z});
+    out.rotation = mul(mul(object.rotation, joint.rotation), fromEuler(turn));
+    out.scale = {1.0f, 1.0f, 1.0f};
+    return out;
+}
+// The way back
+Vec3 heldOffset(const Transform& object, const JointPlace& joint, Vec3 world) {
+    const Vec3 v = rotate(conjugate(object.rotation), world - object.position);
+    const auto over = [](f32 a, f32 b) { return b != 0.0f ? a / b : a; };
+    return rotate(conjugate(joint.rotation), Vec3{over(v.x, object.scale.x), over(v.y, object.scale.y), over(v.z, object.scale.z)} - joint.position);
+}
+Vec3 heldTurn(const Transform& object, const JointPlace& joint, Quat world) { return toEuler(normalizeQuat(mul(conjugate(mul(object.rotation, joint.rotation)), world))); }
+
+std::vector<ImportAttach>::iterator pointNamed(std::vector<ImportAttach>& points, const std::string& name) {
+    return std::find_if(points.begin(), points.end(), [&](const ImportAttach& p) { return p.name == name; });
 }
 } // namespace
 
 void App::addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model) {
     // Not in a reflection probe's picture (m_fullDetail)
     if (!m_showAnim || m_fullDetail || e.id != m_anim.entity || m_anim.holdModel.empty()) return;
-    const i32 joint = jointNamed(model.skeleton, m_anim.holdJoint, m_anim.holdIndex);
+    const i32 joint = m_anim.pinned ? jointNamed(model.skeleton, m_anim.pinJoint, m_anim.pinIndex) : jointNamed(model.skeleton, m_anim.holdJoint, m_anim.holdIndex);
     if (joint < 0) return;
     std::vector<Mat4> matrices;
     jointMatrices(model.skeleton, m_pose, matrices);
     const Transform w = worldTransform(m_scene, e);
-    const JointPlace at = jointPlace(matrices[static_cast<size_t>(joint)], w.position, w.rotation, w.scale);
     const ModelEntry& held = m_assets.model(m_anim.holdModel);
     if (!held.ok) return;
     InstanceData inst;
-    // The offset and turn in the joint's frame, as the engine's attachPlace
-    const JointPlace local = jointPlace(matrices[static_cast<size_t>(joint)], {}, {}, {1.0f, 1.0f, 1.0f});
-    const Vec3 offset = rotate(local.rotation, m_anim.holdOffset);
-    inst.position = at.position + rotate(w.rotation, {offset.x * w.scale.x, offset.y * w.scale.y, offset.z * w.scale.z});
-    inst.rotation = combine(at.rotation, fromEuler(m_anim.holdTurn));
+    const Transform at = heldPlace(w, jointPlace(matrices[static_cast<size_t>(joint)], {}, {}, {1.0f, 1.0f, 1.0f}), m_anim.pinned ? m_anim.pinOffset : m_anim.holdOffset,
+                                   m_anim.pinned ? m_anim.pinTurn : m_anim.holdTurn);
+    inst.position = at.position;
+    inst.rotation = at.rotation;
     inst.scale = w.scale;
     if (held.skinned()) {
         std::vector<JointPose> rest;
@@ -116,9 +129,144 @@ void App::addHeldModel(DrawList& list, const Entity& e, const ModelEntry& model)
     }
 }
 
+void App::holdMoved(bool done) {
+    const Entity* e = m_scene.find(m_anim.entity);
+    if (m_anim.attachShown.empty() || !e) return;
+    if (m_coedit.active()) { // the others don't get the file: only the preview moves
+        m_anim.attachShown.clear();
+        return;
+    }
+    std::vector<ImportAttach>& points = importOf(e->model).settings.attach;
+    const auto point = pointNamed(points, m_anim.attachShown);
+    if (point == points.end()) return;
+    point->position = m_anim.holdOffset, point->rotation = m_anim.holdTurn; // its trail shows it at once
+    if (done) saveImport(e->model);
+}
+
+bool App::drawAttachGizmo() {
+    if (m_anim.attachMoving && !ImGuizmo::IsUsing()) m_anim.attachMoving = false, holdMoved(true);
+    const Entity* e = m_scene.find(m_selected);
+    if (!m_showAnim || !m_anim.holding || !e || e->id != m_anim.entity || m_selection.size() > 1 || m_uiW < 2.0f || viewTool() != ViewTool::None) return false;
+    const ModelEntry& model = m_assets.model(e->model);
+    const i32 joint = jointNamed(model.skeleton, m_anim.holdJoint, m_anim.holdIndex);
+    std::vector<JointPose> pose;
+    if (joint < 0 || !animShownPose(*e, model, pose)) return false;
+    std::vector<Mat4> matrices;
+    jointMatrices(model.skeleton, pose, matrices);
+    const JointPlace local = jointPlace(matrices[static_cast<size_t>(joint)], {}, {}, {1.0f, 1.0f, 1.0f});
+    const Transform object = worldTransform(m_scene, *e);
+    f32 matrix[16];
+    const Transform held = heldPlace(object, local, m_anim.holdOffset, m_anim.holdTurn);
+    m_anim.handleAt = held.position;
+    compose(held, matrix);
+    ImGuizmo::SetOrthographic(m_view2d);
+    ImGuizmo::SetDrawlist(ImGui::GetBackgroundDrawList());
+    ImGuizmo::SetRect(m_uiX, m_uiY, m_uiW, m_uiH);
+    ImGuizmo::SetGizmoSizeClipSpace(0.1f);
+    const bool turning = m_gizmo == Gizmo::Rotate; // there is nothing to scale
+    const f32 step = turning ? m_snapRotate : m_snapMove;
+    const f32 snap[3] = {step, step, step};
+    const Mat4 view = viewMatrix(), proj = projMatrix();
+    if (ImGuizmo::Manipulate(&view.m[0][0], &proj.m[0][0], turning ? ImGuizmo::ROTATE : ImGuizmo::TRANSLATE, m_gizmoLocal ? ImGuizmo::LOCAL : ImGuizmo::WORLD, matrix, nullptr,
+                             ImGui::GetIO().KeyCtrl != m_alwaysSnap ? snap : nullptr)) {
+        Transform world;
+        decompose(matrix, world);
+        if (turning) m_anim.holdTurn = heldTurn(object, local, world.rotation);
+        else m_anim.holdOffset = heldOffset(object, local, world.position);
+        holdMoved(false);
+    }
+    if (ImGuizmo::IsUsing()) m_anim.attachMoving = true, m_anim.playing = false; // a joint that moves on would pull the handle away
+    m_gizmoUsing = ImGuizmo::IsUsing() || ImGuizmo::IsOver();
+    return true;
+}
+
+void App::drawAttachMarks(const Entity& e, const ModelEntry& model) {
+    const ImportSettings& settings = importOf(e.model).settings;
+    std::vector<JointPose> pose;
+    if (settings.attach.empty() || !animShownPose(e, model, pose)) return;
+    std::vector<Mat4> joints;
+    jointMatrices(model.skeleton, pose, joints);
+    ImDrawList& draw = *ImGui::GetBackgroundDrawList();
+    const float dpi = form::dpi(), r = 4.0f * dpi;
+    for (const ImportAttach& point : settings.attach) {
+        Vec3 at;
+        ImVec2 screen;
+        if (!attachPointPlace(e, model, joints, point, at) || !project(at, screen.x, screen.y)) continue;
+        draw.AddNgonFilled(screen, r, point.name == m_anim.attachShown ? IM_COL32(255, 200, 60, 255) : IM_COL32_WHITE, 4);
+        draw.AddNgon(screen, r + 1.0f * dpi, IM_COL32(20, 20, 24, 220), 4, 1.5f * dpi);
+        const ImVec2 text(screen.x + r + 4.0f * dpi, screen.y - ImGui::GetFontSize() * 1.6f);
+        draw.AddText(ImVec2(text.x + 1.0f, text.y + 1.0f), IM_COL32(20, 20, 24, 220), point.name.c_str());
+        draw.AddText(text, IM_COL32_WHITE, point.name.c_str());
+    }
+}
+
+void App::addWeaponTrail(const std::string& model) {
+    const ModelEntry& held = m_assets.model(m_anim.holdModel);
+    ImportSettings& settings = importOf(model).settings;
+    if (!held.ok || m_anim.holdJoint.empty()) return;
+    if (!m_anim.pinned) m_anim.pinned = true, m_anim.pinJoint = m_anim.holdJoint, m_anim.pinIndex = m_anim.holdIndex, m_anim.pinOffset = m_anim.holdOffset, m_anim.pinTurn = m_anim.holdTurn;
+    // Along the model's longest side: the tip is the end farther from its origin, which is where a hand holds it, and the base is at the origin.
+    // A model with its origin in the middle gets both ends
+    const f32 lo[3] = {held.boundsMin.x, held.boundsMin.y, held.boundsMin.z}, hi[3] = {held.boundsMax.x, held.boundsMax.y, held.boundsMax.z};
+    int axis = 0;
+    for (int i = 1; i < 3; ++i)
+        if (hi[i] - lo[i] > hi[axis] - lo[axis]) axis = i;
+    const bool up = std::fabs(hi[axis]) >= std::fabs(lo[axis]);
+    const f32 end = up ? hi[axis] : lo[axis];
+    f32 start = std::clamp(0.0f, lo[axis], hi[axis]);
+    if (std::fabs(end - start) < 0.6f * (hi[axis] - lo[axis])) start = up ? lo[axis] : hi[axis];
+    const auto placed = [&](f32 along) {
+        f32 at[3] = {(lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f};
+        at[axis] = along;
+        return m_anim.pinOffset + rotate(fromEuler(m_anim.pinTurn), {at[0], at[1], at[2]});
+    };
+    std::string stem = utf8Of(pathOf(m_anim.holdModel).stem());
+    for (char& c : stem)
+        if (c == ' ' || c == '\t') c = '_';
+    if (stem.size() > 32) { // a whole character at the end
+        size_t cut = 32;
+        while (cut > 0 && (static_cast<u8>(stem[cut]) & 0xC0) == 0x80) --cut;
+        stem.resize(cut);
+    }
+    // The same weapon in the same hand again: its points move. In the other hand it gets points of its own
+    std::string name = stem;
+    for (int n = 2;; ++n) {
+        const auto base = pointNamed(settings.attach, name + "_base"), tip = pointNamed(settings.attach, name + "_tip");
+        if ((base == settings.attach.end() || base->joint == m_anim.pinJoint) && (tip == settings.attach.end() || tip->joint == m_anim.pinJoint)) break;
+        name = stem + std::to_string(n);
+    }
+    const auto put = [&](const std::string& pointName, Vec3 at) {
+        const ImportAttach point{pointName, m_anim.pinJoint, at, m_anim.pinTurn};
+        if (const auto old = pointNamed(settings.attach, pointName); old != settings.attach.end()) *old = point;
+        else settings.attach.push_back(point);
+    };
+    put(name + "_base", placed(start));
+    put(name + "_tip", placed(end));
+    const auto between = [&](const ImportEffect& l) { return l.trail() && ((l.point == name + "_base" && l.tip == name + "_tip") || (l.tip == name + "_base" && l.point == name + "_tip")); };
+    if (settings.effects.size() < kMaxImportEffects && std::none_of(settings.effects.begin(), settings.effects.end(), between)) {
+        ImportEffect line;
+        line.point = name + "_base", line.tip = name + "_tip";
+        settings.effects.push_back(line);
+    }
+    saveImport(model);
+    // The tip has the handle now
+    std::snprintf(m_anim.attachName, sizeof(m_anim.attachName), "%s", (name + "_tip").c_str());
+    m_anim.attachShown = m_anim.attachName;
+    m_anim.holdJoint = m_anim.pinJoint, m_anim.holdIndex = m_anim.pinIndex;
+    m_anim.holdOffset = placed(end), m_anim.holdTurn = m_anim.pinTurn;
+    say(trn("Added %s, %s and a trail between them"), (name + "_base").c_str(), (name + "_tip").c_str());
+}
+
 void App::drawAnimHold(const ModelEntry& model) {
     if (std::exchange(m_anim.openHold, false)) ImGui::SetNextItemOpen(true), ImGui::SetScrollHereY(0.0f);
     if (!ImGui::CollapsingHeader(tr("Hold a model at a joint"))) return;
+    m_anim.holding = true;
+    if (const Entity* e = m_scene.find(m_anim.entity); e && !m_anim.attachShown.empty()) { // as the file has it: it can be undone or changed elsewhere
+        std::vector<ImportAttach>& points = importOf(e->model).settings.attach;
+        const auto point = pointNamed(points, m_anim.attachShown);
+        if (point == points.end() || point->joint != m_anim.holdJoint) m_anim.attachShown.clear();
+        else m_anim.holdOffset = point->position, m_anim.holdTurn = point->rotation;
+    }
     const std::vector<Skeleton::Joint>& joints = model.skeleton.joints;
     // A joint of a human figure also by what it is ("rightHand"): files name theirs in all sorts of ways
     const auto jointLabel = [&](i32 j) {
@@ -134,17 +282,18 @@ void App::drawAnimHold(const ModelEntry& model) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere(), find[0] = 0;
         ImGui::SetNextItemWidth(-1);
         ImGui::InputTextWithHint("##find", tr("Search"), find, sizeof(find));
-        if (ImGui::Selectable(tr("(none)"), picked < 0)) m_anim.holdJoint.clear(), m_anim.holdIndex = -1;
+        if (ImGui::Selectable(tr("(none)"), picked < 0)) m_anim.holdJoint.clear(), m_anim.attachShown.clear(), m_anim.holdIndex = -1;
         for (i32 j = 0; j < static_cast<i32>(joints.size()); ++j) {
             const std::string label = jointLabel(j);
             if (lower(label).find(lower(find)) == std::string::npos) continue;
             ImGui::PushID(j);
-            if (ImGui::Selectable(label.c_str(), j == picked)) m_anim.holdJoint = joints[static_cast<size_t>(j)].name, m_anim.holdIndex = j;
+            if (ImGui::Selectable(label.c_str(), j == picked)) m_anim.holdJoint = joints[static_cast<size_t>(j)].name, m_anim.holdIndex = j, m_anim.attachShown.clear();
             ImGui::PopID();
         }
         ImGui::EndCombo();
     }
     form::label(tr("Model"));
+    const std::string heldBefore = m_anim.holdModel;
     if (ImGui::BeginCombo("##holdModel", m_anim.holdModel.empty() ? tr("(none)") : m_anim.holdModel.c_str(), ImGuiComboFlags_HeightLarge)) {
         static char search[64];
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -160,10 +309,26 @@ void App::drawAnimHold(const ModelEntry& model) {
         const ModelEntry& held = m_assets.model(m_anim.holdModel);
         if (!held.ok) ImGui::TextColored(mkkit::danger(), "%s", held.error.c_str());
     }
+    if (m_anim.holdModel != heldBefore) m_anim.pinned = false;
+    ImGui::BeginDisabled(picked < 0);
+    form::label(tr("Handle"));
+    if (ImGui::RadioButton(tr("Move"), m_gizmo != Gizmo::Rotate)) m_gizmo = Gizmo::Translate;
+    ImGui::SameLine();
+    if (ImGui::RadioButton(tr("Rotate"), m_gizmo == Gizmo::Rotate)) m_gizmo = Gizmo::Rotate;
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", picked < 0 ? tr("Pick a joint first") : tr("Drag it in the view"));
     form::label(tr("Offset"));
-    ImGui::DragFloat3("##holdOffset", &m_anim.holdOffset.x, 0.005f, 0.0f, 0.0f, "%.3f");
+    if (ImGui::DragFloat3("##holdOffset", &m_anim.holdOffset.x, 0.005f, 0.0f, 0.0f, "%.3f")) holdMoved(false);
+    if (ImGui::IsItemDeactivatedAfterEdit()) holdMoved(true);
     form::label(tr("Rotation"));
-    ImGui::DragFloat3("##holdTurn", &m_anim.holdTurn.x, 0.5f, 0.0f, 0.0f, "%.1f");
+    if (ImGui::DragFloat3("##holdTurn", &m_anim.holdTurn.x, 0.5f, 0.0f, 0.0f, "%.1f")) holdMoved(false);
+    if (ImGui::IsItemDeactivatedAfterEdit()) holdMoved(true);
+    ImGui::EndDisabled();
+    if (!m_anim.holdModel.empty()) {
+        if (ImGui::Checkbox(tr("Keep the held model in place"), &m_anim.pinned) && m_anim.pinned)
+            m_anim.pinJoint = m_anim.holdJoint, m_anim.pinIndex = m_anim.holdIndex, m_anim.pinOffset = m_anim.holdOffset, m_anim.pinTurn = m_anim.holdTurn;
+        ImGui::SetItemTooltip("%s", tr("The model stays where it is while you place points on it. Off: it moves with the point"));
+    }
     drawAttachPoints();
 }
 
@@ -177,12 +342,12 @@ void App::drawAnimBones(const std::string& path, const ModelEntry& model) {
     static bool fingers = false;
     const ModelEntry::ClipFile* file = nullptr;
     for (const ModelEntry::ClipFile& f : model.clipFiles)
-        if (!file || f.file == picked) file = &f;
+        if (!f.joints.empty() && (!file || f.file == picked)) file = &f;
     if (file) {
         form::label(tr("Animation file"));
         if (ImGui::BeginCombo("##file", file->file.c_str())) {
             for (const ModelEntry::ClipFile& f : model.clipFiles)
-                if (ImGui::Selectable(f.file.c_str(), &f == file)) picked = f.file;
+                if (!f.joints.empty() && ImGui::Selectable(f.file.c_str(), &f == file)) picked = f.file;
             ImGui::EndCombo();
         }
         if (file->human.empty()) ImGui::TextColored(mkkit::warning(), "%s", tr("Its joints are not recognized as a human's. Pick at least the hips and another main bone."));
@@ -281,7 +446,7 @@ void App::drawAttachPoints() {
     const std::string model = e->model;
     ImportView& view = importOf(model);
     std::vector<ImportAttach>& points = view.settings.attach;
-    const auto named = std::find_if(points.begin(), points.end(), [&](const ImportAttach& p) { return p.name == m_anim.attachName; });
+    const auto named = pointNamed(points, m_anim.attachName);
     ImGui::PushID("attach");
     ImGui::BeginDisabled(m_coedit.active()); // the others don't get the file
     form::label(tr("Attach point"));
@@ -291,29 +456,43 @@ void App::drawAttachPoints() {
                 std::snprintf(m_anim.attachName, sizeof(m_anim.attachName), "%s", p.name.c_str());
                 m_anim.holdJoint = p.joint, m_anim.holdIndex = -1;
                 m_anim.holdOffset = p.position, m_anim.holdTurn = p.rotation;
+                m_anim.attachShown = p.name;
             }
         ImGui::EndCombo();
     }
     form::label(tr("Name"));
-    ImGui::InputText("##name", m_anim.attachName, sizeof(m_anim.attachName), ImGuiInputTextFlags_CharsNoBlank);
+    if (ImGui::InputText("##name", m_anim.attachName, sizeof(m_anim.attachName), ImGuiInputTextFlags_CharsNoBlank)) m_anim.attachShown.clear(); // a new one, from here
+    const bool shown = !m_anim.attachShown.empty(); // it follows by itself: nothing to save
     ImGui::BeginDisabled(!m_anim.attachName[0] || m_anim.holdJoint.empty());
-    if (ImGui::Button(tr("Save attach point"))) {
+    if (!shown && ImGui::Button(tr("Save attach point"))) {
         const ImportAttach point{m_anim.attachName, m_anim.holdJoint, m_anim.holdOffset, m_anim.holdTurn};
         if (named != points.end()) *named = point;
         else points.push_back(point);
         saveImport(model);
+        m_anim.attachShown = m_anim.attachName;
     } else if (named != points.end()) {
-        ImGui::SameLine();
+        if (!shown) ImGui::SameLine();
         if (ImGui::Button(tr("Delete attach point"))) {
             points.erase(named);
+            m_anim.attachShown.clear();
             saveImport(model);
         }
     }
     ImGui::EndDisabled();
+    if (!m_anim.holdModel.empty()) {
+        ImGui::BeginDisabled(m_anim.holdJoint.empty() || !m_assets.model(m_anim.holdModel).ok);
+        if (ImGui::Button(tr("Add weapon trail"))) addWeaponTrail(model);
+        ImGui::SetItemTooltip("%s", tr("Saves an attach point at the base and one at the tip of the held model, with a trail between them. Then drag them in the view where they don't fit"));
+        ImGui::EndDisabled();
+    }
+    if (!m_importUndo.empty() && m_importUndo.back().first == model) {
+        if (!m_anim.holdModel.empty()) ImGui::SameLine();
+        if (ImGui::Button(tr("Undo import change"))) undoImport(model);
+    }
     ImGui::EndDisabled();
     if (!m_anim.attachName[0] || m_anim.holdJoint.empty()) ImGui::TextDisabled("%s", tr("To save an attach point, pick a joint and type a name."));
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", tr("Saved next to the model. Game code asks for it by name; the model held here is only a preview."));
+    ImGui::TextDisabled("%s", shown ? tr("Changes to a saved point are saved next to the model at once.") : tr("Saved next to the model. Game code asks for it by name; the model held here is only a preview."));
     ImGui::PopTextWrapPos();
     ImGui::PopID();
 }
@@ -595,6 +774,7 @@ void App::drawAnimStates(const ModelEntry& model) {
 }
 
 void App::drawAnimation() {
+    m_anim.holding = false;
     if (!m_showAnim) {
         m_anim.entity = 0;
         return;
@@ -620,6 +800,7 @@ void App::drawAnimation() {
     if (m_anim.entity != e->id || !findClip(model->clips, m_anim.clip)) { // another character: its own clip first
         const std::string own = e->field("anim");
         const AnimationClip* clip = findClip(model->clips, own.substr(0, own.find(' ')));
+        if (m_anim.entity != e->id) m_anim.attachShown.clear(), m_anim.pinned = false;
         m_anim.entity = e->id;
         m_anim.clip = (clip ? clip : &model->clips.front())->name;
         m_anim.time = 0.0f;
@@ -642,6 +823,7 @@ void App::drawAnimation() {
         drawAnimStates(*model);
         sections();
         drawEffectMarks(*e, *model);
+        if (m_anim.holding) drawAttachMarks(*e, *model);
         if (m_anim.joints || !m_anim.holdJoint.empty()) drawAnimJoints(*e, *model);
         ImGui::End();
         return;
@@ -776,6 +958,7 @@ void App::drawAnimation() {
     }
     sections();
     drawEffectMarks(*e, *model);
+    if (m_anim.holding) drawAttachMarks(*e, *model);
     if (m_anim.joints || !m_anim.holdJoint.empty()) drawAnimJoints(*e, *model);
     ImGui::End();
 }

@@ -2,6 +2,8 @@
 // After the specification (https://github.com/vrm-c/vrm-specification); VRM 0.x values go to what 1.0 means by them as in UniVRM's own migration
 #include "Vrm.h"
 
+#include "Strings.h"
+
 #include <cgltf.h>
 
 #include <algorithm>
@@ -158,7 +160,7 @@ void addExpression(VrmSource& out, std::string name, std::vector<VrmSource::Bind
 // Pictures of MToon that nothing draws
 void unused(VrmSource::Material& m, const Json& textures, std::initializer_list<std::pair<const char*, const char*>> names) {
     for (const auto& [key, what] : names)
-        if (const Json& t = textures[key]; t.index() >= 0 || t["index"].index() >= 0) m.ignored.push_back(std::string("the MToon ") + what + " picture is not supported (ignored)");
+        if (const Json& t = textures[key]; t.index() >= 0 || t["index"].index() >= 0) m.ignored.push_back(trf("the MToon %s picture is not supported (ignored)", tr(what)));
 }
 
 void readMtoon(const Json& j, VrmSource::Material& out) {
@@ -189,7 +191,7 @@ void readMtoon(const Json& j, VrmSource::Material& out) {
     m.uvRotation = j["uvAnimationRotationSpeedFactor"].real(0.0f);
     out.matcap = j["matcapTexture"]["index"].index();
     out.rim = j["rimMultiplyTexture"]["index"].index();
-    unused(out, j, {{"uvAnimationMaskTexture", "uv animation mask"}});
+    unused(out, j, {{"uvAnimationMaskTexture", trn("uv animation mask")}});
 }
 
 // A shader of 0.x by its name, with Unity's property names
@@ -239,7 +241,7 @@ void readMaterial0(const Json& j, cgltf_material& gltf, VrmSource::Material& out
     m.uvScroll[0] = number["_UvAnimScrollX"].real(0.0f);
     m.uvScroll[1] = -number["_UvAnimScrollY"].real(0.0f);
     m.uvRotation = number["_UvAnimRotation"].real(0.0f) * 6.2831853f;
-    unused(out, picture, {{"_ReceiveShadowTexture", "shadow receiving"}, {"_ShadingGradeTexture", "shading grade"}, {"_UvAnimMaskTexture", "uv animation mask"}});
+    unused(out, picture, {{"_ReceiveShadowTexture", trn("shadow receiving")}, {"_ShadingGradeTexture", trn("shading grade")}, {"_UvAnimMaskTexture", trn("uv animation mask")}});
 }
 
 void addBone(VrmSource& out, const cgltf_data& data, std::string name, i32 node) {
@@ -319,7 +321,7 @@ void readConstraint(const Json& j, u32 node, VrmSource& out) {
         out.constraints.push_back(c);
         return;
     }
-    out.problems.push_back("a node constraint is of an unknown kind (left out)");
+    out.problems.push_back(tr("a node constraint is of an unknown kind (left out)"));
 }
 
 } // namespace
@@ -348,18 +350,18 @@ void readVrm(cgltf_data& data, VrmSource& out) {
     const char* one = extension(data.data_extensions, data.data_extensions_count, "VRMC_vrm");
     const char* zero = extension(data.data_extensions, data.data_extensions_count, "VRM");
     if (!one && !zero) {} // MToon in a plain model
-    else if (!parse(one ? one : zero, vrm)) out.problems.push_back("its VRM part is damaged (read as a plain model)");
+    else if (!parse(one ? one : zero, vrm)) out.problems.push_back(tr("its VRM part is damaged (read as a plain model)"));
     else if (one) readBones1(vrm, data, out), readVrm1(vrm, out);
     else readBones0(vrm, data, out), readVrm0(vrm, data, out);
     if (!out.painting.empty()) { // most avatars have some: one note, not one a face
         std::string names;
         for (const std::string& name : out.painting) names += (names.empty() ? "" : ", ") + name;
-        out.problems.push_back("only the shape keys of these expressions are used, not their material changes: " + names);
+        out.problems.push_back(trf("only the shape keys of these expressions are used, not their material changes: %s", names.c_str()));
     }
     for (cgltf_size i = 0; i < data.nodes_count; ++i)
         if (const char* text = extension(data.nodes[i].extensions, data.nodes[i].extensions_count, "VRMC_node_constraint")) {
             if (Json j; parse(text, j)) readConstraint(j, static_cast<u32>(i), out);
-            else out.problems.push_back("a node constraint is damaged (left out)");
+            else out.problems.push_back(tr("a node constraint is damaged (left out)"));
         }
     for (VrmSource::Material& m : out.materials)
         for (i32* t : {&m.shade, &m.shift, &m.outlineWidth, &m.matcap, &m.rim})

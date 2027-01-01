@@ -25,7 +25,7 @@ void App::drawHierarchy() {
         if (!filter.empty())
             for (const Entity& e : m_scene.entities) {
                 const KindInfo* kind = findKind(e.kind);
-                if (filter.matches({e.name, e.kind, kind ? kind->label : std::string(), isHidden(e), isLocked(e), m_badges.count(e.id) != 0, m_favorites.count(e.id) != 0}))
+                if (filter.matches({e.name, e.kind, (kind ? kind->label + " " : std::string()) + kindText(e.kind, e), isHidden(e), isLocked(e), m_badges.count(e.id) != 0, m_favorites.count(e.id) != 0}))
                     found.push_back(e.id);
             }
         const int shown = static_cast<int>(filter.empty() ? m_scene.entities.size() : found.size());
@@ -342,7 +342,7 @@ void App::drawManyInspector() {
     };
     const auto vec3 = [](const std::string& text, Vec3& out) { std::sscanf(text.c_str(), "%f %f %f", &out.x, &out.y, &out.z); };
     row(named("name", tr("Name"), Type::Text), [](const Entity& e) { return e.name; }, [](Entity& e, const std::string& v) { e.name = v; });
-    row(named("kind", tr("Kind"), Type::ReadOnly), [](const Entity& e) { return e.kind; }, [](Entity&, const std::string&) {});
+    row(named("kind", tr("Kind"), Type::ReadOnly), [this](const Entity& e) { return kindText(e.kind, e); }, [](Entity&, const std::string&) {});
     if (std::none_of(all.begin(), all.end(), [](const Entity& e) { return e.parent != 0; }))
         row(named("folder", tr("Folder"), Type::Text), [](const Entity& e) { return e.folder; }, [](Entity& e, const std::string& v) { e.folder = v; });
     row(named("layer", tr("Layer"), Type::Text), [](const Entity& e) { return e.layer; }, [](Entity& e, const std::string& v) { e.layer = v; });
@@ -456,12 +456,16 @@ void App::drawInspector() {
             inputString("##name", e.name);
             row(tr("Kind"));
             const KindInfo* current = findKind(e.kind);
-            // A built-in kind's name in the screen's language; a game's kind as its code names it
-            const auto kindName = [](const KindInfo& k) { return k.game ? k.label.c_str() : tr(k.label.c_str()); };
-            const std::string kindText = current && current->label != e.kind ? std::string(kindName(*current)) + "  (" + e.kind + ")" : e.kind;
-            if (ImGui::BeginCombo("##kind", kindText.c_str())) {
+            const bool kindOpen = ImGui::BeginCombo("##kind", kindText(e.kind, e).c_str());
+            if (!kindOpen && current) {
+                const char* more = e.is(kKindDecoration) ? tr("Only drawn: nothing collides with it. Pick the solid one to make it collide.")
+                                   : e.is(kKindSolid)    ? tr("Drawn, and things collide with it.")
+                                                         : "";
+                ImGui::SetItemTooltip("%s%s%s", more, *more ? "\n" : "", trf("In the scene file and in code: %s", e.kind.c_str()).c_str());
+            }
+            if (kindOpen) {
                 for (const KindInfo& k : kinds())
-                    if (ImGui::Selectable(kindName(k), e.kind == k.name) && e.kind != k.name) {
+                    if (ImGui::Selectable((kindText(k.name, e) + "##" + k.name).c_str(), e.kind == k.name) && e.kind != k.name) {
                         e.kind = k.name;
                         for (const auto& [key, value] : defaultFields(k.name))
                             if (e.field(key).empty()) e.setField(key, value);
@@ -530,11 +534,13 @@ void App::drawInspector() {
                     if (m.ok) ImGui::TextDisabled(tr("%u triangles, %u materials, %u textures"), m.triangles, m.materials, m.textures);
                     else ImGui::TextColored(mkkit::danger(), "%s", m.error.c_str());
                     // Notes about the file, wrapped; many of them fold away so the settings below stay in view
-                    const bool folded = m.warnings.size() > 2;
-                    if (!m.warnings.empty() && (!folded || ImGui::TreeNodeEx("##notes", ImGuiTreeNodeFlags_SpanAvailWidth, tr("%d notes about this file"), static_cast<int>(m.warnings.size())))) {
+                    // What is said about its animation files stands at those, below
+                    const size_t notes = m.ok && m.skinned() ? std::min(m.ownWarnings, m.warnings.size()) : m.warnings.size();
+                    const bool folded = notes > 2;
+                    if (notes && (!folded || ImGui::TreeNodeEx("##notes", ImGuiTreeNodeFlags_SpanAvailWidth, tr("%d notes about this file"), static_cast<int>(notes)))) {
                         ImGui::PushTextWrapPos(0.0f);
                         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-                        for (const std::string& w : m.warnings) ImGui::TextUnformatted(w.c_str());
+                        for (size_t w = 0; w < notes; ++w) ImGui::TextUnformatted(m.warnings[w].c_str());
                         ImGui::PopStyleColor();
                         ImGui::PopTextWrapPos();
                         if (folded) ImGui::TreePop();

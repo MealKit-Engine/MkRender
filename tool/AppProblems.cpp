@@ -16,6 +16,20 @@ void App::checkProject() {
     m_showProblems = true;
 }
 
+// An actor's model, and that it has the animations and shape keys the cutscene asks for
+void App::checkTrack(const std::string& file, const StageTrack& track) {
+    if (!track.actor()) return; // which scene a cutscene plays in, the file doesn't say
+    const ModelEntry& model = m_assets.model(track.model);
+    if (!model.ok) return m_problems.push_back({file, true, static_cast<int>(track.line) + 1, track.model + ": " + model.error});
+    for (const StageItem& i : track.items) {
+        const int line = static_cast<int>(i.line) + 1;
+        if (i.kind == StageItem::Kind::Anim && !findClip(model.clips, i.name))
+            m_problems.push_back({file, true, line, trf("%s has no animation '%s'", track.model.c_str(), i.name.c_str())});
+        else if (i.kind == StageItem::Kind::Face && std::none_of(model.shapeKeys.begin(), model.shapeKeys.end(), [&](const ShapeKey& k) { return k.name == i.name; }))
+            m_problems.push_back({file, true, line, trf("%s has no shape key '%s'", track.model.c_str(), i.name.c_str())});
+    }
+}
+
 void App::drawProblems() {
     // The scene a finding was clicked in is open now: its object is selected
     if (m_problemObject && m_pending.empty() && m_assets.relative(m_path) == m_problemScene) {
@@ -33,7 +47,15 @@ void App::drawProblems() {
             const std::string camera = cutsceneValue(text, "file"), wanted = cutsceneValue(text, "clip");
             std::vector<CameraClip> clips;
             std::string error;
-            if (camera.empty()) m_problems.push_back({file, true, 0, tr("The cutscene names no camera file")});
+            const StageFile stage = stageFile(text);
+            for (const StageProblem& p : stageProblems(text)) m_problems.push_back({file, true, p.line, trf("Expected: %s", p.expected.c_str())});
+            for (const StageTrack& t : stage.tracks) checkTrack(file, t);
+            for (const StageItem& i : stage.cues)
+                if (i.kind == StageItem::Kind::Effect && m_assets.resolve("effects/" + i.name + ".fx").empty())
+                    m_problems.push_back({file, true, static_cast<int>(i.line) + 1, trf("There is no effect '%s'", i.name.c_str())});
+            if (camera.empty()) {
+                if (!stage.staged()) m_problems.push_back({file, true, 0, tr("The cutscene names no camera file, and nothing else happens in it")});
+            }
             else if (!loadCameraClips(utf8Of(pathOf(m_project) / "assets" / pathOf(camera)), clips, error))
                 m_problems.push_back({file, true, 0, camera + ": " + error});
             else if (!wanted.empty() && std::none_of(clips.begin(), clips.end(), [&](const CameraClip& c) { return c.name == wanted; }))

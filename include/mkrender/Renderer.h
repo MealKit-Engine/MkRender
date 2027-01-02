@@ -542,6 +542,8 @@ struct FrameParams {
     bool planarReflection = false;
     f32 reflectionHeight = 0.0f;
     PostParams post; // not used in view modes (colors as is)
+    // The caller's own, from the code that sets the camera to the code that draws the scene (MealKit: the running cutscene). The renderer doesn't look at it
+    const void* staging = nullptr;
 };
 
 // Environment baked from a sky HDRI (render::EnvironmentMap, cubes in RGB9E5, faces +X −X +Y −Y +Z −Z in order). createEnvironment uploads it to the GPU

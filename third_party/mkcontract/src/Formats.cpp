@@ -43,7 +43,7 @@ const std::vector<Format>& formats() {
         {"*.bindings", "assets", "bindings", 1, "MkEditor", "Input actions and their keys"},
         {"*.feedback", "assets", "feedback", 1, "MkEditor", "What events of the game look and sound like"},
         {"*.anim", "assets", "anim", 1, "MkEditor", "Animation tables"},
-        {"*.cutscene", "assets", "cutscene", 1, "MkEditor", "Cutscenes"},
+        {"*.cutscene", "assets", "cutscene", 2, "MkEditor", "Cutscenes"},
         {"*.compose", "assets", "compose", 1, "MkEditor", "Module composition"},
         {"*.dialogue", "assets", "dialogue", 1, "", "Dialogue of the dialogue module"},
         {"*.quest", "assets", "quest", 1, "", "Quests of the quest module"},

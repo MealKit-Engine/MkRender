@@ -45,7 +45,7 @@ Lines done (checked against the code 2027-01-02):
 - **Editor**: import settings (RD6, 4f14052); attach points saved (RD7, f2d6923); up to 8 terrain layers with a second splat map (d5f22dd, 0.52.0; no picture test).
 - **Graphics**: PBR materials, four shadow cascades, automatic exposure, a procedural sky (all opt-in), upscaling (edge and temporal) and probe blending (f775abb, 0.43.0); the goldens in `tests/golden` cover them.
 
-- [ ] **Reached when**: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done. Left: the sample `samples/level` (picture test `mkrender_level_picture`) has a character without animation clips and no navmesh file (`samples/level/README.md`). The navmesh can be baked from MkRender with an engine that has `mealkit_navbake` (2027-01-01).
+- [x] **Reached when**: a small 3D level (terrain, placed props, lights and sky, an animated character, one cutscene, a navmesh) can be made from an empty scene with MkRender and Blender only, without editing a text file, following the manual; that level is kept as a sample with a picture test; and the lines above are done. Done 2027-01-02: `samples/level` (picture test `mkrender_level_picture`).
 
 ### Stage 2: Unity level
 Lines done (checked against the code 2027-01-02):

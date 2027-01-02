@@ -7,6 +7,7 @@ sky 0.152 0.29 0.689
 groundColor 0.165 0.135 0.112
 fog 0.599 0.595 0.67 0.003
 post toneMapping true
+post neutral false
 post punchy true
 post exposure 0
 post lut 
@@ -68,7 +69,7 @@ kind decoration
 position -0.06821442 -1.9999733 -2.8004837
 rotation 0 0 0 1
 scale 1 1 1
-model models/hero.glb
+model models/rig_figure.glb
 color FFFFFFFF
 flags 0
 end

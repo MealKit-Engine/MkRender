@@ -1,5 +1,6 @@
 # Renders a project (SAMPLE: its folder with shots.txt, SHOT: the shot's name, default level) with MkRender and compares it with PICTURE: the sample level
-# (samples/level) and the placed particle effects (tests/effects_level). Skips without a display or GPU.
+# (samples/level), the placed particle effects (tests/effects_level) and a
+# mixed scatter layer on a hill (tests/mix_level). Skips without a display or GPU.
 # Approve what it draws now: MKKIT_GOLDEN_UPDATE=1 ctest -R level_picture, and look at the picture before committing it.
 file(REMOVE_RECURSE "${OUT}")
 file(COPY "${SAMPLE}/" DESTINATION "${OUT}/project")

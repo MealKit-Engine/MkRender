@@ -83,6 +83,7 @@ struct ScatterEntry {
     std::vector<ScatterInstance> items;
     std::string error;
     bool dirty = false; // painted, not saved yet
+    long long time = 0; // of the file it was read from
 };
 
 // Terrain of one object: its heightmap (shared by file, editable) and chunk meshes for its box (vertices relative to the box center)
@@ -152,6 +153,7 @@ public:
     // Editing: the loaded heightmap of a file (nullptr if it can't be read), a new one (unsaved), after a brush
     Heightmap* heightmap(const std::string& path);
     void createHeightmap(const std::string& path, Heightmap map);
+    u32 heightmapGeneration(const std::string& path) { return m_heightmaps[path].generation; }
     void heightmapEdited(const std::string& path, const SampleRect& rect);
     ScatterEntry& scatterEdit(const std::string& file); // marks it painted (dirty)
     // Splat maps (layer weights, RGBA8 PNG): like heightmaps, edited in memory and written with the scene

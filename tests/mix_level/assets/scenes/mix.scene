@@ -1,0 +1,32 @@
+# MealKit scene
+@format scene 6
+
+sun -0.4 0.8 0.45
+
+entity
+id 1
+name Ground
+kind terrain
+position 0 4 0
+rotation 0 0 0 1
+scale 24 8 24
+color FF6A8A6A
+flags 0
+field heightmap terrain/hill.png
+end
+
+entity
+id 2
+name Things
+kind scatter
+position 0 0 0
+rotation 0 0 0 1
+scale 1 1 1
+color FFFFFFFF
+flags 0
+field model models/crate.glb
+field models 1 models/rock.glb
+field align 1
+field file terrain/mix.scatter
+field drawDistance 120
+end

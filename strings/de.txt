@@ -1479,12 +1479,21 @@ Its file doesn't allow commercial use: ask %s before you sell the game. = Die Da
 Name %s in your game: its license asks for it. An exported game's THIRD_PARTY_NOTICES.txt does. = Im Spiel nennen: %s. Die Lizenz verlangt es. In einem exportierten Spiel steht es in THIRD_PARTY_NOTICES.txt.
 The model has no skeleton, so it can't be a character. Rig it in Blender or VRoid Studio first. = Das Modell hat kein Skelett und kann keine Figur sein. Zuerst in Blender oder VRoid Studio riggen.
 The one in the scene only stands there, the players bring their own. Delete it if you don't need it. = Die in der Szene steht nur da, die Spieler bringen ihre eigene mit. Löschen, wenn sie nicht gebraucht wird.
+# Scatter layers: several models, leaning with the ground
+Choose a model for this layer first (Models). = Wähle zuerst ein Modell für diese Ebene (Modelle).
+Take this model out of the mix = Dieses Modell aus der Mischung nehmen
+Share = Anteil
+How many of the layer are this model, against the others: 3 and 1 give three of the first for each of the second. Which one stands where follows from its place = Wie viel der Ebene dieses Modell ausmacht, gemessen an den anderen: 3 und 1 ergeben drei vom ersten auf eines vom zweiten. Welches wo steht, folgt aus seinem Platz
+Add model = Modell hinzufügen
+Mixes another model into this layer, also into what is painted already = Mischt ein weiteres Modell in diese Ebene, auch in das bereits Gemalte
+Lean with ground = Bodenneigung
+0 stands upright. 1 tips each one with the slope of the terrain under it, for grass and rocks. On floors and other objects they stay upright = 0 steht aufrecht. 1 neigt jedes mit der Steigung des Geländes darunter, für Gras und Felsen. Auf Böden und anderen Objekten bleiben sie aufrecht
+
 # Placement rules
 There is no terrain in the scene. Turn off Only on terrain to use floors and other objects. = Die Szene hat kein Terrain. Schalte Nur Terrain aus, um Böden und andere Objekte zu nutzen.
 There is nothing in the scene to place things on. = In der Szene gibt es nichts, worauf etwas stehen kann.
 The object that Only inside names is gone, or is no closed path or box. = Das unter Nur innerhalb gewählte Objekt fehlt oder ist weder geschlossener Pfad noch Box.
 Open a project first: what the rules place is saved in its assets. = Öffne zuerst ein Projekt: Was die Regeln platzieren, wird in dessen assets gespeichert.
-Choose a model for this layer first (Fields). = Wähle zuerst ein Modell für diese Ebene (Felder).
 The first run of a layer isn't possible during a co-edit session: run it once before you start one. = Der erste Lauf einer Ebene geht nicht während einer gemeinsamen Sitzung: Führe ihn einmal vorher aus.
 That would be more than %u things: use a lower density, or Only inside. = Das wären mehr als %u Dinge: Nimm eine geringere Dichte oder Nur innerhalb.
 No free object ids from the host yet: try again in a moment. = Noch keine freien Objekt-IDs vom Host: Versuche es gleich noch einmal.

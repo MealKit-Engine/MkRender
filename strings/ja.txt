@@ -1479,12 +1479,21 @@ Its file doesn't allow commercial use: ask %s before you sell the game. = この
 Name %s in your game: its license asks for it. An exported game's THIRD_PARTY_NOTICES.txt does. = ライセンスにより、ゲーム内で%sの名前を表示する必要があります。書き出したゲームの THIRD_PARTY_NOTICES.txt に記載されます。
 The model has no skeleton, so it can't be a character. Rig it in Blender or VRoid Studio first. = モデルに骨格がないため、キャラクターにできません。先に Blender か VRoid Studio でリグを付けてください。
 The one in the scene only stands there, the players bring their own. Delete it if you don't need it. = シーンに置かれたものは立っているだけです。プレイヤーは自分のものが出ます。不要なら削除してください。
+# Scatter layers: several models, leaning with the ground
+Choose a model for this layer first (Models). = まずこのレイヤーのモデルを選んでください（モデル）。
+Take this model out of the mix = このモデルを混合から外す
+Share = 割合
+How many of the layer are this model, against the others: 3 and 1 give three of the first for each of the second. Which one stands where follows from its place = レイヤーの中でこのモデルが占める分です。3と1なら、1つ目が3つに対して2つ目が1つです。どこにどれが立つかは位置で決まります
+Add model = モデルを追加
+Mixes another model into this layer, also into what is painted already = このレイヤーに別のモデルを混ぜます。塗ったものにも混ざります
+Lean with ground = 地面の傾き
+0 stands upright. 1 tips each one with the slope of the terrain under it, for grass and rocks. On floors and other objects they stay upright = 0は直立します。1は下の地形の傾きに合わせて傾きます。草や岩に使います。床や他のオブジェクトの上では直立します
+
 # Placement rules
 There is no terrain in the scene. Turn off Only on terrain to use floors and other objects. = シーンに地形がありません。床や他のオブジェクトに置くには「地形のみ」をオフにしてください。
 There is nothing in the scene to place things on. = シーンに物を置ける場所がありません。
 The object that Only inside names is gone, or is no closed path or box. = 「内側のみ」で選んだオブジェクトがないか、閉じたパスでもボックスでもありません。
 Open a project first: what the rules place is saved in its assets. = 先にプロジェクトを開いてください。ルールで配置した物はプロジェクトの assets に保存されます。
-Choose a model for this layer first (Fields). = 先にこのレイヤーのモデルを選んでください(フィールド)。
 The first run of a layer isn't possible during a co-edit session: run it once before you start one. = 共同編集中はレイヤーのルールを初めて実行できません。共同編集を始める前に一度実行してください。
 That would be more than %u things: use a lower density, or Only inside. = %u個を超えます。密度を下げるか「内側のみ」を使ってください。
 No free object ids from the host yet: try again in a moment. = ホストから空きオブジェクト ID がまだ届いていません。少し待ってからやり直してください。

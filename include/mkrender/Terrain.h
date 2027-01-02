@@ -13,7 +13,8 @@
 //
 // Terrain: 16-bit PNG heights filling an object's box. Sample (x, z) sits at
 //   center + (-size.x/2 + x * size.x/(n-1), -size.y/2 + s/65535 * size.y, -size.z/2 + z * size.z/(n-1)), z = 0 at the -z edge (the image's top row is +z).
-// Scatter: view-only copies of one model, "@format scatter 1" text with one "i x y z yaw scale" line per instance (world positions).
+// Scatter: view-only copies of one model or a mix of several, "@format scatter 1" text with one "i x y z yaw scale" line per instance (world
+// positions). Which model an instance is and how it leans on the ground are worked out from where it stands, so the file has neither.
 namespace mkrender {
 
 // Holes: the alpha of a gray + alpha PNG (alpha 0 = hole, anything else solid; other PNG kinds have none). A hole sample takes away
@@ -143,5 +144,26 @@ u32 paintScatter(std::vector<ScatterInstance>& items, const ScatterPaint& p, u32
     return added;
 }
 u32 eraseScatter(std::vector<ScatterInstance>& items, Vec3 center, f32 radius); // removed count
+
+// Several models in one layer, and instances that lean with the ground. The game does the same sums (MealKit asset/Scatter.h): change both
+struct ScatterModel {
+    std::string model; // empty: the placeholder box (the first only)
+    f32 weight = 1.0f; // its share against the others'; 0 or less: none
+};
+inline constexpr size_t kMaxScatterModels = 16; // the first one included
+// The layer's `model` and `modelWeight`, then the entries of its `models`: "weight path|weight path|..." (a path alone weighs 1)
+std::vector<ScatterModel> scatterModels(const std::string& first, f32 firstWeight, const std::string& more);
+std::string scatterModelsText(const std::vector<ScatterModel>& all); // the `models` field of these: all but the first
+// Which of them stands there: by x and z to the millimeter the file has, so it stays when the heights change
+size_t scatterPick(const std::vector<ScatterModel>& models, Vec3 position);
+
+struct ScatterGround { // a terrain: its heights and box
+    const Heightmap* map = nullptr;
+    Vec3 center, size;
+};
+// The way up of an instance: straight up, turned toward the slope of the terrain it stands on by align (0..1). "Stands on": no more than
+// 0.5 m above it, nor further under it than its size (1 m at least)
+Vec3 scatterUp(const ScatterGround* grounds, size_t count, const ScatterInstance& at, f32 align);
+Quat scatterRotation(Vec3 up, f32 yaw); // turned by yaw around y, then tipped until y is up
 
 } // namespace mkrender

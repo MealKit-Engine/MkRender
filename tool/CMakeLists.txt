@@ -27,7 +27,7 @@ else()
     target_compile_options(mkrender_meshopt PRIVATE -w)
 endif()
 
-add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppProblems.cpp AppCompare.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp Vrm.h Vrm.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Retarget.h Retarget.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp AssetTrash.h AssetTrash.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp AnimFile.h AnimFile.cpp AppAnim.cpp AppAnimGraph.cpp AppEffects.cpp AppProject.cpp AppShaderCost.cpp SceneMerge.h SceneMerge.cpp AppDiff.cpp RenderDoc.h RenderDoc.cpp CameraClip.h CameraClip.cpp CameraKeys.h CameraKeys.cpp TerrainTools.h TerrainTools.cpp AppTerrain.cpp CollisionShape.h CollisionShape.cpp NavMeshFile.h NavMeshFile.cpp AppNavMesh.cpp ImportSettings.h ImportSettings.cpp AssetImport.h AssetImport.cpp AppImport.cpp AppToolbar.cpp AppHierarchy.cpp AppFields.cpp AppCollision.cpp Strings.h ${imguizmo})
+add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppProblems.cpp AppCompare.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp Vrm.h Vrm.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Retarget.h Retarget.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp AssetTrash.h AssetTrash.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp AnimFile.h AnimFile.cpp AppAnim.cpp AppAnimGraph.cpp AppEffects.cpp AppProject.cpp AppShaderCost.cpp SceneMerge.h SceneMerge.cpp AppDiff.cpp RenderDoc.h RenderDoc.cpp CameraClip.h CameraClip.cpp CameraKeys.h CameraKeys.cpp TerrainTools.h TerrainTools.cpp AppScatter.cpp AppTerrain.cpp CollisionShape.h CollisionShape.cpp NavMeshFile.h NavMeshFile.cpp AppNavMesh.cpp ImportSettings.h ImportSettings.cpp AssetImport.h AssetImport.cpp AppImport.cpp AppToolbar.cpp AppHierarchy.cpp AppFields.cpp AppCollision.cpp Strings.h ${imguizmo})
 # The Cutscene window: the camera, and what else is on a cutscene's timeline
 target_sources(MkRender PRIVATE CutsceneStage.h CutsceneStage.cpp AppCutscene.cpp)
 # Character Setup: a dropped model becomes a character of the game
@@ -382,6 +382,11 @@ if(MKRENDER_BUILD_TESTS)
             "-DSAMPLE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/effects_level" "-DPICTURE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/effects_picture.png"
             "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/effects_picture" -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/LevelPicture.cmake")
         set_tests_properties(mkrender_effects_picture PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:" TIMEOUT 240)
+        # A scatter layer of two models that leans with a hill (tests/mix_level)
+        add_test(NAME mkrender_mix_picture COMMAND ${CMAKE_COMMAND} "-DTOOL=$<TARGET_FILE:MkRender>" "-DCOMPARE=$<TARGET_FILE:mkkit_golden_compare>" -DSHOT=mix
+            "-DSAMPLE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/mix_level" "-DPICTURE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/mix_picture.png"
+            "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/mix_picture" -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/LevelPicture.cmake")
+        set_tests_properties(mkrender_mix_picture PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:" TIMEOUT 240)
     endif()
 endif()
 install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)

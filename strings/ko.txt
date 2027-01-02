@@ -1546,12 +1546,21 @@ Its file doesn't allow commercial use: ask %s before you sell the game. = 이 �
 Name %s in your game: its license asks for it. An exported game's THIRD_PARTY_NOTICES.txt does. = 라이선스에 따라 게임에 %s을(를) 표기해야 해요. 내보낸 게임의 THIRD_PARTY_NOTICES.txt에 들어가요.
 The model has no skeleton, so it can't be a character. Rig it in Blender or VRoid Studio first. = 모델에 뼈대가 없어서 캐릭터로 쓸 수 없어요. 먼저 Blender나 VRoid Studio에서 뼈대를 넣으세요.
 The one in the scene only stands there, the players bring their own. Delete it if you don't need it. = 씬에 놓인 것은 그냥 서 있기만 하고, 플레이어는 각자 자기 것으로 나와요. 필요 없으면 지우세요.
+# Scatter layers: several models, leaning with the ground
+Choose a model for this layer first (Models). = 먼저 이 레이어의 모델을 고르세요 (모델).
+Take this model out of the mix = 이 모델을 섞기에서 빼기
+Share = 비율
+How many of the layer are this model, against the others: 3 and 1 give three of the first for each of the second. Which one stands where follows from its place = 레이어에서 이 모델이 차지하는 몫이에요. 3과 1이면 첫째 3개에 둘째 1개예요. 어느 자리에 어느 모델이 서는지는 자리에 따라 정해져요
+Add model = 모델 추가
+Mixes another model into this layer, also into what is painted already = 이 레이어에 다른 모델을 섞어요. 이미 칠한 것에도 섞여요
+Lean with ground = 땅 기울기
+0 stands upright. 1 tips each one with the slope of the terrain under it, for grass and rocks. On floors and other objects they stay upright = 0이면 똑바로 서요. 1이면 아래 지형의 경사를 따라 기울어요. 풀과 바위에 써요. 바닥과 다른 오브젝트 위에서는 똑바로 서요
+
 # Placement rules
 There is no terrain in the scene. Turn off Only on terrain to use floors and other objects. = 씬에 지형이 없어요. 바닥이나 다른 오브젝트에 놓으려면 지형에만을 끄세요.
 There is nothing in the scene to place things on. = 씬에 물건을 놓을 바닥이 없어요.
 The object that Only inside names is gone, or is no closed path or box. = 안쪽에만에서 고른 오브젝트가 없거나, 닫힌 경로나 상자가 아니에요.
 Open a project first: what the rules place is saved in its assets. = 먼저 프로젝트를 여세요. 규칙이 놓은 것은 프로젝트의 assets에 저장돼요.
-Choose a model for this layer first (Fields). = 먼저 이 레이어의 모델을 고르세요 (필드).
 The first run of a layer isn't possible during a co-edit session: run it once before you start one. = 공동 편집 중에는 레이어의 규칙을 처음으로 실행할 수 없어요. 공동 편집을 시작하기 전에 한 번 실행하세요.
 That would be more than %u things: use a lower density, or Only inside. = %u개보다 많아져요. 밀도를 낮추거나 안쪽에만을 쓰세요.
 No free object ids from the host yet: try again in a moment. = 호스트에게서 아직 빈 오브젝트 번호를 받지 못했어요. 잠시 뒤 다시 하세요.

@@ -574,6 +574,7 @@ void App::drawInspector() {
             row(tr("Checker"));
             if (checkbox("##checker", &checker)) e.flags = checker ? e.flags | kInstanceChecker : e.flags & ~kInstanceChecker;
             }
+            if (e.is(kKindScatter)) drawScatterModels(e);
             if (e.is(kKindScatter) || e.is(kKindTerrain)) drawBrushInspector(e);
             if (e.is(kKindScatter)) drawPlaceRules(e);
             if (e.is(kKindSprite)) drawSpriteInspector(e);

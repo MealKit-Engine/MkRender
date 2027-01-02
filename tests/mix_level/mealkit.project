@@ -1,0 +1,4 @@
+# A scatter layer of two models leaning with a hill, for the picture test mkrender_mix_picture (tests/LevelPicture.cmake)
+@format project 1
+name Mix
+scene scenes/mix.scene

@@ -589,6 +589,102 @@ std::string scatterText(const std::vector<ScatterInstance>& items) {
     return out;
 }
 
+namespace {
+u64 mixBits(u64 v) { // splitmix64
+    v += 0x9E3779B97F4A7C15ull;
+    v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ull;
+    v = (v ^ (v >> 27)) * 0x94D049BB133111EBull;
+    return v ^ (v >> 31);
+}
+} // namespace
+
+std::vector<ScatterModel> scatterModels(const std::string& first, f32 firstWeight, const std::string& more) {
+    std::vector<ScatterModel> out{{first, firstWeight}};
+    for (size_t at = 0; at < more.size() && out.size() < kMaxScatterModels;) {
+        const size_t end = std::min(more.find('|', at), more.size());
+        std::string one = more.substr(at, end - at);
+        at = end + 1;
+        one.erase(0, one.find_first_not_of(" \t"));
+        one.erase(one.find_last_not_of(" \t\r\n") + 1);
+        if (one.empty()) continue;
+        ScatterModel m{one, 1.0f};
+        const size_t space = one.find(' ');
+        if (space != std::string::npos) {
+            char* stop = nullptr;
+            const f32 weight = std::strtof(one.c_str(), &stop);
+            if (stop == one.c_str() + space) m = {one.substr(one.find_first_not_of(' ', space)), weight};
+        }
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+std::string scatterModelsText(const std::vector<ScatterModel>& all) {
+    std::string out;
+    char weight[32];
+    for (size_t i = 1; i < all.size(); ++i) {
+        if (all[i].model.empty()) continue;
+        std::snprintf(weight, sizeof(weight), "%g", static_cast<double>(all[i].weight));
+        out += (out.empty() ? "" : "|") + std::string(weight) + " " + all[i].model;
+    }
+    return out;
+}
+
+size_t scatterPick(const std::vector<ScatterModel>& models, Vec3 position) {
+    if (models.size() < 2) return 0;
+    double total = 0.0;
+    for (const ScatterModel& m : models) total += m.weight > 0.0f ? static_cast<double>(m.weight) : 0.0;
+    const auto millimeters = [](f32 v) { return static_cast<u64>(std::llrint(static_cast<double>(v) * 1000.0)); }; // as "%.3f" rounds
+    const u64 hash = mixBits(mixBits(millimeters(position.x)) ^ millimeters(position.z));
+    const double spot = static_cast<double>(hash >> 40) / 16777216.0 * total;
+    double sum = 0.0;
+    size_t last = 0;
+    for (size_t i = 0; i < models.size(); ++i) {
+        if (!(models[i].weight > 0.0f)) continue;
+        sum += static_cast<double>(models[i].weight);
+        last = i;
+        if (spot < sum) return i;
+    }
+    return last;
+}
+
+Vec3 scatterUp(const ScatterGround* grounds, size_t count, const ScatterInstance& at, f32 align) {
+    Vec3 up{0.0f, 1.0f, 0.0f};
+    if (!(align > 0.0f)) return up;
+    const Vec3 p = at.position;
+    const ScatterGround* on = nullptr;
+    f32 height = 0.0f, nearest = 0.0f;
+    for (size_t i = 0; i < count; ++i) {
+        const ScatterGround& g = grounds[i];
+        f32 y = 0.0f;
+        if (!g.map || !terrainHeightAt(*g.map, g.center, g.size, p.x, p.z, &y)) continue;
+        const f32 above = p.y - y;
+        if (above > 0.5f || -above > std::max(1.0f, at.scale) || (on && std::fabs(above) >= nearest)) continue;
+        on = &g;
+        height = y;
+        nearest = std::fabs(above);
+    }
+    if (!on) return up;
+    const f32 step = std::max(on->size.x / static_cast<f32>(on->map->size), 0.01f);
+    f32 left = height, right = height, back = height, front = height; // stays so past the edge and over a hole
+    terrainHeightAt(*on->map, on->center, on->size, p.x - step, p.z, &left);
+    terrainHeightAt(*on->map, on->center, on->size, p.x + step, p.z, &right);
+    terrainHeightAt(*on->map, on->center, on->size, p.x, p.z - step, &back);
+    terrainHeightAt(*on->map, on->center, on->size, p.x, p.z + step, &front);
+    const Vec3 normal = normalize(Vec3{left - right, 2.0f * step, back - front});
+    return normalize(up + (normal - up) * std::min(align, 1.0f));
+}
+
+Quat scatterRotation(Vec3 up, f32 yaw) {
+    const f32 s = std::sin(yaw * 0.5f), c = std::cos(yaw * 0.5f);
+    // The shortest turn from +y to up: around a level axis
+    f32 tx = up.z, tz = -up.x, tw = 1.0f + up.y;
+    const f32 length = std::sqrt(tx * tx + tz * tz + tw * tw);
+    if (length < 1e-6f) return {0.0f, s, 0.0f, c};
+    tx /= length, tz /= length, tw /= length;
+    return {tx * c - tz * s, tw * s, tz * c + tx * s, tw * c};
+}
+
 u32 eraseScatter(std::vector<ScatterInstance>& items, Vec3 center, f32 radius) {
     const size_t before = items.size();
     std::erase_if(items, [&](const ScatterInstance& s) {

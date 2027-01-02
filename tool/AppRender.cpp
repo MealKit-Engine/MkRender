@@ -597,36 +597,7 @@ void App::addScene(DrawList& list) {
             continue;
         }
         if (e.is(kKindScatter)) {
-            const std::string model = e.field("model"), file = e.field("file");
-            if (model.empty() || file.empty()) continue;
-            const std::string material = e.field("material");
-            const ModelEntry& m = m_assets.model(model, material);
-            if (const std::string problem = m_assets.materialError(model, material); !problem.empty()) reportProblem("Scatter " + e.name + ": " + problem);
-            const ScatterEntry& sc = m_assets.scatter(file);
-            if (!m.ok || !sc.error.empty()) {
-                const std::string problem = !m.ok ? model + ": " + m.error : sc.error;
-                if (std::find(m_modelProblems.begin(), m_modelProblems.end(), problem) == m_modelProblems.end()) {
-                    m_modelProblems.push_back(problem);
-                    log("Scatter " + e.name + ": " + problem);
-                }
-                continue;
-            }
-            f32 drawDistance = 120.0f; // engine scene::ScatterFields
-            parseFloat(e.field("drawDistance"), drawDistance);
-            const bool everywhere = m_fullDetail || !m_gameLook;
-            for (const ScatterItem& item : sc.items) {
-                if (!everywhere && !scatterDrawn(item.position, eye, drawDistance)) continue;
-                InstanceData inst;
-                inst.position = item.position;
-                inst.rotation = axisAngle({0, 1, 0}, item.yaw);
-                inst.scale = {item.scale, item.scale, item.scale};
-                inst.color = 0xFFFFFFFF;
-                u32 lod = 0;
-                const MeshId mesh = modelMesh(m, inst.position, inst.scale, false, lod);
-                if (mesh == kNoMesh) continue;
-                if (lodColors) inst.flags |= lod << kInstanceLodShift;
-                list.add(mesh, inst);
-            }
+            drawScatterLayer(e, eye, lodColors, list);
             continue;
         }
         if (e.is(kKindPointLight)) {

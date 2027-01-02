@@ -814,6 +814,15 @@ private:
     void drawStampSettings();
     void drawScatterLimits();
     void drawScatterReadout(u32 layerId);
+    // A scatter layer in the view: its instances, each the model and the lean the game gives it (AppScatter.cpp)
+    void drawScatterLayer(const Entity& e, Vec3 eye, bool lodColors, DrawList& list);
+    void drawScatterModels(Entity& e); // the Inspector's Models section
+    std::vector<ScatterGround> scatterGrounds(); // the scene's terrains
+    struct ScatterLean { // what the instances of a layer stand on, worked out again only when something changed
+        u64 key = 0;
+        std::vector<Vec3> up;
+    };
+    std::map<u32, ScatterLean> m_scatterLean; // by layer id
 
     // Sprites (inspector): image picker, a sheet slicer over a picture of the whole image (click a cell), pivot presets
     void drawSpriteInspector(Entity& e);

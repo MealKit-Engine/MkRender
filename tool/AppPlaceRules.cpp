@@ -3,6 +3,8 @@
 #include "AppShared.h"
 #include "AssetOps.h"
 
+#include <sstream>
+
 namespace mkrender::tool {
 using namespace detail;
 namespace {
@@ -17,9 +19,42 @@ PlaceDensity densityOf(const Entity& layer) { // the brush's own settings
 }
 
 // What an object made by a run looks like, in the `last` words of the rules
+// The layer's models and lean as the scene has them
+struct Looks {
+    std::vector<ScatterModel> models;
+    f32 align = 0.0f;
+};
+Looks looksOf(const Entity& layer) {
+    Looks l;
+    f32 weight = 1.0f;
+    parseFloat(layer.field("modelWeight"), weight);
+    parseFloat(layer.field("align"), l.align);
+    l.models = scatterModels(layer.field("model"), weight, layer.field("models"));
+    return l;
+}
+
+// "<model>[ + <material>][ && <align> <weight> <models>]": the part after && only for a mix or a lean, so one upright model reads as ever
 std::string placedName(const Entity& layer) {
     const std::string material = layer.field("material");
-    return layer.field("model") + (material.empty() ? "" : " + " + material);
+    std::string name = layer.field("model") + (material.empty() ? "" : " + " + material);
+    const Looks l = looksOf(layer);
+    if (l.models.size() > 1 || l.align > 0.0f) name += " && " + floatText(l.align) + " " + floatText(l.models[0].weight) + " " + scatterModelsText(l.models);
+    return name;
+}
+void parsePlacedName(const std::string& name, Looks& looks, std::string& material) {
+    const size_t mix = name.find(" && ");
+    const std::string head = name.substr(0, mix);
+    const size_t plus = head.find(" + ");
+    material = plus == std::string::npos ? "" : head.substr(plus + 3);
+    f32 weight = 1.0f;
+    std::string more;
+    looks.align = 0.0f;
+    if (mix != std::string::npos) {
+        std::istringstream in(name.substr(mix + 4));
+        in >> looks.align >> weight;
+        std::getline(in >> std::ws, more);
+    }
+    looks.models = scatterModels(head.substr(0, plus), weight, more);
 }
 TextFields placedFields(const char* kind, const std::string& material) {
     TextFields f = defaultFields(kind);
@@ -34,7 +69,7 @@ TextFields placedFields(const char* kind, const std::string& material) {
 // Everything that changes where things go
 std::string rulesKey(const Entity& e) {
     std::string key = e.field(kRulesField);
-    for (const char* f : {"density", "minScale", "maxScale", "randomYaw", "model", "material"}) key += "|" + e.field(f);
+    for (const char* f : {"density", "minScale", "maxScale", "randomYaw", "model", "modelWeight", "models", "align", "material"}) key += "|" + e.field(f);
     return key;
 }
 
@@ -186,10 +221,11 @@ bool App::placeRulesRun(u32 layerId, bool nothing) {
     PlaceRules rules;
     if (!parseRules(layer.field(kRulesField), rules)) return false;
     if (m_project.empty()) return failed(tr("Open a project first: what the rules place is saved in its assets."));
-    const std::string model = layer.field("model");
+    const Looks looks = looksOf(layer);
     if (!nothing) {
-        if (model.empty()) return failed(tr("Choose a model for this layer first (Fields)."));
-        if (const ModelEntry& m = m_assets.model(model); !m.ok) return failed(model + ": " + m.error);
+        if (looks.models[0].model.empty()) return failed(tr("Choose a model for this layer first (Models)."));
+        for (const ScatterModel& part : looks.models)
+            if (const ModelEntry& m = m_assets.model(part.model); !m.ok) return failed(part.model + ": " + m.error);
     }
     const bool objects = rules.output != PlaceRules::Output::Looks;
 
@@ -223,12 +259,17 @@ bool App::placeRulesRun(u32 layerId, bool nothing) {
     std::vector<ScatterInstance> setNow;
     std::vector<u8> setChanged;
     {
-        const size_t plus = rules.ranModel.find(" + ");
-        const std::string wasModel = rules.ranModel.substr(0, plus), wasMaterial = plus == std::string::npos ? "" : rules.ranModel.substr(plus + 3);
+        Looks was;
+        std::string wasMaterial;
+        parsePlacedName(rules.ranModel, was, wasMaterial);
+        const std::vector<ScatterGround> grounds = was.align > 0.0f ? scatterGrounds() : std::vector<ScatterGround>{};
+        const PlacedLean lean{grounds.data(), grounds.size(), was.align, rules.sink};
         const TextFields solid = placedFields(kKindSolid, wasMaterial), decoration = placedFields(kKindDecoration, wasMaterial);
         for (const u32 id : setIds) {
             ScatterInstance s;
-            setChanged.push_back(!placedInstance(m_scene, *m_scene.find(id), wasModel, solid, decoration, s));
+            const Entity& object = *m_scene.find(id);
+            const std::string& wasModel = was.models[scatterPick(was.models, worldTransform(m_scene, object).position)].model;
+            setChanged.push_back(!placedInstance(m_scene, object, wasModel, solid, decoration, s, lean));
             setNow.push_back(s);
         }
     }
@@ -275,8 +316,11 @@ bool App::placeRulesRun(u32 layerId, bool nothing) {
     if (objects) {
         const TextFields fields = placedFields(kind, layer.field("material"));
         std::vector<Entity> made;
+        const std::vector<ScatterGround> grounds = looks.align > 0.0f ? scatterGrounds() : std::vector<ScatterGround>{};
         for (size_t i = 0; i < update.add.size(); ++i) {
-            made.push_back(placedEntity(layer, rules, model, update.add[i], fields));
+            const ScatterInstance& at = update.add[i];
+            made.push_back(placedEntity(layer, rules, looks.models[scatterPick(looks.models, at.position)].model, at, fields,
+                                        scatterUp(grounds.data(), grounds.size(), at, looks.align)));
             made.back().id = ids[i];
         }
         createGroup(std::move(made));

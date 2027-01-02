@@ -307,6 +307,8 @@ const char* const kLightingDefines[kLightingModelCount] = {"LIGHTING_MODEL=0 -D 
 // case gets a shader without the rest. Plain: neither the frame (plainFrame) nor the mesh (GpuMesh::plain) needs more. PlainGi: the same plus
 // probe GI, whose frames had nothing but the normal shader before; made when GI is first used (buildGi). MToon: the mesh has a
 // kMaterialToon material (GpuMesh::toon). The Unlit model shades nothing, so it has neither
+// When a pipeline is built (mkrhi::PipelineDesc::later). What nearly every game draws is there when init returns; the large shaders follow while it loads
+enum Later : u32 { kLaterNormal = 1, kLaterLooks, kLaterPost, kLaterViews };
 enum Look : u32 { kLookPlain, kLookMToon, kLookPlainGi, kLookCount };
 constexpr u32 kLookModelCount = 2;
 const mkrhi::ShaderCode kLookPS[kLookCount][kLookModelCount] = {
@@ -1293,6 +1295,7 @@ struct Renderer::Impl {
         mkrhi::PipelineDesc d = forwardDesc[0];
         d.wireframe = true;
         d.cullBack = false;
+        d.later = kLaterViews;
         return d;
     }
     mkrhi::PipelineDesc overdrawDesc() const {
@@ -1300,6 +1303,7 @@ struct Renderer::Impl {
         d.additiveBlend = true;
         d.depthTest = false;
         d.cullBack = false;
+        d.later = kLaterViews;
         return d;
     }
 
@@ -1621,6 +1625,7 @@ bool Renderer::init(const RendererDesc& desc) {
                                 {"MATERIAL", mkrhi::VertexFormat::Uint16x2, 20}};
     forward.vertexStride = sizeof(GpuVertex);
     forward.target = mkrhi::Target::Scene;
+    forward.later = kLaterNormal;
     for (u32 i = 0; i < kLightingModelCount; ++i) {
         m->forwardDesc[i] = forward;
         m->forwardDesc[i].ps = kLightingPS[i];
@@ -1634,6 +1639,7 @@ bool Renderer::init(const RendererDesc& desc) {
     m->magicDesc = forward;
     m->magicDesc.ps = {g_ForwardMagicPS, sizeof(g_ForwardMagicPS)};
     m->magicDesc.cullBack = false;
+    m->magicDesc.later = kLaterLooks;
     m->magicDesc.premultipliedBlend = true;
     m->magicDesc.depthWrite = false;
     m->magic = m->device.createPipeline(m->magicDesc);
@@ -1657,6 +1663,7 @@ bool Renderer::init(const RendererDesc& desc) {
         m->forwardOverdraw = m->device.createPipeline(m->overdrawDesc());
 #if MKRENDER_DEBUG_VIEWS
         m->forwardDebugDesc = m->forwardDesc[0];
+        m->forwardDebugDesc.later = kLaterViews;
         m->forwardDebugDesc.ps = {g_ForwardDebugPS, sizeof(g_ForwardDebugPS)};
         m->forwardDebug = m->device.createPipeline(m->forwardDebugDesc);
 #endif
@@ -1703,6 +1710,7 @@ bool Renderer::init(const RendererDesc& desc) {
     shadow.vs = {g_ShadowVS, sizeof(g_ShadowVS)};
     shadow.ps = {g_ShadowPS, sizeof(g_ShadowPS)};
     shadow.target = mkrhi::Target::Shadow;
+    shadow.later = 0;
     shadow.cullBack = false; // double-sided: thin objects and open models cast shadows without gaps (normal offset prevents light leaks)
     m->shadowDesc = shadow;
     m->shadowPipeline = m->device.createPipeline(shadow);
@@ -1723,6 +1731,7 @@ bool Renderer::init(const RendererDesc& desc) {
                 for (u32 look = 0; look < kLookCount; ++look) {
                     mkrhi::PipelineDesc& d = m->forwardLookDesc[look][skin][two][i] = *base[skin][two];
                     d.ps = kLookPS[look][i];
+                    d.later = look == kLookPlain ? 0 : look == kLookPlainGi ? kLaterNormal : kLaterLooks;
                     if (look == kLookPlainGi) continue; // buildGi
                     m->forwardLook[look][skin][two][i] = m->device.createPipeline(d);
                 }
@@ -1770,6 +1779,7 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.depthWrite = false;
     ao.premultipliedBlend = false;
     ao.target = mkrhi::Target::Hdr;
+    ao.later = kLaterPost;
     ao.ps = {g_SsaoAoPS, sizeof(g_SsaoAoPS)};
     m->ssaoAoDesc = ao;
     ao.ps = {g_SsaoGtaoPS, sizeof(g_SsaoGtaoPS)};

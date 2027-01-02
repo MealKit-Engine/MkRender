@@ -28,6 +28,7 @@
 #include <vk_mem_alloc.h>
 
 #include <memory>
+#include <mutex>
 
 namespace mkrhi {
 
@@ -160,6 +161,9 @@ struct Device::Impl {
     VkFormat colorFormat(Target target) const;
     VkRenderPass pipelinePass(Target target, VkFormat color); // a render pass compatible with every pass the pipeline is used in
     detail::PipelineBatch batch;
+    detail::LaterPipelines<VkPipeline> later;
+    VkPipeline pipeline(size_t slot); // waits for one that is still being built
+    std::mutex renderPassMutex; // pipelines are built on other threads
     bool computeBound = false;         // the current pipeline is a compute one (push constants go to the compute stage)
 
     // GPU time: kQueriesPerFrame slots per frame

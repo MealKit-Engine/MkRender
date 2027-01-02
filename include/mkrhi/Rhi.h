@@ -182,6 +182,9 @@ struct PipelineDesc {
     bool depthTest = true; // Scene targets only
     bool depthWrite = true; // doesn't write even when depth testing (translucent particles)
     bool depthEqual = false; // also draws where the depth is the same (a see-through layer modeled right on a surface)
+    // Between beginPipelines and endPipelines: 0 = built when endPipelines returns; above that, built in the background afterwards, lower numbers first.
+    // The first draw that uses one waits until it is there. Drivers take seconds for a large shader they haven't seen before
+    u32 later = 0;
 };
 
 // Linux window for DeviceDesc::window, without Xlib or Wayland headers here. X11: the host's Display* and Window. A native Wayland window
@@ -373,8 +376,8 @@ public:
     Texture renderTargetTexture(RenderTarget target) const; // color (depth for depth-only targets, initial state ShaderRead)
     Pipeline createPipeline(const PipelineDesc& desc);
     Pipeline createComputePipeline(const ComputePipelineDesc& desc);
-    // Between the two, createPipeline and createComputePipeline only hand out handles; endPipelines builds them all on every core and returns when they are
-    // usable. The shader code must live until then. For the many pipelines of a start-up, outside a frame (WebGPU builds each one at once: the browser does it in the background)
+    // Between the two, createPipeline and createComputePipeline only hand out handles; endPipelines builds them on every core and returns when they are
+    // usable (PipelineDesc::later: goes on with those in the background). The shader code must live until then. For the many pipelines of a start-up, outside a frame (WebGPU builds each one at once: the browser does it in the background)
     void beginPipelines();
     void endPipelines();
     // Replaces the pipeline of the same handle with a new desc (shader hot reload). Waits for the GPU, so call only outside a frame

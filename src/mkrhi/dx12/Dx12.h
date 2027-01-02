@@ -155,6 +155,8 @@ struct Device::Impl {
     ComPtr<ID3D12PipelineState> buildComputePipeline(const ComputePipelineDesc& desc);
     DXGI_FORMAT colorFormat(Target target) const;
     detail::PipelineBatch batch;
+    detail::LaterPipelines<ComPtr<ID3D12PipelineState>> later;
+    ID3D12PipelineState* pipeline(size_t slot); // waits for one that is still being built
     bool computeBound = false;         // the current pipeline is a compute one (root constants go to the compute root)
 
     // GPU time: kQueriesPerFrame slots per frame, results collected into a persistently mapped readback buffer

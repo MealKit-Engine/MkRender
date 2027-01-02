@@ -1,0 +1,5 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name bc7enc_rdo (bc7enc, rgbcx)
+version b943862 (2026-07-30)
+license MIT
+source https://github.com/richgel999/bc7enc_rdo

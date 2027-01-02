@@ -1,0 +1,6 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name RenderDoc in-application API
+version 1.46
+license MIT
+source https://github.com/baldurk/renderdoc
+licenseFile renderdoc_app.h#comment=Baldur Karlsson

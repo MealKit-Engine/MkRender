@@ -31,7 +31,7 @@ constexpr u32 kBoundTextures = kBound2D + kBoundCubes + kBoundDepths;
 constexpr u32 kDirectBindings = kBoundTextures + 1; // + binding 4: the bound ids (uniform buffer)
 constexpr u32 kDirectPool = 31;     // index bits 23..19 for a direct slot (pools are 0..kPools-1)
 // Texture array pools: pool = format * kPoolClasses + size class (Bindless.hlsli g_pool*). Formats in poolFormat order
-constexpr u32 kPoolFormats = 5;     // Rgba8Unorm, Rgba8Srgb, Bc7Unorm, Bc7Srgb, Bc5Unorm
+constexpr u32 kPoolFormats = 5;     // Rgba8Unorm, Rgba8Srgb, Bc7Unorm or Astc4x4Unorm, Bc7Srgb or Astc4x4Srgb, Bc5Unorm
 constexpr u32 kPoolClasses = 2;
 constexpr u32 kPools = kPoolFormats * kPoolClasses;
 constexpr u32 kPoolClassLog2[kPoolClasses] = {9, 11}; // 512 and 2048 (Bindless.hlsli mkPoolSize)
@@ -103,6 +103,7 @@ struct Device::Impl {
         std::vector<u32> freeLayers; // below used, given back by destroyTexture
     };
     std::array<Pool, kAllPools> pools;
+    Format blocks = Format::R8Unorm; // the first block compressed format drawn. BC and ASTC share pools, so the other family is decoded
     wgpu::TextureView dummyCubeArrayView;
 
     // Upload ring: written on the CPU, sent with queue.WriteBuffer before the frame's submit (WebGPU has no persistent mapping)

@@ -141,6 +141,7 @@ void describeGpu(VkPhysicalDevice physical, GpuInfo& info) {
     VkPhysicalDeviceFeatures supported{};
     vkGetPhysicalDeviceFeatures(physical, &supported);
     info.bcTextures = supported.textureCompressionBC == VK_TRUE;
+    info.astcTextures = supported.textureCompressionASTC_LDR == VK_TRUE;
     info.adapter = p.deviceName;
     info.driverVersion = driver.driverInfo[0] ? driver.driverInfo : driver.driverName;
     info.vendorId = p.vendorID;
@@ -295,9 +296,6 @@ VkImageView createView(VkDevice device, VkImage image, VkFormat format, VkImageA
     return view;
 }
 
-// The format a texture is created with: BC7/BC5 become RGBA8 on GPUs without BC (decoded at load)
-Format storedFormat(Format f, bool bc) { return bc ? f : formatWithoutBc(f); }
-
 VkFormat toVk(Format f) {
     switch (f) {
     case Format::R8Unorm: return VK_FORMAT_R8_UNORM;
@@ -305,6 +303,8 @@ VkFormat toVk(Format f) {
     case Format::Bc7Unorm: return VK_FORMAT_BC7_UNORM_BLOCK;
     case Format::Bc7Srgb: return VK_FORMAT_BC7_SRGB_BLOCK;
     case Format::Bc5Unorm: return VK_FORMAT_BC5_UNORM_BLOCK;
+    case Format::Astc4x4Unorm: return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    case Format::Astc4x4Srgb: return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
     case Format::Rgb9e5: return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
     case Format::Rgba16Float: return VK_FORMAT_R16G16B16A16_SFLOAT;
     case Format::R32Float: return VK_FORMAT_R32_SFLOAT;
@@ -760,6 +760,7 @@ bool Device::init(const DeviceDesc& desc) {
     m->samplerAnisotropy = supported.samplerAnisotropy == VK_TRUE; // model texture sampler (no anisotropy if absent)
     features.features.samplerAnisotropy = supported.samplerAnisotropy;
     features.features.textureCompressionBC = supported.textureCompressionBC; // BC7/BC5 (all desktop GPUs; decoded at load without it)
+    features.features.textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR;
     features.features.shaderStorageImageArrayDynamicIndexing = VK_TRUE; // checked by missingFeatures
     features.features.shaderStorageImageReadWithoutFormat = VK_TRUE;
     features.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
@@ -1224,7 +1225,7 @@ Texture Device::createStorageTexture(u32 width, u32 height, Format format) {
     Impl::TextureEntry entry;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
-    ici.format = toVk(storedFormat(format, m->bcTextures));
+    ici.format = toVk(storedFormat(format, m->bcTextures, m->gpu.astcTextures));
     ici.extent = {width, height, 1};
     ici.mipLevels = 1;
     ici.arrayLayers = 1;
@@ -1274,7 +1275,7 @@ Texture Device::createTexture(u32 width, u32 height, Format format) {
     Impl::TextureEntry entry;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
-    ici.format = toVk(storedFormat(format, m->bcTextures));
+    ici.format = toVk(storedFormat(format, m->bcTextures, m->gpu.astcTextures));
     ici.extent = {width, height, 1};
     ici.mipLevels = 1;
     ici.arrayLayers = 1;
@@ -1446,9 +1447,9 @@ RenderTarget Device::createDepthTarget(u32 width, u32 height) {
 Texture Device::renderTargetTexture(RenderTarget target) const { return {target ? m->targets[target.id - 1].texture : 0}; }
 
 Texture Device::createTexture(const TextureInit& given) {
-    // No BC on this GPU: every face and mip decoded to RGBA8, packed in the same order (BcDecode.h)
+    // A block family this GPU lacks: every face and mip decoded to RGBA8, packed in the same order (BcDecode.h)
     std::vector<u8> decoded;
-    const TextureInit init = m->bcTextures ? given : textureWithoutBc(given, decoded);
+    const TextureInit init = textureForGpu(given, m->bcTextures, m->gpu.astcTextures, decoded);
     Impl::TextureEntry entry;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;

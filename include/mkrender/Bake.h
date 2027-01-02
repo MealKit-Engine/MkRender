@@ -11,7 +11,7 @@
 //   - sky HDRI (equirectangular linear rgb) -> sky cube, reflection cube with GGX mips (mip k = roughness k / (mips - 1)), 9 SH ambient coefficients
 //   - reflection probe (six rendered faces) -> reflection cube with the same mips, the .mkprobe file
 //   - .cube 3D LUT -> resampled grid for Renderer::createLut
-//   - texture mips and BC7/BC5 compression (MKBAKE_BC; bc7enc/rgbcx), the .mktex cache file
+//   - texture mips and BC7/BC5 compression (MKBAKE_BC; bc7enc/rgbcx) or ASTC (MKRHI_ASTC=ENCODE; astc-encoder), the .mktex cache file
 // Cube faces are +X -X +Y -Y +Z -Z (cubeDirection, DX12/Vulkan rules, left-handed y-up), cube texels RGB9E5, per face from mip 0.
 namespace mkrender {
 
@@ -68,7 +68,12 @@ struct CompressedTexture {
 };
 // RGBA8 mip chain down to 1x1 (2x2 box). srgb averages in linear; normal renormalizes
 void buildMips(const u8* rgba, u32 width, u32 height, bool srgb, bool normal, std::vector<std::vector<u8>>& mips);
-bool hasTextureCompression(); // false when built without MKBAKE_BC
+// What compressTexture makes: BC for graphics cards of PCs, ASTC 4x4 for phones and tablets (Color Astc4x4Srgb, Normal and Linear Astc4x4Unorm)
+enum class TextureBlocks : u8 { Bc, Astc };
+bool hasTextureCompression(TextureBlocks blocks = TextureBlocks::Bc); // false when built without MKBAKE_BC, or for ASTC without MKRHI_ASTC=ENCODE
+// For the whole process, and part of textureCacheName. A tool sets it before it makes textures for a phone (the start is Bc)
+void setTextureBlocks(TextureBlocks blocks);
+TextureBlocks textureBlocks();
 // Mips + BC7 (Color sRGB, Linear) or BC5 (Normal). False without MKBAKE_BC
 bool compressTexture(const u8* rgba, u32 width, u32 height, TextureUsage usage, CompressedTexture& out);
 // Cache file "MKTX": the name is the hash of the encoded image (PNG/JPEG bytes) with the usage and compression version

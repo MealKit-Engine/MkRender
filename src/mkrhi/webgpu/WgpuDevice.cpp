@@ -65,6 +65,8 @@ wgpu::TextureFormat toWgpu(Format f) {
     case Format::Bc7Unorm: return wgpu::TextureFormat::BC7RGBAUnorm;
     case Format::Bc7Srgb: return wgpu::TextureFormat::BC7RGBAUnormSrgb;
     case Format::Bc5Unorm: return wgpu::TextureFormat::BC5RGUnorm;
+    case Format::Astc4x4Unorm: return wgpu::TextureFormat::ASTC4x4Unorm;
+    case Format::Astc4x4Srgb: return wgpu::TextureFormat::ASTC4x4UnormSrgb;
     case Format::Rgb9e5: return wgpu::TextureFormat::RGB9E5Ufloat;
     case Format::Rgba16Float: return wgpu::TextureFormat::RGBA16Float;
     case Format::R32Float: return wgpu::TextureFormat::R32Float;
@@ -166,6 +168,7 @@ void describeGpu(const wgpu::Adapter& adapter, GpuInfo& info) {
     info.waveLaneCountMin = a.subgroupMinSize;
     info.waveLaneCountMax = a.subgroupMaxSize;
     info.bcTextures = adapter.HasFeature(wgpu::FeatureName::TextureCompressionBC);
+    info.astcTextures = adapter.HasFeature(wgpu::FeatureName::TextureCompressionASTC);
     const std::string missing = missingFeatures(adapter);
     info.unsupported = missing.empty() ? std::string() : info.adapter + " lacks " + missing + " (WebGPU)";
 }
@@ -532,6 +535,7 @@ bool Device::init(const DeviceDesc& desc) {
     std::vector<wgpu::FeatureName> features = {wgpu::FeatureName::RG11B10UfloatRenderable};
     if (gpu.bcTextures) features.push_back(wgpu::FeatureName::TextureCompressionBC);
     else MKRHI_INFO("No BC texture compression on this GPU: BC7/BC5 textures are decoded to RGBA8 at load");
+    if (gpu.astcTextures) features.push_back(wgpu::FeatureName::TextureCompressionASTC);
     if (m->float32Filterable) features.push_back(wgpu::FeatureName::Float32Filterable);
     if (m->timestamps) features.push_back(wgpu::FeatureName::TimestampQuery);
     wgpu::Limits limits;
@@ -946,8 +950,10 @@ int poolFormat(Format f) {
     switch (f) {
     case Format::Rgba8Unorm: return 0;
     case Format::Rgba8Srgb: return 1;
-    case Format::Bc7Unorm: return 2;
-    case Format::Bc7Srgb: return 3;
+    case Format::Bc7Unorm:
+    case Format::Astc4x4Unorm: return 2;
+    case Format::Bc7Srgb:
+    case Format::Astc4x4Srgb: return 3;
     case Format::Bc5Unorm: return 4;
     default: return -1;
     }
@@ -1035,7 +1041,7 @@ Texture Device::createTexture(u32 width, u32 height, Format format) {
     wgpu::TextureDescriptor td;
     td.dimension = wgpu::TextureDimension::e2D;
     td.size = {width, height, 1};
-    td.format = toWgpu(m->gpu.bcTextures ? format : formatWithoutBc(format));
+    td.format = toWgpu(storedFormat(format, m->gpu.bcTextures, m->gpu.astcTextures));
     td.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst; // WebGPU textures start zeroed
     entry.texture = m->device.CreateTexture(&td);
     entry.view = entry.texture.CreateView();
@@ -1047,7 +1053,8 @@ Texture Device::createTexture(u32 width, u32 height, Format format) {
 
 Texture Device::createTexture(const TextureInit& given) {
     std::vector<u8> decoded;
-    const TextureInit init = m->gpu.bcTextures ? given : textureWithoutBc(given, decoded);
+    if (!isBlockCompressed(m->blocks) && storedFormat(given.format, m->gpu.bcTextures, m->gpu.astcTextures) == given.format) m->blocks = given.format;
+    const TextureInit init = textureForGpu(given, m->gpu.bcTextures && !isAstc(m->blocks), m->gpu.astcTextures && !isBc(m->blocks), decoded);
     Impl::TextureEntry entry;
     entry.cube = init.cube;
     const u32 layers = init.cube ? 6u : 1u;

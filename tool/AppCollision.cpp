@@ -175,6 +175,7 @@ void App::drawModelImport(const std::string& model, const ModelEntry& entry) {
                 ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
                 for (const std::string& problem : from->problems) ImGui::TextUnformatted(problem.c_str());
                 ImGui::PopStyleColor();
+                if (!from->taken.empty()) ImGui::TextDisabled("%s", trf("Left out, the model has its own: %s", from->taken.c_str()).c_str());
                 ImGui::PopTextWrapPos();
             }
             ImGui::EndGroup();

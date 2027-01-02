@@ -481,6 +481,8 @@ struct Maker {
             note(Note::Hand, "license", trf("Its file doesn't let others use it or pass it on, and a game you share contains it. If you didn't make it, ask %s first.", author.c_str()));
         else if (facts.vrm.commercial == Allowed::No)
             note(Note::Hand, "license", trf("Its file doesn't allow commercial use: ask %s before you sell the game.", author.c_str()));
+        if (facts.vrm.violence == Allowed::No) note(Note::Info, "violence", trf("Its license doesn't allow violent scenes: ask %s first if your game has fighting.", author.c_str()));
+        if (facts.vrm.ownLicense) note(Note::Info, "terms", trf("It comes with terms of its own. Read them before you share the game: %s", facts.vrm.license.c_str()));
         if (facts.vrm.credit) note(Note::Info, "credit", trf("Name %s in your game: its license asks for it. An exported game's THIRD_PARTY_NOTICES.txt does.", author.c_str()));
     }
 };

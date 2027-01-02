@@ -74,6 +74,9 @@
 #include "g_ParticleLookVS.h"
 #include "g_ParticleGpuVS.h"
 #include "g_GpuParticlesCS.h"
+#ifndef MKRHI_BACKEND_WEBGPU
+#include "g_GpuParticlesGraphCS.h"
+#endif
 #include "g_DecalPS.h"
 #include "g_DecalVS.h"
 #include "g_SpritePS.h"
@@ -549,10 +552,10 @@ static_assert(sizeof(FogPush) == 64);
 // shaders/GpuParticles.hlsl GpuPush
 struct GpuPush {
     u32 ring = 0, frameOffset = 0, emitter = 0, state = 0;
-    u32 depthTexture = 0, pad[3] = {};
+    u32 depthTexture = 0, graph = 0, pad[2] = {};
     f32 viewport[4] = {};
 };
-constexpr u32 kGpuParticleBytes = 48;
+constexpr u32 kGpuParticleBytes = 48, kGpuGraphBytes = 32; // GpuParticles.hlsli kGpuState, kGpuGraphState
 constexpr u32 kFogAtlasWidth = 160 * 8, kFogAtlasHeight = 90 * 4;
 
 // shaders/ProbeGi.hlsl GiPush (push constants, 28 bytes). The probe volume is a fixed 8 x 4 x 8 grid of ambient cubes (6 float4 each), refreshed from 32 x 32 face renders
@@ -815,11 +818,12 @@ struct Renderer::Impl {
     struct GpuParticleBuffer {
         mkrhi::Buffer state;
         u32 capacity = 0;
+        bool graph = false; // with room for what a graph needs
         u64 stepped = 0; // gpuFrame of its last step
     };
     std::vector<GpuParticleBuffer> gpuParticles; // id - 1; a destroyed one has capacity 0
     u32 gpuParticlesAlive = 0;
-    mkrhi::Pipeline gpuParticlesCs;
+    mkrhi::Pipeline gpuParticlesCs, gpuParticlesGraphCs; // the second: with the first buffer for a graph
     std::vector<ParticleLook> lookScratch; // plain particles in the overdraw view
     mkrhi::Pipeline particles; // shaders/Particle.hlsl (after opaque 3D, no depth writes)
     mkrhi::PipelineDesc particleDesc;
@@ -4984,11 +4988,16 @@ bool Renderer::gpuParticlesSupported() const { // before the first frame there i
     return m && std::string_view(mkrhi::backendName()) != "webgpu" && (!m->mainChain.scene || softParticlesSupported());
 }
 
-u32 Renderer::createGpuParticles(u32 capacity) {
+u32 Renderer::createGpuParticles(u32 capacity, bool graph) {
     if (!gpuParticlesSupported() || !capacity || !m->buildGpuLooks()) return 0;
+#ifndef MKRHI_BACKEND_WEBGPU
+    if (graph && !m->gpuParticlesGraphCs) m->gpuParticlesGraphCs = m->device.createComputePipeline({{g_GpuParticlesGraphCS, sizeof(g_GpuParticlesGraphCS)}});
+#endif
+    if (graph && !m->gpuParticlesGraphCs) return 0;
     Impl::GpuParticleBuffer b;
     b.capacity = std::min(capacity, kMaxGpuParticles);
-    b.state = m->device.createStorageBuffer(static_cast<u64>(b.capacity) * kGpuParticleBytes); // zeros: every slot empty
+    b.graph = graph;
+    b.state = m->device.createStorageBuffer(static_cast<u64>(b.capacity) * (kGpuParticleBytes + (graph ? kGpuGraphBytes : 0))); // zeros: every slot empty
     if (!b.state) return 0;
     ++m->gpuParticlesAlive;
     for (size_t i = 0; i < m->gpuParticles.size(); ++i)
@@ -5014,7 +5023,8 @@ void Renderer::drawGpuParticles(const GpuParticlesDraw* draws, u32 count) {
         const Impl::GpuParticleBuffer* buffer;
         const GpuParticlesDraw* draw;
         u32 offset;
-        bool step;
+        bool step, graphed;
+        u32 graph; // in the ring
     };
     std::vector<Ready> ready;
     const u32 depth = m->device.depthTextureIndex(m->depthTarget);
@@ -5028,13 +5038,23 @@ void Renderer::drawGpuParticles(const GpuParticlesDraw* draws, u32 count) {
             m->warnOverflow(sizeof(GpuParticles));
             break;
         }
+        u64 graph = 0;
+        if (const u64 bytes = d.graph.size() * sizeof(u32); b.graph && bytes) {
+            if (u8* to = m->device.allocUpload(bytes, kRingAlignment, &graph)) std::memcpy(to, d.graph.data(), bytes);
+            else {
+                m->warnOverflow(bytes);
+                break;
+            }
+        }
+        const bool graphed = b.graph && !d.graph.empty();
         GpuParticles e = d.emitter;
+        if (!graphed) e.state &= ~kGpuParticlesGraphLook;
         e.capacity = b.capacity;
         e.births = std::min(e.births, b.capacity);
         std::memcpy(cpu, &e, sizeof(e));
-        const bool step = b.stepped != m->gpuFrame && (e.dt > 0.0f || e.births || (e.state & kGpuParticlesReset)); // the second view draws what the first one moved
+        const bool step = b.stepped != m->gpuFrame && (e.dt > 0.0f || e.births || graphed || (e.state & kGpuParticlesReset)); // the second view draws what the first one moved. A graph's look can change without time
         b.stepped = m->gpuFrame;
-        ready.push_back({&b, &d, static_cast<u32>(offset), step});
+        ready.push_back({&b, &d, static_cast<u32>(offset), step, graphed, static_cast<u32>(graph)});
     }
     if (ready.empty()) return;
     mkrhi::CommandList& cmd = m->device.cmd();
@@ -5044,13 +5064,14 @@ void Renderer::drawGpuParticles(const GpuParticlesDraw* draws, u32 count) {
     for (const Ready& r : ready) {
         if (!r.step) continue;
         cmd.bufferBarrier(r.buffer->state, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
-        cmd.setPipeline(m->gpuParticlesCs);
+        cmd.setPipeline(r.graphed ? m->gpuParticlesGraphCs : m->gpuParticlesCs);
         GpuPush push;
         push.ring = m->device.uploadBufferIndex();
         push.frameOffset = static_cast<u32>(m->frameOffset);
         push.emitter = r.offset;
         push.state = m->device.storageBufferIndex(r.buffer->state);
         push.depthTexture = depth;
+        push.graph = r.graph;
         std::copy(m->depthViewport, m->depthViewport + 4, push.viewport);
         cmd.pushConstants(&push, sizeof(push));
         cmd.dispatch((r.buffer->capacity + 63) / 64, 1, 1);

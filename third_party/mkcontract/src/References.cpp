@@ -91,7 +91,7 @@ bool fixedName(std::string_view asset) {
 
 // What isn't text, or only numbers
 bool binaryName(const std::string& name) {
-    return endsWithAny(lower(name), {".glb", ".bin", ".png", ".jpg", ".jpeg", ".tga", ".dds", ".ktx", ".ktx2", ".hdr", ".exr", ".wav", ".ogg", ".mp3", ".flac", ".opus", ".ttf", ".otf", ".ttc",
+    return endsWithAny(lower(name), {".glb", ".vrm", ".bin", ".png", ".jpg", ".jpeg", ".tga", ".dds", ".ktx", ".ktx2", ".hdr", ".exr", ".wav", ".ogg", ".mp3", ".flac", ".opus", ".ttf", ".otf", ".ttc",
                                      ".mkprobe", ".scatter", ".cube", ".efk", ".efkefc", ".sofa", ".wasm", ".rec", ".blend", ".psd", ".kra", ".zip", ".7z", ".exe", ".dll", ".so", ".mp4", ".webm"});
 }
 bool codeName(const std::string& name) { return endsWithAny(name, {".cpp", ".h", ".hpp", ".inl", ".cc", ".c"}); }
@@ -157,6 +157,8 @@ bool readText(const std::string& project, const std::string& path, std::string& 
     if (ec || size > kLargestText || !readFile(full, out)) return false;
     return std::memchr(out.data(), 0, std::min<size_t>(out.size(), 4096)) == nullptr;
 }
+
+bool isGlb(std::string_view lowered) { return endsWith(lowered, ".glb") || endsWith(lowered, ".vrm"); }
 
 // The JSON part of a .glb
 bool readGlb(const std::string& path, std::string& json) {
@@ -338,9 +340,9 @@ void findNames(const std::string& file, std::string_view text, const Targets& ta
         }
         return;
     }
-    const bool fx = endsWith(file, ".fx"), feedback = endsWith(file, ".feedback"), ui = endsWith(file, ".ui");
+    const bool fx = endsWith(file, ".fx"), feedback = endsWith(file, ".feedback"), ui = endsWith(file, ".ui"), cutscene = endsWith(file, ".cutscene");
     const bool values = endsWithAny(file, {".table", ".tuning", ".scene", ".prefab"});
-    if (file == "mealkit.project" || fx || feedback || ui || values)
+    if (file == "mealkit.project" || fx || feedback || ui || cutscene || values)
         eachLine(text, [&](const Line& line) {
             const Words words(line);
             const auto& w = words.list;
@@ -353,6 +355,8 @@ void findNames(const std::string& file, std::string_view text, const Targets& ta
                 else if (key == "shader") add("particle shader", w[1].first, w[1].second);
             } else if (feedback) {
                 if (key == "effect") add("effect", w[1].first, w[1].second);
+            } else if (cutscene) { // "effect 2 spark for 3 at Mina"
+                if (key == "effect" && w.size() > 2) add("effect", w[2].first, w[2].second);
             } else if (ui) { // "font Name", also inside the line of a text style
                 for (size_t i = 0; i + 1 < w.size(); ++i)
                     if (w[i].second == "font")
@@ -499,7 +503,7 @@ void search(const std::string& project, const std::vector<ProjectFile>& files, c
     std::string text;
     for (const ProjectFile& f : files) {
         std::vector<Hit> hits;
-        if (endsWith(lower(f.asset), ".glb")) {
+        if (isGlb(lower(f.asset))) {
             if (readGlb(joinPath(project, f.path), text)) with.gltf(f.asset, text, hits);
         } else if (!binaryName(f.path) && readText(project, f.path, text)) hits = with.text(f, text);
         if (!hits.empty()) use(f, text, hits);
@@ -507,14 +511,14 @@ void search(const std::string& project, const std::vector<ProjectFile>& files, c
 }
 
 void addUses(const ProjectFile& file, const std::string& text, const std::vector<Hit>& hits, std::vector<AssetUse>& out) {
-    const bool glb = endsWith(lower(file.path), ".glb");
+    const bool glb = isGlb(lower(file.path));
     size_t at = 0;
     int line = 1;
     for (const Hit& h : hits) {
         AssetUse use{h.kind, file.path, 0, {}, h.asset, {}};
         if (glb) {
             use.text = text.substr(h.at, h.size);
-            use.byHand = "a .glb is exported: change the name in Blender and export it again";
+            use.byHand = "a .glb or .vrm is exported: change the name in Blender and export it again";
         } else {
             line += static_cast<int>(std::count(text.begin() + static_cast<std::ptrdiff_t>(at), text.begin() + static_cast<std::ptrdiff_t>(h.at), '\n'));
             at = h.at;
@@ -845,7 +849,7 @@ AssetRename planRename(const std::string& project, const std::string& fromName, 
 
     // A model's or a picture's import settings, "<file>.import", go with it
     for (const auto& [a, next] : std::map<std::string, std::string>(moves)) {
-        const bool imported = endsWith(a, ".glb") || endsWith(a, ".gltf") || endsWith(a, ".png") || endsWith(a, ".jpg") || endsWith(a, ".jpeg");
+        const bool imported = isGlb(a) || endsWith(a, ".gltf") || endsWith(a, ".png") || endsWith(a, ".jpg") || endsWith(a, ".jpeg");
         if (!imported || !pathExists(joinPath(project, std::string(kAssets) + a + ".import"))) continue;
         if (pathExists(joinPath(project, std::string(kAssets) + next + ".import")) && !moves.count(next + ".import") &&
             !samePlace(pathOf(project) / "assets" / pathOf(a), pathOf(project) / "assets" / pathOf(next)))

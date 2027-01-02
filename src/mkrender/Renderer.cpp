@@ -929,6 +929,7 @@ struct Renderer::Impl {
         u32 cube; // cube index | mip count << 24 (the probe table's value)
     };
     std::vector<ProbePick> frameProbes;    // reflection probes in this frame's table (drawInstances picks the nearest per instance)
+    std::vector<ProbePick> savedProbes;    // beginView: frameProbes of the main view (as savedLights)
     u32 lightsPerObject = 4;
     // Forward+ (setForwardPlus): the compute pass writes per-cluster light lists into clusterBuffer before the main scene pass
     ForwardPlusSettings forwardPlus;
@@ -1070,6 +1071,36 @@ struct Renderer::Impl {
         u64 frameOffset = 0; // frame constants with only viewProj changed (vertex shader of the shadow pass)
     };
     std::vector<LocalShadow> localShadows; // this frame's
+    // A light and a shadow tile as the shaders read them
+    struct LightGpu {
+        f32 position[3];
+        f32 range;
+        f32 color[3];
+        u32 cookie;
+        f32 direction[3];
+        u32 cone; // cos(outer), cos(inner) as two 16-bit unorm values (0 = point light)
+        u32 shadow; // first tile of the light in the local shadow table (a point light uses six), 0xFFFFFFFF = no shadow
+        f32 shadowSize; // light radius in meters for soft shadow edges (0 = fixed filter)
+        u32 pad[2];
+    };
+    static_assert(sizeof(LightGpu) == 64);
+    struct LocalShadowGpu {
+        f32 viewProj[16];
+        f32 rect[4]; // atlas uv offset x, y, size x, y
+        f32 params[4]; // texel world size per meter, near plane, tile size in texels, far plane
+    };
+    static_assert(sizeof(LocalShadowGpu) == 96);
+    // Scratch of the per frame work, kept so that a frame allocates nothing
+    std::vector<u32> lightSlots;           // per frameLights: the first local shadow tile
+    std::vector<LightGpu> lightTable;
+    std::vector<LocalShadowGpu> localShadowTable;
+    struct ShadowCandidate {
+        f32 distance;
+        u32 light;
+    };
+    std::vector<ShadowCandidate> shadowCandidates;
+    std::vector<u32> shadowPalettes;       // drawShadows: ring offset per character
+    std::vector<PointLight> savedLights;   // beginView: the main view's, while other views write their constants
     mkrhi::RenderTarget localTarget;
     u32 localTargetSize = 0, localTargetSlots = 0;
     void planLocalShadows(const FrameParams& p, std::vector<u32>& slotOf);
@@ -2473,13 +2504,13 @@ void Renderer::beginView(const FrameParams& p) {
         rp.cameraForward.y = -p.cameraForward.y;
         rp.ripples = nullptr;
         rp.rippleCount = 0;
-        const std::vector<PointLight> frameLights = m->frameLights;
-        const auto frameProbes = m->frameProbes;
+        m->savedLights.swap(m->frameLights); // the main view's picks, back after the other views' constants
+        m->savedProbes.swap(m->frameProbes);
         m->reflectionClip = true;
         m->writeFrameConstants(rp, &m->reflectionFrameOffset, false);
         m->reflectionClip = false;
-        m->frameLights = frameLights;
-        m->frameProbes = frameProbes;
+        m->frameLights.swap(m->savedLights);
+        m->frameProbes.swap(m->savedProbes);
         m->reflectionViewProj = rp.viewProj;
     }
     m->sceneTextures = m->lastFrameTextures;
@@ -2489,8 +2520,8 @@ void Renderer::beginView(const FrameParams& p) {
         sp.lightCount = 0;
         sp.probes = nullptr;
         sp.probeCount = 0;
-        const std::vector<PointLight> frameLights = m->frameLights;
-        const auto frameProbes = m->frameProbes;
+        m->savedLights.swap(m->frameLights); // the main view's picks, back after the other views' constants
+        m->savedProbes.swap(m->frameProbes);
         for (u32 c = 0; c < m->shadowCascades; ++c) {
             sp.viewProj = m->shadowViewProj[c];
             m->writeFrameConstants(sp, &m->shadowFrameOffsets[c], false);
@@ -2499,8 +2530,8 @@ void Renderer::beginView(const FrameParams& p) {
             sp.viewProj = ls.viewProj;
             m->writeFrameConstants(sp, &ls.frameOffset, false);
         }
-        m->frameLights = frameLights;
-        m->frameProbes = frameProbes;
+        m->frameLights.swap(m->savedLights);
+        m->frameProbes.swap(m->savedProbes);
     }
     m->shadowPending = m->shadowCascades != 0 || !m->localShadows.empty();
     m->sceneBound = false;
@@ -3370,7 +3401,8 @@ void Renderer::drawShadows(const DrawList& list) {
     const auto& buckets = list.buckets();
     const size_t meshCount = std::min(buckets.size(), m->meshes.size());
     const auto boundsOf = [&](size_t mesh) { return m->meshes[mesh].bounds; };
-    std::vector<u32> palettes(list.skinned().size(), ~0u); // ring offset per character, uploaded for the first tile that draws it
+    std::vector<u32>& palettes = m->shadowPalettes; // ring offset per character, uploaded for the first tile that draws it
+    palettes.assign(list.skinned().size(), ~0u);
     const auto drawCasters = [&](const Frustum& frustum, u64 frameOffset, u32 view) { // view: of the cullViews call before
         gatherVisible(buckets, meshCount, view, m->shadowCull);
         for (size_t mesh = 0; mesh < meshCount; ++mesh) {
@@ -3510,11 +3542,8 @@ void Renderer::Impl::planLocalShadows(const FrameParams& p, std::vector<u32>& sl
     const u32 budget = std::min(shadowSettings.localSlots, kMaxLocalShadowSlots);
     const bool viewNeedsShadow = debugView == DebugView::None || debugView == DebugView::SunOnly;
     if (!budget || !viewNeedsShadow || !shadowPipeline) return;
-    struct Candidate {
-        f32 distance;
-        u32 light;
-    };
-    std::vector<Candidate> candidates;
+    std::vector<ShadowCandidate>& candidates = shadowCandidates;
+    candidates.clear();
     const Frustum frustum = Frustum::fromViewProj(p.viewProj);
     for (u32 i = 0; i < frameLights.size(); ++i) {
         const PointLight& l = frameLights[i];
@@ -3522,10 +3551,10 @@ void Renderer::Impl::planLocalShadows(const FrameParams& p, std::vector<u32>& sl
         candidates.push_back({length(l.position - p.cameraPos), i});
     }
     if (candidates.empty()) return;
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
+    std::sort(candidates.begin(), candidates.end(), [](const ShadowCandidate& a, const ShadowCandidate& b) { return a.distance < b.distance; });
     const u32 size = std::clamp<u32>(shadowSettings.localSize, 128, 2048);
     u32 used = 0;
-    for (const Candidate& c : candidates) {
+    for (const ShadowCandidate& c : candidates) {
         const PointLight& l = frameLights[c.light];
         const bool spot = l.outerAngle > 0.0f;
         const u32 need = spot ? 1u : 6u;
@@ -3734,22 +3763,11 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         if (l.areaWidth > 0.0f && l.areaHeight > 0.0f) l.range += 0.5f * std::sqrt(l.areaWidth * l.areaWidth + l.areaHeight * l.areaHeight);
     bool lightsDropped = false; // no room in the upload ring for the light table
     if (!frameLights.empty()) {
-        struct LightGpu {
-            f32 position[3];
-            f32 range;
-            f32 color[3];
-            u32 cookie;
-            f32 direction[3];
-            u32 cone; // cos(outer), cos(inner) as two 16-bit unorm values (0 = point light)
-            u32 shadow; // first tile of the light in the local shadow table (a point light uses six), 0xFFFFFFFF = no shadow
-            f32 shadowSize; // light radius in meters for soft shadow edges (0 = fixed filter)
-            u32 pad[2];
-        };
-        static_assert(sizeof(LightGpu) == 64);
-        std::vector<u32> slotOf(frameLights.size(), 0xFFFFFFFFu);
+        std::vector<u32>& slotOf = lightSlots;
+        slotOf.assign(frameLights.size(), 0xFFFFFFFFu);
         if (mainView && withShadows) planLocalShadows(p, slotOf);
-        std::vector<LightGpu> table;
-        table.reserve(frameLights.size());
+        std::vector<LightGpu>& table = lightTable;
+        table.clear();
         u32 lightIndex = 0;
         for (const PointLight& l : frameLights)
         {
@@ -3781,14 +3799,9 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
             fc.lights[0] = static_cast<u32>(tableOffset);
             fc.lights[1] = static_cast<u32>(table.size());
             if (!localShadows.empty()) { // the shadow table: per tile the light space matrix, the atlas rectangle (uv) and the texel size
-                struct LocalShadowGpu {
-                    f32 viewProj[16];
-                    f32 rect[4]; // atlas uv offset x, y, size x, y
-                    f32 params[4]; // texel world size per meter, near plane, tile size in texels, far plane
-                };
-                static_assert(sizeof(LocalShadowGpu) == 96);
                 const u32 rows = (localTargetSlots + 3) / 4;
-                std::vector<LocalShadowGpu> shadowTable(localShadows.size());
+                std::vector<LocalShadowGpu>& shadowTable = localShadowTable;
+                shadowTable.assign(localShadows.size(), {});
                 for (size_t i = 0; i < localShadows.size(); ++i) {
                     const LocalShadow& ls = localShadows[i];
                     LocalShadowGpu& g = shadowTable[i];

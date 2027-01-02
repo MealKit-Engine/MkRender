@@ -39,6 +39,7 @@ void App::finishImport(bool keepBoth) {
     if (ext == ".glb" || ext == ".gltf" || ext == ".vrm") m_lookModel = plan.main;
     m_shell.dock.show("Assets");
     if (next.place && (ext == ".glb" || ext == ".gltf" || ext == ".vrm" || ext == ".png" || ext == ".prefab")) placeAsset(plan.main, next.at);
+    if ((ext == ".glb" || ext == ".gltf" || ext == ".vrm") && !m_project.empty() && characterModel(plan.main)) openCharacter(plan.main);
 }
 
 // Every frame: the dialog's answer, then one file at a time; a name that is taken is asked about

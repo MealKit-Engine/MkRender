@@ -24,7 +24,7 @@ else()
     target_compile_options(mkrender_meshopt PRIVATE -w)
 endif()
 
-add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppProblems.cpp AppCompare.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp Vrm.h Vrm.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Retarget.h Retarget.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp AssetTrash.h AssetTrash.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp AnimFile.h AnimFile.cpp AppAnim.cpp AppAnimGraph.cpp AppEffects.cpp AppProject.cpp AppShaderCost.cpp SceneMerge.h SceneMerge.cpp AppDiff.cpp RenderDoc.h RenderDoc.cpp CameraClip.h CameraClip.cpp CameraKeys.h CameraKeys.cpp TerrainTools.h TerrainTools.cpp AppTerrain.cpp CollisionShape.h CollisionShape.cpp NavMeshFile.h NavMeshFile.cpp AppNavMesh.cpp ImportSettings.h ImportSettings.cpp AssetImport.h AssetImport.cpp AppImport.cpp AppToolbar.cpp AppHierarchy.cpp AppFields.cpp AppCollision.cpp Strings.h ${imguizmo})
+add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppProblems.cpp AppCompare.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp Vrm.h Vrm.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Retarget.h Retarget.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp AssetTrash.h AssetTrash.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp AnimFile.h AnimFile.cpp AppAnim.cpp AppAnimGraph.cpp AppEffects.cpp AppProject.cpp AppShaderCost.cpp SceneMerge.h SceneMerge.cpp AppDiff.cpp RenderDoc.h RenderDoc.cpp CameraClip.h CameraClip.cpp CameraKeys.h CameraKeys.cpp TerrainTools.h TerrainTools.cpp AppTerrain.cpp CollisionShape.h CollisionShape.cpp NavMeshFile.h NavMeshFile.cpp AppNavMesh.cpp ImportSettings.h ImportSettings.cpp AssetImport.h AssetImport.cpp AppImport.cpp CharacterSetup.h CharacterSetup.cpp AppCharacter.cpp AppToolbar.cpp AppHierarchy.cpp AppFields.cpp AppCollision.cpp Strings.h ${imguizmo})
 # Measuring and capture
 target_sources(MkRender PRIVATE Measure.h Measure.cpp AppCapture.cpp)
 # Copies of a model or prefab along a path
@@ -234,6 +234,19 @@ if(MKRENDER_BUILD_TESTS)
         target_compile_options(mkrender_model_test PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME mkrender_model_test COMMAND mkrender_model_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    # Making a dropped-in model a character of the game (tests/CharacterSetupTest.cpp)
+    add_executable(mkrender_character_test ../tests/CharacterSetupTest.cpp CharacterSetup.cpp AnimFile.cpp ImportSettings.cpp Lights.cpp SceneFile.cpp MaterialFile.cpp Model.cpp Vrm.cpp Anim.cpp Retarget.cpp)
+    target_include_directories(mkrender_character_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(mkrender_character_test SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/cgltf ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/stb)
+    target_link_libraries(mkrender_character_test PRIVATE mkrender mkcontract mkkit_strings)
+    if(MSVC)
+        target_compile_options(mkrender_character_test PRIVATE /W4 /permissive- /utf-8)
+        target_compile_definitions(mkrender_character_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(mkrender_character_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME mkrender_character_test COMMAND mkrender_character_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # The Material Library's list and search (tests/MaterialLibraryTest.cpp)
     add_executable(mkrender_materiallibrary_test ../tests/MaterialLibraryTest.cpp MaterialLibrary.cpp MaterialFile.cpp Model.cpp Vrm.cpp Anim.cpp Retarget.cpp ImportSettings.cpp)

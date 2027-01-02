@@ -60,7 +60,7 @@ bool importable(const std::string& file) {
 
 std::string homeFolder(const std::string& file) {
     const std::string e = extensionOf(file);
-    return e == ".png" ? "textures" : e == ".hdr" ? "sky" : e == ".cube" ? "lut" : e == ".prefab" ? "prefabs" : "models";
+    return e == ".png" ? "textures" : e == ".hdr" ? "textures" : e == ".cube" ? "lut" : e == ".prefab" ? "prefabs" : "models";
 }
 
 Plan plan(const std::string& file, const std::string& assetsDir, const std::string& folder, bool keepBoth) {
@@ -114,6 +114,19 @@ Plan plan(const std::string& file, const std::string& assetsDir, const std::stri
             continue;
         }
         std::string to = utf8Of(relative);
+        const std::string extensionNamed = extensionOf(to);
+        const bool picture = extensionNamed == ".png" || extensionNamed == ".jpg" || extensionNamed == ".jpeg" || extensionNamed == ".ktx2" || extensionNamed == ".dds";
+        // models/ takes no pictures (the project layout check refuses them): a .gltf's go to textures/<the model's folder>/<name>/
+        if (picture && extension == ".gltf" && (into == "models" || into.starts_with("models/"))) {
+            fs::path keep = pathOf(to);
+            if (relative.is_absolute() || (!relative.empty() && *relative.begin() == "..")) keep = relative.filename();
+            if (keep.begin() != keep.end() && *keep.begin() == "textures" && keep.has_parent_path()) keep = keep.lexically_relative("textures");
+            const std::string at = "textures" + into.substr(6) + "/" + utf8Of(source.stem()) + "/" + utf8Of(keep);
+            const std::string old = "\"" + uri + "\"", now = "\"" + utf8Of(pathOf(at).lexically_relative(pathOf(into))) + "\"";
+            for (size_t found = text.find(old); found != std::string::npos; found = text.find(old, found + now.size())) text.replace(found, old.size(), now);
+            add(from, at, content);
+            continue;
+        }
         // A path that leaves the model's folder: the file comes beside the model, and the model names it there
         if (relative.is_absolute() || (!relative.empty() && *relative.begin() == "..")) {
             to = utf8Of(relative.filename());

@@ -94,7 +94,8 @@ struct AnimationFile {
     f32 scale = 1.0f; // its own import scale, already in the lengths above
     bool turned = false; // a VRM 1.0 avatar: its clips look the other way, as written in the file
 };
-// turned: the model is a VRM 1.0, which loading turned half around (ModelData::turned). Returns the clips taken; bones: how many of the file's joints
+// turned: the model is a VRM 1.0, which loading turned half around (ModelData::turned). A clip whose name the model has is left out, which is no problem. Returns
+// the clips taken; bones: how many of the file's joints
 // have one here
 u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, std::vector<AnimationClip>& clips, std::vector<std::string>& problems,
                bool turned = false, u32* bones = nullptr);

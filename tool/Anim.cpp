@@ -269,10 +269,7 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
         if (bones) *bones = static_cast<u32>(pairs.size());
         for (const AnimationClip& c : file.clips) {
             if (c.poses.empty()) continue;
-            if (findClip(clips, c.name)) {
-                problems.push_back(trf("clip '%s' is left out: the model has one of that name", c.name.c_str()));
-                continue;
-            }
+            if (findClip(clips, c.name)) continue;
             AnimationClip made, clip;
             std::vector<i16> moved;
             retargetClip(file.skeleton, c, skeleton, pairs, made, moved);
@@ -322,10 +319,7 @@ u32 shareClips(const AnimationFile& file, const Skeleton& skeleton, f32 scale, s
     size_t compared = 0, longer = 0;
     for (const AnimationClip& c : file.clips) {
         if (c.poses.empty()) continue;
-        if (findClip(clips, c.name)) {
-            problems.push_back(trf("clip '%s' is left out: the model has one of that name", c.name.c_str()));
-            continue;
-        }
+        if (findClip(clips, c.name)) continue;
         AnimationClip clip;
         clip.name = c.name;
         clip.frames = c.frames;

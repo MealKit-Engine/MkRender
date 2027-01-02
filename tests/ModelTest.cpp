@@ -287,14 +287,14 @@ int main() {
         << R"({"asset":{"version":"2.0"},"buffers":[{"uri":"../up.bin","byteLength":1}],"images":[{"uri":"tex/a.png"},{"uri":"gone.png"}]})";
     const std::string source = (outside / "t.gltf").string(), root = assets.string();
     in::Plan plan = in::plan(source, root, "models");
-    CHECK(plan.main == "models/t.gltf" && plan.copies.size() == 3 && !plan.clash && plan.missing.size() == 1);
+    CHECK(plan.asset == "models/t.gltf" && plan.copies.size() == 3 && !plan.clash && plan.missing.size() == 1);
     CHECK(in::apply(plan, root).empty());
     CHECK(std::filesystem::exists(assets / "models" / "tex" / "a.png") && std::filesystem::exists(assets / "models" / "up.bin"));
     CHECK(!plan.text.empty() && !in::plan(source, root, "models").clash); // the same again: nothing to ask
     std::ofstream(outside / "tex" / "a.png", std::ios::binary) << "changed";
     CHECK(in::plan(source, root, "models").clash);
     plan = in::plan(source, root, "models", true);
-    CHECK(plan.main == "models/t_2/t.gltf" && !plan.clash);
+    CHECK(plan.asset == "models/t_2/t.gltf" && !plan.clash);
     CHECK(in::importable("x.GLB") && !in::importable("x.scene") && in::homeFolder("x.png") == "textures");
 
     std::filesystem::remove_all(folder);

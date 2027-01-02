@@ -338,6 +338,8 @@ ModelEntry& Assets::loaded(const std::string& path) {
             from.pairs = pairBones(clips.skeleton, entry.skeleton);
             for (const Skeleton::Joint& j : clips.skeleton.joints) from.joints.push_back(j.name);
             from.same = from.pairs.empty() || sameRig(clips.skeleton, entry.skeleton, from.pairs, settings.scale / clips.scale);
+            for (const AnimationClip& c : clips.clips)
+                if (findClip(entry.clips, c.name)) from.taken += (from.taken.empty() ? "" : ", ") + c.name;
             from.clips = shareClips(clips, entry.skeleton, settings.scale, entry.clips, problems, data.turned, &from.bones);
         }
         else problems.push_back(error);

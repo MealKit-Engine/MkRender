@@ -98,7 +98,7 @@ Plan plan(const std::string& file, const std::string& assetsDir, const std::stri
             p.clash |= differs(assets / pathOf(to + kImportSuffix), settings);
         }
     };
-    p.main = in(stem + suffix);
+    p.asset = in(stem + suffix);
 
     std::string text = bytes;
     std::vector<std::pair<fs::path, std::string>> others;
@@ -127,7 +127,7 @@ Plan plan(const std::string& file, const std::string& assetsDir, const std::stri
     }
     std::vector<Copy> rest = std::move(p.copies);
     p.copies.clear();
-    add(source, p.main, text);
+    add(source, p.asset, text);
     p.copies.insert(p.copies.end(), rest.begin(), rest.end());
     if (text != bytes) p.text = std::move(text);
     return p;
@@ -139,7 +139,7 @@ std::string apply(const Plan& plan, const std::string& assetsDir) {
         const fs::path to = pathOf(assetsDir) / pathOf(c.to);
         std::error_code ec;
         fs::create_directories(to.parent_path(), ec);
-        if (c.to == plan.main && !plan.text.empty()) {
+        if (c.to == plan.asset && !plan.text.empty()) {
             std::ofstream out(to, std::ios::binary | std::ios::trunc);
             if (!out.write(plan.text.data(), static_cast<std::streamsize>(plan.text.size()))) return trf("cannot write %s", utf8Of(to).c_str());
             continue;

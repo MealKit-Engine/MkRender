@@ -53,6 +53,7 @@ struct ModelEntry {
         u32 clips = 0;                   // taken
         u32 bones = 0;                   // joints that have one here
         std::vector<std::string> problems;
+        std::string taken; // its clips left out because the model has one of that name, with commas
         bool same = false;               // the same skeleton: clips as they are
     };
     std::vector<ClipFile> clipFiles;

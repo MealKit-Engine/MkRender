@@ -39,6 +39,8 @@ struct VrmAbout {
     u32 version = 0; // as VrmSource
     std::string name, authors, license; // license: a link, or its short name
     bool credit = false;                // the author has to be named
+    bool ownLicense = false;            // `license` is a page with terms of its own, which the file doesn't sum up
+    Allowed violence = Allowed::Unsaid; // violent scenes with it (VRM 0.x; VRM 1.0 only speaks of excessive violence)
     Allowed others = Allowed::Unsaid;   // people who aren't the author
     Allowed commercial = Allowed::Unsaid, redistribution = Allowed::Unsaid, modification = Allowed::Unsaid;
     u32 springs = 0;                    // strands of hair and cloth that swing

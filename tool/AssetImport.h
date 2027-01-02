@@ -13,7 +13,7 @@ struct Copy {
 };
 
 struct Plan {
-    std::string main;                 // what was asked for, as it will be named (relative to assets)
+    std::string asset;                // what was asked for, as it will be named (relative to assets). Not "main": SDL renames that word in main.cpp on Windows
     std::vector<Copy> copies;         // the file itself first
     std::string text;                 // of the main file, when names inside it had to change; else empty
     std::vector<std::string> missing; // files it names that are not there

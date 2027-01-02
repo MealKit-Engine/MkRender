@@ -181,6 +181,7 @@ void setsUp(const std::filesystem::path& folder) {
     f.vrm.authors = "Somebody";
     f.vrm.redistribution = VrmAbout::Allowed::No;
     f.vrm.credit = true;
+    f.vrm.ownLicense = true, f.vrm.license = "https://example.com/terms", f.vrm.violence = VrmAbout::Allowed::No;
     write(assets / f.path, "not read here");
 
     const std::map<std::string, std::string> before = allFiles(project);
@@ -190,7 +191,7 @@ void setsUp(const std::filesystem::path& folder) {
     CHECK(p.error.empty() && allFiles(project) == before); // a plan writes nothing
     CHECK(noted(p, "animations", Note::Done) && !noted(p, "clips", Note::Hand) && noted(p, "air", Note::Done) && noted(p, "collision", Note::Done) && noted(p, "hair", Note::Done) &&
           noted(p, "toon", Note::Done) && noted(p, "game", Note::Done) && noted(p, "body", Note::Done) && noted(p, "face", Note::Hand) && noted(p, "license", Note::Hand) &&
-          noted(p, "credit", Note::Info) && !noted(p, "bones", Note::Hand) && !noted(p, "weight", Note::Hand));
+          noted(p, "credit", Note::Info) && noted(p, "terms", Note::Info) && noted(p, "violence", Note::Info) && !noted(p, "bones", Note::Hand) && !noted(p, "weight", Note::Hand));
     CHECK(character::apply(root, p.changes).empty());
     const ImportSettings import = readImport(mkcontract::utf8Of(assets / f.path));
     CHECK(import.animations == std::vector<std::string>{"models/animations/starter_clips.glb"});

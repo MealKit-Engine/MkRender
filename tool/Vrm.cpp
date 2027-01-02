@@ -352,6 +352,7 @@ VrmAbout readVrmAbout(const cgltf_data& data) {
         out.name = meta["name"].text;
         for (const Json& author : meta["authors"].items) out.authors += (out.authors.empty() ? "" : ", ") + author.text;
         out.license = !meta["otherLicenseUrl"].text.empty() ? meta["otherLicenseUrl"].text : meta["licenseUrl"].text;
+        out.ownLicense = !meta["otherLicenseUrl"].text.empty();
         out.credit = meta["creditNotation"].text != "unnecessary";
         out.others = meta["avatarPermission"].text == "everyone" ? Allowed::Yes : Allowed::No;
         const std::string& commercial = meta["commercialUsage"].text;
@@ -366,7 +367,9 @@ VrmAbout readVrmAbout(const cgltf_data& data) {
     out.name = meta["title"].text;
     out.authors = meta["author"].text;
     const std::string& license = meta["licenseName"].text;
-    out.license = !meta["otherLicenseUrl"].text.empty() ? meta["otherLicenseUrl"].text : license == "Other" ? std::string() : license;
+    out.license = !meta["otherLicenseUrl"].text.empty() ? meta["otherLicenseUrl"].text : license == "Other" ? meta["otherPermissionUrl"].text : license;
+    out.ownLicense = !out.license.empty() && out.license != license;
+    if (const std::string& violent = meta["violentUssageName"].text; !violent.empty()) out.violence = violent == "Allow" ? Allowed::Yes : Allowed::No;
     out.credit = license.rfind("CC_BY", 0) == 0;
     const std::string& who = meta["allowedUserName"].text;
     if (!who.empty()) out.others = who == "Everyone" ? Allowed::Yes : Allowed::No;

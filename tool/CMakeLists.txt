@@ -345,3 +345,15 @@ if(WIN32)
     # rc.exe reports no dependencies: without this a regenerated icon never reaches the exe
     set_source_files_properties(res/MkRender.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/MkRender.ico")
 endif()
+
+# Licenses of everything linked or bundled (tools/gen_notices.ps1 writes the file): beside the program, so every package has it
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../THIRD_PARTY_NOTICES.txt ${CMAKE_BINARY_DIR}/bin/THIRD_PARTY_NOTICES.txt COPYONLY)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../THIRD_PARTY_NOTICES.txt DESTINATION .)
+if(MKRENDER_BUILD_TESTS)
+    find_program(MK_POWERSHELL NAMES pwsh powershell)
+    if(MK_POWERSHELL) # fails when a dependency has no license entry or the file is out of date
+        add_test(NAME mkrender_notices COMMAND ${MK_POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File ${CMAKE_CURRENT_SOURCE_DIR}/../tools/gen_notices.ps1 -Check)
+    else()
+        message(STATUS "No PowerShell: the mkrender_notices test is left out")
+    endif()
+endif()

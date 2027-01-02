@@ -1,0 +1,6 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name Vulkan Memory Allocator
+version v3.4.0
+license MIT
+source https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+licenseFile LICENSE.txt

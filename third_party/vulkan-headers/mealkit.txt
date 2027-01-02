@@ -1,0 +1,7 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name Vulkan-Headers
+version vulkan-sdk-1.4.357.0
+license MIT
+source https://github.com/KhronosGroup/Vulkan-Headers
+licenseFile LICENSES/MIT.txt
+part copyright | LICENSE.md

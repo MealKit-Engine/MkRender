@@ -1,0 +1,6 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name D3D12 Memory Allocator
+version v3.3.1
+license MIT
+source https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator
+licenseFile LICENSE.txt

@@ -1,0 +1,6 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name volk
+version vulkan-sdk-1.4.357.0
+license MIT
+source https://github.com/zeux/volk
+licenseFile LICENSE.md

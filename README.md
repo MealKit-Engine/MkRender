@@ -237,6 +237,13 @@ GPU capture tools (RenderDoc, PIX) are loaded by the host from `DeviceDesc::befo
 
 The engine pins a copy in `third_party/mkrender` (`tools\update_mkrender.ps1 -From <checkout>`) and wraps it in the engine modules `rhi` (`mealkit::rhi`, engine log, capture tools) and `render` (`render::Renderer` with the job system, shader hot reload, PNG screenshots; model, texture, sky and sprite loading from engine assets; the texture and environment caches and probe files through `mkbake`). To work on both, configure the engine with `-DMEALKIT_MKRENDER_DIR=<checkout>`.
 
+## Third-party notices
+
+`THIRD_PARTY_NOTICES.txt` holds the licenses of everything the program links or ships; every package has it. It is written by
+`pwsh -NoProfile -File tools/gen_notices.ps1` from `third_party/<lib>/mealkit.txt` and the libraries' own license files, never by hand.
+A new library needs that `mealkit.txt`; the `mkrender_notices` test fails without it, or when the file is out of date (also after copying in
+another version of MkKit or another library of ours).
+
 ## License
 
 MIT, see `LICENSE`.

@@ -1,0 +1,5 @@
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name ImGuizmo
+version 18cef5e (2026-08-08)
+license MIT
+source https://github.com/CedricGuillemet/ImGuizmo

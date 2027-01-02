@@ -1,1 +1,7 @@
-imnodes (https://github.com/Nelarius/imnodes), commit 2d0c280b07b2f62b120034811cc6e41251673961, MIT. imnodes.h/.cpp/_internal.h as they are.
+# What tools/gen_notices.ps1 puts into THIRD_PARTY_NOTICES.txt for this library (the keys are described in that script).
+name imnodes
+version 2d0c280b07b2f62b120034811cc6e41251673961
+license MIT
+source https://github.com/Nelarius/imnodes
+licenseFile LICENSE
+# imnodes.h/.cpp/_internal.h as they are

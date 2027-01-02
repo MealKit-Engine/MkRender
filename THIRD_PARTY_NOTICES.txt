@@ -522,7 +522,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-mkfx v0.20.2 (4644596)
+mkfx v0.20.3 (52a741e)
 ==============================================================================
 MIT License
 

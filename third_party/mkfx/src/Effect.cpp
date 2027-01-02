@@ -14,15 +14,20 @@
 #include <system_error>
 #include <utility>
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__ANDROID__)
 #include <cerrno>
+#include <cstdlib>
+#ifdef __APPLE__
 #include <xlocale.h>
+#else
+#include <locale.h>
+#endif
 #endif
 
 namespace mkfx {
 
 const char* readFloat(const char* text, const char* end, float& out) {
-#ifdef __APPLE__ // the libc++ of Xcode 16.4 has no std::from_chars for float
+#if defined(__APPLE__) || defined(__ANDROID__) // the libc++ of Xcode 16.4 and of NDK 27 has no std::from_chars for float
     const char* stop = text; // from_chars takes no space, + or hexadecimal number
     while (stop < end && *stop != ' ' && *stop != '\t' && *stop != 'x' && *stop != 'X') ++stop;
     if (stop == text || *text == '+') return nullptr;

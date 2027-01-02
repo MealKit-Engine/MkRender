@@ -174,6 +174,19 @@ void App::drawHierarchy() {
 
 namespace {
 
+// The description in a field's label hints (`Name|description|unit=m|...`), "" without one
+std::string fieldDescription(const KindField& f) {
+    for (size_t start = 0; start <= f.hint.size();) {
+        const size_t bar = std::min(f.hint.find('|', start), f.hint.size());
+        const std::string part = f.hint.substr(start, bar - start);
+        const std::string key = part.substr(0, std::min(part.find('='), part.size()));
+        const bool hint = key == "required" || (part.find('=') != std::string::npos && (key == "group" || key == "unit" || key == "pick" || key == "gizmo" || key == "showIf" || key == "step" || key == "range"));
+        if (!part.empty() && !hint) return part;
+        start = bar + 1;
+    }
+    return {};
+}
+
 // The row of a field (mkkit/PropertyGrid.h) without its values: typed by the project's kinds, else by what the text looks like
 mkkit::Property fieldProperty(const std::string& kind, const std::string& key, const std::string& value) {
     using Type = mkkit::PropertyType;
@@ -182,7 +195,8 @@ mkkit::Property fieldProperty(const std::string& kind, const std::string& key, c
     p.key = key;
     if (const KindField* kf = findKindField(kind, key)) {
         p.label = kf->label;
-        p.tooltip = kf->label + "\n" + key + " (" + kf->type + ")" + (kf->view ? tr(", view only") : "");
+        const std::string about = fieldDescription(*kf);
+        p.tooltip = kf->label + "\n" + (about.empty() ? std::string() : about + "\n") + key + " (" + kf->type + ")" + (kf->view ? tr(", view only") : "");
         p.standard = kf->value;
         p.choices = kf->enumNames;
         if (kf->readOnly) p.type = Type::ReadOnly;
@@ -272,7 +286,8 @@ void App::drawFields(Entity& e) {
         const KindField* kf = findKindField(e.kind, key);
         if (kf && !kf->readOnly && kf->hint.find("pick=list:flow.from") != std::string::npos) {
             // The names flow rows listen to; a new name can still be typed before its row exists
-            const float width = form::label(kf->label.empty() ? key.c_str() : kf->label.c_str(), key.c_str());
+            const std::string about = fieldDescription(*kf);
+            const float width = form::label(kf->label.empty() ? key.c_str() : kf->label.c_str(), (about.empty() ? key : about + "\n" + key).c_str());
             ImGui::SetNextItemWidth(std::max(width - removeWidth - ImGui::GetFrameHeight(), 1.0f));
             inputString("##v", value);
             ImGui::SameLine(0.0f, 0.0f);

@@ -1555,3 +1555,13 @@ What is placed stays, as if you had placed it by hand = 已放置的內容會保
 Run all placement rules = 執行所有放置規則
 Its license doesn't allow violent scenes: ask %s first if your game has fighting. = 其授權不允許暴力場景：如果遊戲中有戰鬥，請先詢問 %s。
 It comes with terms of its own. Read them before you share the game: %s = 它有自己的使用條款。分享遊戲前請先閱讀：%s
+
+# Particle effects placed in a level
+Particle effect = 粒子特效
+Particle effect (assets/effects/<name>.fx) = 粒子特效 (assets/effects/<名稱>.fx)
+Play particle effects = 播放粒子特效
+Particle picture %s: cannot read it = 粒子圖片 %s：無法讀取
+This project has no effects in assets/effects yet: make one in MkFx = assets/effects 裡還沒有特效：請在 MkFx 中製作
+No particle effect picked = 未選擇粒子特效
+This project's engine doesn't play placed effects yet and draws a box here: update the engine, then build the game = 此專案的引擎還不能播放擺放的特效，會在這裡畫一個方塊：請更新引擎，然後重新建置遊戲
+A particle effect of the project (assets/effects), made in MkFx = 專案中的粒子特效（assets/effects，用 MkFx 製作）

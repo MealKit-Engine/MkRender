@@ -1,4 +1,4 @@
-// MkRender window: the Inspector's rows for the built-in terrain and point light: names, groups and only what applies (the field
+// MkRender window: the Inspector's rows for the built-in terrain, point light and particle effect: names, groups and only what applies (the field
 // lines themselves stay as they are). Other kinds and other lines are drawn by drawFields as before.
 #include "AppShared.h"
 #include "Lights.h"
@@ -63,6 +63,15 @@ bool applies(const Entity& e, const char* key, int layers) {
 void App::drawKnownFields(Entity& e, std::set<std::string>& shown) {
     const bool terrain = e.is(kKindTerrain);
     if (e.is(kKindScatter)) shown.insert(kRulesField), shown.insert(kPlacedField); // AppPlaceRules.cpp
+    if (e.is(kKindEffect)) {
+        const auto line = std::find_if(e.fields.begin(), e.fields.end(), [](const auto& l) { return l.first == "effect"; });
+        if (line == e.fields.end()) return;
+        shown.insert(line->first);
+        form::label(tr("Effect"), tr("A particle effect of the project (assets/effects), made in MkFx"));
+        ImGui::SetNextItemWidth(-1);
+        effectPicker("##effect", line->second);
+        return;
+    }
     if (!terrain && !e.is(kKindPointLight)) return;
     const ModelEntry* layerModel = terrain && !e.field("layers").empty() ? &m_assets.model(e.field("layers")) : nullptr;
     const int layers = !e.field("splatmap2").empty() ? std::clamp(layerModel ? static_cast<int>(layerModel->materialNames.size()) : 8, 4, 8) : 4;

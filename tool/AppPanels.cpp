@@ -1132,6 +1132,7 @@ void App::drawOverlay() {
             ImU32 color = IM_COL32(200, 200, 200, 230);
             const char* glyph = "?";
             if (e.is(kKindSpawn)) color = IM_COL32(255, 220, 90, 240), glyph = "S";
+            else if (e.is(kKindEffect)) color = IM_COL32(255, 170, 80, 240), glyph = "P";
             else if (e.is(kKindPointLight)) {
                 u8 c[4] = {255, 214, 160, 255};
                 parseColorText(e.field("color"), c);

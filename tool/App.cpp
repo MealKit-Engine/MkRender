@@ -340,6 +340,7 @@ void App::reloadKinds() {
     if (m_kindsTime != std::filesystem::file_time_type{} && loadKinds(path, error)) {
         m_kindsLoaded = true;
         m_noGroupKind = addGroupKind();
+        m_noEffectKind = addEffectKind();
         size_t game = 0;
         for (const KindInfo& k : kinds()) game += k.game ? 1 : 0;
         say(trn("Object kinds: %u (%u from the game) from %s"), static_cast<unsigned>(kinds().size()), static_cast<unsigned>(game), path.c_str());
@@ -347,7 +348,7 @@ void App::reloadKinds() {
     }
     if (!error.empty()) say(trn("Object kinds: %s"), error.c_str());
     resetKinds();
-    m_kindsLoaded = m_noGroupKind = false;
+    m_kindsLoaded = m_noGroupKind = m_noEffectKind = false;
 }
 
 void App::checkExternalChange() {
@@ -494,6 +495,10 @@ Entity App::makeEntity(const std::string& kind, const Vec3* at) {
     if (kind == kKindGiVolume) e.scale = {24, 6, 24};
     if (kind == kKindOccluder) e.scale = {6, 3, 0.3f};
     if (kind == kKindDecal) e.scale = {2, 1, 2}; // lies on the ground: half a meter up and down
+    if (kind == kKindEffect) { // starts with one of the project's effects, so that something is seen
+        const std::vector<std::string> names = m_project.empty() ? std::vector<std::string>() : effectNames(pathOf(m_project) / "assets");
+        if (!names.empty()) e.setField("effect", names.front());
+    }
     if (kind == kKindWater) {
         e.scale = {8, 2, 8};
         e.setField("surface", "true"); // off by default for scenes from before, which have a model there
@@ -796,6 +801,7 @@ void App::loadPrefs() {
         else if (key == "compressTextures") m_assets.setCompressTextures(value != "false");
         else if (key == "gameLook") m_gameLook = value != "false";
         else if (key == "lensEffects") m_lensEffects = value == "true";
+        else if (key == "playEffects") m_playEffects = value != "false";
         else if (key == "fog") m_showFog = value != "false";
         else if (key == "alignNormal") m_alignNormal = value != "false";
         else if (key == "linkSavedPrefab") m_linkSaved = value != "false";
@@ -818,7 +824,7 @@ void App::savePrefs() const {
         << "\nmarkers " << (m_showMarkers ? "true" : "false") << "\ncameraPreview " << (m_showCameraPreview ? "true" : "false") << "\nsnapMove " << floatText(m_snapMove) << "\nsnapRotate " << floatText(m_snapRotate)
         << "\nsnapScale " << floatText(m_snapScale) << "\nautosaveMinutes " << floatText(m_autosaveMinutes)
         << "\ncompressTextures " << (m_assets.compressTextures() ? "true" : "false") << "\nthumbnails " << (m_showThumbs ? "true" : "false")
-        << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false")
+        << "\ngameLook " << (m_gameLook ? "true" : "false") << "\nlensEffects " << (m_lensEffects ? "true" : "false") << "\nplayEffects " << (m_playEffects ? "true" : "false")
         << "\nfog " << (m_showFog ? "true" : "false") << "\nalignNormal " << (m_alignNormal ? "true" : "false") << "\nlinkSavedPrefab " << (m_linkSaved ? "true" : "false") << "\n";
     for (const std::string& folder : m_closedFolders) out << "closedFolder " << folder << "\n";
     for (const std::string& section : m_closedSections) out << "closedSection " << section << "\n";
@@ -1011,6 +1017,7 @@ void App::frameSelected() {
 void App::setShot(Vec3 eye, f32 yawDegrees, f32 pitchDegrees) {
     m_shot = true;
     m_playAnims = false;
+    m_effectsStill = false;
     m_selection.clear();
     m_selected = 0;
     m_yaw = yawDegrees * kDeg;

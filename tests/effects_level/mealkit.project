@@ -1,0 +1,4 @@
+# Particle effects placed in a level, for the picture test mkrender_effects_picture (tests/LevelPicture.cmake)
+@format project 1
+name Effects
+scene scenes/effects.scene

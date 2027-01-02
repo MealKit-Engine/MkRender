@@ -1555,3 +1555,13 @@ What is placed stays, as if you had placed it by hand = 已放置的内容会保
 Run all placement rules = 运行所有放置规则
 Its license doesn't allow violent scenes: ask %s first if your game has fighting. = 其许可不允许暴力场景：如果游戏中有战斗，请先询问 %s。
 It comes with terms of its own. Read them before you share the game: %s = 它有自己的使用条款。分享游戏前请先阅读：%s
+
+# Particle effects placed in a level
+Particle effect = 粒子特效
+Particle effect (assets/effects/<name>.fx) = 粒子特效 (assets/effects/<名称>.fx)
+Play particle effects = 播放粒子特效
+Particle picture %s: cannot read it = 粒子图片 %s：无法读取
+This project has no effects in assets/effects yet: make one in MkFx = assets/effects 里还没有特效：请在 MkFx 中制作
+No particle effect picked = 未选择粒子特效
+This project's engine doesn't play placed effects yet and draws a box here: update the engine, then build the game = 此项目的引擎还不能播放摆放的特效，会在这里画一个方块：请更新引擎，然后重新构建游戏
+A particle effect of the project (assets/effects), made in MkFx = 项目中的粒子特效（assets/effects，用 MkFx 制作）

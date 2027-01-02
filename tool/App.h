@@ -85,7 +85,7 @@ public:
     void coeditLeave();
     bool coeditActive() const { return m_coedit.active(); }
     void loadScript(const std::string& path);
-    void setKeepPrefs(bool on) { m_keepPrefs = on; } // before init. --script: starts with the defaults and leaves the user's settings alone
+    void setKeepPrefs(bool on) { m_keepPrefs = on; } // before init. --script and --render-golden: start with the defaults and leave the user's settings alone
     void setEditCheck(bool on) { m_edit.setCheck(on); }       // --check-edits: compare the scene with the recorded edit ops every frame (on in debug builds)
     void setPixelInspect(i32 x, i32 y) { m_pixelInspect = true, m_pixelAutoX = x, m_pixelAutoY = y; } // --pixel x,y: reads that window pixel every frame
     std::string title() const;

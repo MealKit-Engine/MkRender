@@ -262,8 +262,8 @@ int setUpCharacter(const std::string& project, const std::string& model, const s
         if (asset.empty() || asset.starts_with("..") || inside.is_absolute()) { // from outside
             const assetimport::Plan copy = assetimport::plan(model, assets, assetimport::homeFolder(model));
             if (!copy.error.empty()) return fail(copy.error);
-            if (copy.clash) return fail(copy.main + " is there already and differs: rename one of the two");
-            asset = copy.main;
+            if (copy.clash) return fail(copy.asset + " is there already and differs: rename one of the two");
+            asset = copy.asset;
             std::printf("%s %s\n", dryRun ? "would copy it to" : "copied to", ("assets/" + asset).c_str());
             if (!dryRun) {
                 if (const std::string error = assetimport::apply(copy, assets); !error.empty()) return fail(error);

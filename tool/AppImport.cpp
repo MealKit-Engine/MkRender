@@ -33,13 +33,13 @@ void App::finishImport(bool keepBoth) {
         return;
     }
     assetFilesChanged();
-    say(trn("Imported %s"), plan.main.c_str());
-    for (const std::string& missing : plan.missing) say(trn("%s names a file that is not there: %s"), plan.main.c_str(), missing.c_str());
-    const std::string ext = lower(utf8Of(pathOf(plan.main).extension()));
-    if (ext == ".glb" || ext == ".gltf" || ext == ".vrm") m_lookModel = plan.main;
+    say(trn("Imported %s"), plan.asset.c_str());
+    for (const std::string& missing : plan.missing) say(trn("%s names a file that is not there: %s"), plan.asset.c_str(), missing.c_str());
+    const std::string ext = lower(utf8Of(pathOf(plan.asset).extension()));
+    if (ext == ".glb" || ext == ".gltf" || ext == ".vrm") m_lookModel = plan.asset;
     m_shell.dock.show("Assets");
-    if (next.place && (ext == ".glb" || ext == ".gltf" || ext == ".vrm" || ext == ".png" || ext == ".prefab")) placeAsset(plan.main, next.at);
-    if ((ext == ".glb" || ext == ".gltf" || ext == ".vrm") && !m_project.empty() && characterModel(plan.main)) openCharacter(plan.main);
+    if (next.place && (ext == ".glb" || ext == ".gltf" || ext == ".vrm" || ext == ".png" || ext == ".prefab")) placeAsset(plan.asset, next.at);
+    if ((ext == ".glb" || ext == ".gltf" || ext == ".vrm") && !m_project.empty() && characterModel(plan.asset)) openCharacter(plan.asset);
 }
 
 // Every frame: the dialog's answer, then one file at a time; a name that is taken is asked about
@@ -57,7 +57,7 @@ void App::drawImportDialog() {
             finishImport(false);
             return;
         }
-        m_importName = plan.main;
+        m_importName = plan.asset;
         ImGui::OpenPopup(title.c_str());
     }
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));

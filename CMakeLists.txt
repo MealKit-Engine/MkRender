@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.72.0 LANGUAGES C CXX)
+project(mkrender VERSION 0.73.0 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -409,9 +409,11 @@ if(MKRENDER_DXC)
     mkrender_shader(Sprite.hlsl PSMain ps_6_6 g_SpritePS)
     mkrender_shader(Decal.hlsl VSMain vs_6_6 g_DecalVS)
     mkrender_shader(Decal.hlsl PSMain ps_6_6 g_DecalPS)
-    mkrender_shader(ProbeGi.hlsl CSMain cs_6_6 g_ProbeGiCS)
-    mkrender_shader(ProbeDepth.hlsl VSMain vs_6_6 g_ProbeDepthVS)
-    mkrender_shader(ProbeDepth.hlsl PSMain ps_6_6 g_ProbeDepthPS)
+    mkrender_shader(Forward.hlsl PSGiSurface ps_6_6 g_GiSurfacePS)
+    set(MKRENDER_SHADER_DEPS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/Forward.hlsl)
+    mkrender_shader(ProbeGi.hlsl CSCapture cs_6_6 g_GiCaptureCS)
+    mkrender_shader(ProbeGi.hlsl CSRelight cs_6_6 g_GiRelightCS)
+    set(MKRENDER_SHADER_DEPS)
     mkrender_shader(Fog.hlsl CSMain cs_6_6 g_FogCS)
     mkrender_shader(Fog.hlsl VSMain vs_6_6 g_FogVS)
     mkrender_shader(Fog.hlsl PSApply ps_6_6 g_FogApplyPS)

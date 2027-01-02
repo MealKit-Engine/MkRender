@@ -938,7 +938,13 @@ struct Shot {
     u32 seeThrough = 0;           // 3D: fillSeeThrough, 1 = all of it, 2 = the same with a water sheet, 3 = only the magic look
     u32 toon = 0;                 // 3D: fillToon, 1 = shading, 2 = outlines, 3 = thin outlines, 4 = matcap, rim, hair highlight and face shadow maps
     u32 ssgi = 0;                 // 3D: a white floor, box and ball in a red and green corner (fillCorner), 2 = with Renderer::setScreenSpaceGi(true)
+    u32 room = 0;                 // 3D: a closed room far from the origin, lit through one window (fillRoom), 2 = with Renderer::setDynamicGi(true)
 };
+constexpr Shot roomShot(const char* name, LightingModel lighting, u32 room) {
+    Shot s{name, lighting, false};
+    s.room = room;
+    return s;
+}
 constexpr Shot ssgiShot(const char* name, u32 ssgi) {
     Shot s{name, LightingModel::Pbr, false};
     s.ssgi = ssgi;
@@ -1024,6 +1030,8 @@ constexpr Shot kShots[] = {
     {"mover_plain", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, true},
     {"ssr", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, true},
     ssgiShot("ssgi_off", 1), ssgiShot("ssgi", 2),
+    roomShot("gi_room_off", LightingModel::Pbr, 1), roomShot("gi_room", LightingModel::Pbr, 2),
+    roomShot("gi_room_toon_off", LightingModel::Toon, 1), roomShot("gi_room_toon", LightingModel::Toon, 2),
     {"shadow_cache", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, true},
     {"water", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true},
     {"water_ripples", LightingModel::Pbr, false, DebugView{}, false, false, false, false, false, 0, false, false, -1.0f, false, false, false, 0, false, false, 0, false, false, false, false, false, false, false, 2, false, false, false, false, true, 1},
@@ -1077,6 +1085,8 @@ std::vector<WaterSheet> seaSheets() {
     return {sea};
 }
 
+constexpr Vec3 kRoom{-41.0f, 0.0f, 23.0f}; // fillRoom: away from the origin, where the probes' cells are negative too
+
 FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
     FrameParams f;
     const f32 aspect = static_cast<f32>(kWidth) / static_cast<f32>(kHeight);
@@ -1115,6 +1125,15 @@ FrameParams frameFor(const Shot& shot, std::vector<PointLight>& lights) {
             f.lights = lights.data();
             f.lightCount = 2;
         }
+    }
+    if (shot.room) {
+        const Vec3 eye = kRoom + Vec3{1.9f, 1.7f, -2.6f}, target = kRoom + Vec3{-1.2f, 1.0f, 2.0f};
+        f.viewProj = lookAtLH(eye, target, {0, 1, 0}) * perspectiveReversedZ(75.0f * kPi / 180.0f, aspect, 0.1f, 200.0f);
+        f.cameraPos = eye;
+        f.cameraForward = normalize(target - eye);
+        f.sunDirection = normalize(Vec3{1.0f, 0.55f, -0.15f});
+        f.lights = nullptr;
+        f.lightCount = 0;
     }
     if (shot.sky) {
         f.proceduralSky.enabled = true;
@@ -1248,6 +1267,24 @@ void fillCorner(DrawList& list, const SceneIds& ids) {
     list.add(ids.ball, {{0.6f, 0.55f, 1.3f}, rgba(240, 240, 240), {}, {1.1f, 1.1f, 1.1f}});
 }
 
+// A room of 8 x 3 x 6 m with one window the sun comes in through: a red wall, a green one, a box and a ball
+void fillRoom(DrawList& list, const SceneIds& ids) {
+    const u32 white = rgba(225, 225, 225);
+    const auto block = [&](Vec3 center, Vec3 size, u32 color) { list.add(ids.box, {kRoom + center, color, {}, size}); };
+    block({0, -0.5f, 0}, {60, 1.0f, 60}, rgba(150, 170, 130)); // the ground outside
+    block({0, 0.05f, 0}, {8, 0.1f, 6}, white);
+    block({0, 3.1f, 0}, {8.6f, 0.2f, 6.6f}, white);
+    block({-4.15f, 1.5f, 0}, {0.3f, 3, 6.6f}, rgba(220, 40, 30));
+    block({0, 1.5f, 3.15f}, {8.6f, 3, 0.3f}, white);
+    block({0, 1.5f, -3.15f}, {8.6f, 3, 0.3f}, white);
+    block({4.15f, 0.4f, 0}, {0.3f, 0.8f, 6.6f}, rgba(40, 190, 60)); // the wall with the window
+    block({4.15f, 2.75f, 0}, {0.3f, 0.5f, 6.6f}, rgba(40, 190, 60));
+    block({4.15f, 1.65f, -2.3f}, {0.3f, 1.7f, 2.0f}, rgba(40, 190, 60));
+    block({4.15f, 1.65f, 2.3f}, {0.3f, 1.7f, 2.0f}, rgba(40, 190, 60));
+    list.add(ids.box, {kRoom + Vec3{-1.6f, 0.7f, 1.4f}, white, axisAngle({0, 1, 0}, 0.5f), {1.2f, 1.2f, 1.2f}});
+    list.add(ids.ball, {kRoom + Vec3{0.6f, 0.7f, 1.9f}, rgba(240, 240, 240), {}, {1.2f, 1.2f, 1.2f}});
+}
+
 u32 gWarmUpItems = ~0u; // how many of fillSeeThrough's things to add (the warm-up before its shots)
 
 void fillSeeThrough(DrawList& list, const SceneIds& ids, u32 kind) {
@@ -1325,6 +1362,7 @@ void fill(DrawList& list, const SceneIds& ids, const Shot& shot, int frame = -1)
     if (shot.toon) fillToon(list, ids, shot.toon);
     else if (shot.seeThrough) fillSeeThrough(list, ids, shot.seeThrough);
     else if (shot.ssgi) fillCorner(list, ids);
+    else if (shot.room) fillRoom(list, ids);
     else if (shot.doubleSided) fillDoubleSided(list, ids);
     else if (shot.spread) fillSpriteSpread(list, ids);
     else if (shot.effects) fillSpriteEffects(list, ids);
@@ -1637,6 +1675,108 @@ int checkGpuCulling(NativeWindow& window, const RendererDesc& desc) {
     return failures;
 }
 
+// Dynamic GI (Renderer::setDynamicGi) over time, in the room of the gi_room shots: how soon the bounced light follows a lamp, a moved wall and a walking
+// camera, compared with a picture that had all the time it wanted, and that a still scene is no longer worked on. A renderer of its own
+int checkDynamicGi(NativeWindow& window, const RendererDesc& desc) {
+    Renderer renderer;
+    if (!renderer.init(desc)) {
+        std::printf("FAIL dynamic gi: init\n");
+        return 1;
+    }
+    const SceneIds ids = makeScene(renderer);
+    if (renderer.beginFrame(FrameParams{})) renderer.endFrame();
+    if (!renderer.probeGiSupported()) {
+        std::printf("SKIP dynamic gi: not on this backend\n");
+        renderer.shutdown();
+        return 0;
+    }
+    DrawList list;
+    std::vector<PointLight> none;
+    struct World {
+        bool lamp = false;
+        f32 wall = 0.0f;   // how far a red wall stands in the room (0 = not there)
+        Vec3 walk{};       // the camera, away from its place
+    };
+    u32 calls = 0; // draw calls of the last frame
+    const auto run = [&](const World& w, int frames) {
+        Image image;
+        for (int i = 0; i < frames; ++i) {
+            pumpMessages(window);
+            list.clear();
+            fillRoom(list, ids);
+            if (w.wall > 0.0f) list.add(ids.box, {kRoom + Vec3{w.wall, 1.55f, 0.0f}, rgba(230, 30, 20), {}, {0.2f, 2.8f, 5.8f}});
+            FrameParams params = frameFor(roomShot("", LightingModel::Pbr, 2), none);
+            const PointLight lamp{kRoom + Vec3{-2.5f, 2.2f, -1.5f}, 6.0f, {9.0f, 6.0f, 2.5f}};
+            if (w.lamp) params.lights = &lamp, params.lightCount = 1;
+            const Vec3 eye = params.cameraPos + w.walk;
+            params.viewProj = lookAtLH(eye, eye + params.cameraForward, {0, 1, 0}) * perspectiveReversedZ(75.0f * kPi / 180.0f, 16.0f / 9.0f, 0.1f, 200.0f);
+            params.cameraPos = eye;
+            if (!renderer.beginFrame(params)) continue;
+            list.submit(renderer);
+            renderer.beginOverlay();
+            if (i + 1 == frames) renderer.requestCapture([](const Image& got, void* user) { *static_cast<Image*>(user) = got; }, &image);
+            renderer.endFrame();
+            calls = renderer.stats().drawCalls;
+        }
+        renderer.waitIdle();
+        return image;
+    };
+    const auto forget = [&] { // the probes start from nothing
+        renderer.setDynamicGi(false);
+        renderer.setProbeGi(true, {0.0f, 50.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, 2);
+        run({}, 1);
+        renderer.setProbeGi(false, {}, {1.0f, 1.0f, 1.0f});
+        renderer.setDynamicGi(true);
+    };
+    const auto apart = [](const Image& a, const Image& b) { // mean difference in steps of 255
+        f64 sum = 0.0;
+        for (size_t i = 0; i < a.rgba.size() && i < b.rgba.size(); ++i) sum += std::abs(static_cast<int>(a.rgba[i]) - static_cast<int>(b.rgba[i]));
+        return a.rgba.empty() || a.rgba.size() != b.rgba.size() ? 1.0e9 : sum / (static_cast<f64>(a.rgba.size()) * 0.75);
+    };
+    int failures = 0;
+    const auto report = [&](bool ok, const char* what, const char* text) {
+        std::printf("%s dynamic gi, %s: %s\n", ok ? "OK  " : "FAIL", what, text);
+        failures += ok ? 0 : 1;
+    };
+    char text[200];
+    constexpr int kLong = 200, kSoon = 45;
+    renderer.setRenderScale(0.3f); // it is the probes that count
+
+    run({}, 3);
+    const u32 plainCalls = calls;
+    renderer.setDynamicGi(true);
+    const Image dark = run({}, kLong);
+    std::snprintf(text, sizeof(text), "%u draw calls, %u without it", calls, plainCalls);
+    report(calls == plainCalls, "a still scene is left alone", text);
+
+    const auto follow = [&](const char* what, const World& from, const World& to) {
+        run(from, kLong);
+        const Image first = run(to, 1), soon = run(to, kSoon - 1);
+        forget();
+        const Image right = run(to, kLong);
+        const f64 before = apart(first, right), after = apart(soon, right);
+        std::snprintf(text, sizeof(text), "%.2f steps off in the first frame, %.2f after %d frames", before, after, kSoon);
+        report(before < 1.0e6 && after < 1.5 && after < before * 0.5, what, text);
+        writePng(std::filesystem::current_path() / "golden" / (std::string("dynamic_gi_") + what + ".png"), soon);
+        writePng(std::filesystem::current_path() / "golden" / (std::string("dynamic_gi_") + what + "_right.png"), right);
+    };
+    World lamp, wall, moved;
+    lamp.lamp = true, wall.wall = 3.4f, moved.wall = 2.2f;
+    follow("lamp on", {}, lamp);
+    follow("lamp off", lamp, {});
+    follow("wall moved", wall, moved);
+    follow("wall gone", wall, {});
+
+    // A walk of 9 m into the room (from outside, in front of the window), at 6 m a second
+    for (int i = 90; i > 0; --i) run({false, 0.0f, Vec3{0.1f * static_cast<f32>(i), 0.0f, 0.0f}}, 1);
+    const Image arrived = run({}, 2);
+    const f64 off = apart(arrived, dark);
+    std::snprintf(text, sizeof(text), "%.2f steps off on arrival", off);
+    report(off < 1.0, "walking in", text);
+    renderer.shutdown();
+    return failures;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1758,7 +1898,7 @@ int main(int argc, char** argv) {
             std::printf("SKIP %s: this backend can't read the scene depth\n", shot.name);
             continue;
         }
-        if (shot.gi && !renderer.probeGiSupported()) {
+        if ((shot.gi || shot.room == 2) && !renderer.probeGiSupported()) {
             std::printf("SKIP %s: this backend has no compute or can't read the scene depth\n", shot.name);
             continue;
         }
@@ -1851,6 +1991,7 @@ int main(int argc, char** argv) {
         renderer.setVirtualShadows(virtualShadows);
         renderer.setQualityLevel(shot.quality);
         renderer.setProbeGi(shot.gi, {0.0f, 1.5f, 0.0f}, {3.0f, 1.5f, 3.0f}, 16, 1.0f, 1.0f);
+        renderer.setDynamicGi(shot.room == 2);
         renderer.setVolumetricFog(shot.volfog, 0.06f, 0.6f, 40.0f, 0.0f, 0.3f, 1.0f);
         renderer.setShadows(shadows);
         ForwardPlusSettings forwardPlus;
@@ -1879,7 +2020,7 @@ int main(int argc, char** argv) {
         }
         captured = {};
         const std::vector<UiQuad>& ui = shot.uiBlur ? blurred : shot.uiBlends ? blends : panel;
-        const int frames = shot.ssgi ? 32 : shot.gi ? 20 : shot.looks == 3 ? kGpuParticleFrames : kFrames; // the probes refresh 16 per frame: 16 frames for all 256, then a few for the bounces
+        const int frames = shot.ssgi ? 32 : shot.room == 2 ? 300 : shot.gi ? 60 : shot.looks == 3 ? kGpuParticleFrames : kFrames; // every probe has been drawn by then and its light has settled
         for (int frame = 0; frame < frames; ++frame) {
             pumpMessages(window);
             list.clear();
@@ -2794,6 +2935,7 @@ int main(int argc, char** argv) {
     }
     renderer.shutdown();
     if (only.empty() || std::find(only.begin(), only.end(), "gpu_culling") != only.end()) failures += checkGpuCulling(window, desc);
+    if (only.empty() || std::find(only.begin(), only.end(), "dynamic_gi") != only.end()) failures += checkDynamicGi(window, desc);
     destroyWindow(window);
     if (desc.debugLayer) std::printf("validation layer: %d errors\n", validationErrors);
     if (desc.debugLayer) failures += validationErrors;

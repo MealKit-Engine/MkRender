@@ -300,8 +300,11 @@ void App::drawNameScene() {
     const bool entered = ImGui::InputTextWithHint("##name", tr("Name"), m_sceneName, sizeof(m_sceneName), ImGuiInputTextFlags_EnterReturnsTrue);
     const std::filesystem::path file = pathOf(m_assets.assetsDir()) / "scenes" / pathOf(std::string(m_sceneName) + ".scene");
     std::error_code ec;
-    const bool good = m_sceneName[0] && !std::strpbrk(m_sceneName, "/\\:*?\"<>|"), taken = good && std::filesystem::exists(file, ec);
-    if (taken) ImGui::TextColored(mkkit::danger(), "%s", tr("There is a file of that name already"));
+    // The project's list of scenes to ship is separated by spaces, and a rename refuses them
+    const bool spaced = std::strchr(m_sceneName, ' ') != nullptr;
+    const bool good = m_sceneName[0] && !spaced && !std::strpbrk(m_sceneName, "/\\:*?\"<>|"), taken = good && std::filesystem::exists(file, ec);
+    if (spaced) ImGui::TextColored(mkkit::danger(), "%s", tr("A scene's name can't have spaces: use _ instead"));
+    else if (taken) ImGui::TextColored(mkkit::danger(), "%s", tr("There is a file of that name already"));
     else ImGui::TextDisabled("scenes/%s.scene", m_sceneName);
     ImGui::BeginDisabled(!good || taken);
     if (ImGui::Button(tr("Save")) || (entered && good && !taken)) {
@@ -371,6 +374,15 @@ void App::openPending() {
     std::string path;
     if (m_saveDialog.take(path)) {
         if (lower(utf8Of(pathOf(path).extension())) != ".scene") path += ".scene";
+        // A scene of the project can't have a space in its name (drawNameScene): ask again
+        std::string name = utf8Of(pathOf(path).stem());
+        const std::string dir = m_assets.assetsDir().empty() ? std::string() : mkcontract::normalizeDirectory(m_assets.assetsDir());
+        if (name.find(' ') != std::string::npos && !dir.empty() && mkcontract::sameDirectory(utf8Of(pathOf(path)).substr(0, dir.size()), dir)) {
+            std::replace(name.begin(), name.end(), ' ', '_');
+            std::snprintf(m_sceneName, sizeof(m_sceneName), "%s", name.c_str());
+            m_nameScene = true;
+            return;
+        }
         m_path = path;
         save();
         return;

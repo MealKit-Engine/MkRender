@@ -62,6 +62,7 @@ bool applies(const Entity& e, const char* key, int layers) {
 // The known rows of a terrain or point light; their keys go to `shown` (drawn or left out on purpose), the rest is drawFields' to draw
 void App::drawKnownFields(Entity& e, std::set<std::string>& shown) {
     const bool terrain = e.is(kKindTerrain);
+    if (e.is(kKindScatter)) shown.insert(kRulesField), shown.insert(kPlacedField); // AppPlaceRules.cpp
     if (!terrain && !e.is(kKindPointLight)) return;
     const ModelEntry* layerModel = terrain && !e.field("layers").empty() ? &m_assets.model(e.field("layers")) : nullptr;
     const int layers = !e.field("splatmap2").empty() ? std::clamp(layerModel ? static_cast<int>(layerModel->materialNames.size()) : 8, 4, 8) : 4;

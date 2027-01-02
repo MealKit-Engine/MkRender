@@ -29,6 +29,7 @@ add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp A
 target_sources(MkRender PRIVATE Measure.h Measure.cpp AppCapture.cpp)
 # Copies of a model or prefab along a path
 target_sources(MkRender PRIVATE PathPlace.h PathPlace.cpp AppPath.cpp)
+target_sources(MkRender PRIVATE PlaceRules.h PlaceRules.cpp AppPlaceRules.cpp)
 # Scenes placed in scenes
 target_sources(MkRender PRIVATE SubScene.h SubScene.cpp AppSubScene.cpp)
 target_sources(MkRender PRIVATE AppLookDev.cpp)
@@ -310,6 +311,18 @@ if(MKRENDER_BUILD_TESTS)
         target_compile_options(mkrender_pathplace_test PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME mkrender_pathplace_test COMMAND mkrender_pathplace_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+    # Placement rules (tests/PlaceRulesTest.cpp)
+    add_executable(mkrender_placerules_test ../tests/PlaceRulesTest.cpp PlaceRules.cpp TerrainTools.cpp AssetOps.cpp SceneEdit.cpp SceneFile.cpp)
+    target_include_directories(mkrender_placerules_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(mkrender_placerules_test PRIVATE mkrender mkterrain mkcontract mkkit)
+    if(MSVC)
+        target_compile_options(mkrender_placerules_test PRIVATE /W4 /permissive- /utf-8)
+        target_compile_definitions(mkrender_placerules_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(mkrender_placerules_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME mkrender_placerules_test COMMAND mkrender_placerules_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # GPU time history, picture sizes, the turntable's camera (tests/MeasureTest.cpp)
     add_executable(mkrender_measure_test ../tests/MeasureTest.cpp Measure.cpp)

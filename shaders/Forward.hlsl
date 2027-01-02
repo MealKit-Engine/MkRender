@@ -21,9 +21,10 @@
 #define MK_MTOON 1 // 0: PSMain without the kMaterialToon look, for meshes that have no such material (Renderer.cpp GpuMesh::toon). Its code costs every pixel time, also where it never runs
 #endif
 #ifndef MK_PLAIN
-#define MK_PLAIN 0 // 1: PSMain for the common case, without what !kPlain guards below: the frame uses none of it (Renderer.cpp plainFrame) and neither does the mesh (GpuMesh::plain)
+#define MK_PLAIN 0 // 1: PSMain for the common case, without what !kPlain guards below: the frame uses none of it (Renderer.cpp plainLook). 2: the same plus probe GI and neither does the mesh (GpuMesh::plain)
 #endif
 static const bool kPlain = MK_PLAIN != 0;
+static const bool kProbeGi = MK_PLAIN != 1;
 #ifndef DEBUG_VIEWS
 #define DEBUG_VIEWS 0 // 1: the view modes that exist only in builds with the debug UI (g_ForwardDebugPS)
 #endif
@@ -967,7 +968,7 @@ float3 giLevelAmbient(FrameConstants f, uint level, GiLevel l, float3 worldPos, 
 float3 giAmbient(FrameConstants f, float3 worldPos, float3 n, out float weight)
 {
     weight = 0.0;
-    if (kPlain || f.giGrid.x == 0u)
+    if (!kProbeGi || f.giGrid.x == 0u)
         return 0.0;
     float3 sum = 0.0;
     float trusted = 0.0;

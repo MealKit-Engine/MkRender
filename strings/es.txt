@@ -1026,6 +1026,7 @@ New instance... = Nueva instancia...
 Edit material instance = Editar instancia de material
 A copy of the picked material with values of its own = Una copia del material elegido con valores propios
 Letters, digits, - and _ only = Solo letras, dígitos, - y _
+A scene's name can't have spaces: use _ instead = El nombre de una escena no puede tener espacios: usa _
 There is a file of that name already = Ya hay un archivo con ese nombre
 The base material isn't there = El material base no está
 Own value (off: the base material's) = Valor propio (no: el del material base)

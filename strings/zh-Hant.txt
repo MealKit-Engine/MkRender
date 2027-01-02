@@ -1026,6 +1026,7 @@ New instance... = 新增實例...
 Edit material instance = 編輯材質實例
 A copy of the picked material with values of its own = 所選材質的複本，帶有自己的數值
 Letters, digits, - and _ only = 僅限字母、數字、- 和 _
+A scene's name can't have spaces: use _ instead = 場景名稱不能包含空格：請改用 _
 There is a file of that name already = 已有同名檔案
 The base material isn't there = 基礎材質不存在
 Own value (off: the base material's) = 自有值（關閉：使用基礎材質的）

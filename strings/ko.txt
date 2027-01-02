@@ -1073,6 +1073,7 @@ New instance... = 새 인스턴스...
 Edit material instance = 재질 인스턴스 편집
 A copy of the picked material with values of its own = 고른 재질을 바탕으로 값을 따로 갖는 재질을 만들어요
 Letters, digits, - and _ only = 글자, 숫자, -, _만 쓸 수 있어요
+A scene's name can't have spaces: use _ instead = 씬 이름에는 빈칸을 쓸 수 없어요: 대신 _를 쓰세요
 There is a file of that name already = 같은 이름의 파일이 이미 있어요
 The base material isn't there = 바탕 재질이 없어요
 Own value (off: the base material's) = 따로 정한 값 (끄면 바탕 재질의 값)

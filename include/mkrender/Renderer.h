@@ -214,11 +214,13 @@ inline constexpr u32 kGpuParticlesDepth = 8u;      // bounce off the scene the c
 inline constexpr u32 kGpuParticlesCellBlend = 64u; // cells fade into each other
 inline constexpr u32 kGpuParticlesCellRandom = 128u; // each starts at a cell of its own
 inline constexpr u32 kGpuParticlesUpright = 256u;    // they start as the picture is drawn, not turned by chance
-inline constexpr u32 kMaxGpuParticles = 262144;    // of one emitter (12 MB)
+inline constexpr u32 kGpuParticlesGraphLook = 512u;  // size, color and rotation are what the graph's look gives
+inline constexpr u32 kMaxGpuParticles = 262144;    // of one emitter (12 MB, with a graph 20 MB)
 struct GpuParticlesDraw {
     u32 buffer = 0; // Renderer::createGpuParticles
     u32 shader = 0; // Renderer::createParticleShader
     GpuParticles emitter;
+    std::vector<u32> graph; // a node graph of MkFx as its library packs it (shaders/GpuGraph.hlsli), for a buffer that was made for one. Empty: none
 };
 
 u32 particleBits(f32 value); // a number in ParticleLook::rotation and frameMix
@@ -540,6 +542,8 @@ struct FrameParams {
     bool planarReflection = false;
     f32 reflectionHeight = 0.0f;
     PostParams post; // not used in view modes (colors as is)
+    // The caller's own, from the code that sets the camera to the code that draws the scene (MealKit: the running cutscene). The renderer doesn't look at it
+    const void* staging = nullptr;
 };
 
 // Environment baked from a sky HDRI (render::EnvironmentMap, cubes in RGB9E5, faces +X −X +Y −Y +Z −Z in order). createEnvironment uploads it to the GPU
@@ -693,7 +697,8 @@ public:
     // Hot reload: new bytecode for an existing id. false = a pipeline couldn't be built (the old one stays)
     bool updateSurfaceShader(u32 surface, const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex = nullptr);
     // Room for this many GPU particles (0 = failed, or not supported). Outside a frame, like destroying (which waits for the GPU: keep them for reuse)
-    u32 createGpuParticles(u32 capacity);
+    // graph: for emitters with a node graph (GpuParticlesDraw::graph), which need more room and another shader; others can use it as well
+    u32 createGpuParticles(u32 capacity, bool graph = false);
     void destroyGpuParticles(u32 buffer);
     bool gpuParticlesSupported() const; // needs compute and a readable scene depth: not on WebGPU
     // Steps and draws them (DrawList::submit, after the other particles)
@@ -781,18 +786,26 @@ public:
     // local light shadows, half size shadow maps. Cheap features of the art style (decals, outline, hatching, bloom, soft particles) stay at every level
     void setQualityLevel(u32 level);
     u32 qualityLevel() const;
-    // Opt-in (off by default, no cost when off): probe volume global illumination (prototype, shaders/ProbeGi.hlsl). A fixed 8 x 4 x 8 grid of ambient cubes fills the box around
-    // center (half sizes halfExtent). Every frame probesPerFrame probes are refreshed: the scene is drawn from the probe into six 32 x 32 faces (like a reflection probe, after the
-    // main view, through drawToTarget and the main view's DrawList), and a compute pass projects them onto the six axes (cosine weighted). Surfaces inside the box take their
-    // ambient light from the eight probes around them instead of the sky ambient (fading out one probe spacing outside the box and where probes are still empty), so colored
-    // walls tint their surroundings and a covered corner is darker; the faces see the volume's earlier values, so light bounces over the frames. Moving objects change it
-    // slowly (blend per update, 0.02..1). Limits: one box at a time, walls thinner than a probe spacing still leak a little. Cost
-    // scales with probesPerFrame (about 6 small scene draws each). Needs compute and the scene depth. Off at the Medium and Low quality levels. Call outside a frame
-    void setProbeGi(bool enabled, Vec3 center = {}, Vec3 halfExtent = {4.0f, 2.0f, 4.0f}, u32 probesPerFrame = 2, f32 intensity = 1.0f, f32 blend = 0.2f);
+    // Opt-in (off by default, no cost when off): global illumination, the light that surfaces throw on each other, from light probes (shaders/ProbeGi.hlsl). Surfaces take
+    // their ambient light from the eight probes around them instead of the sky, so colored walls tint their surroundings, a room is as dark as its windows leave it, and a lamp
+    // or a shining surface lights what it can't reach directly. Nothing is baked: a probe remembers the surfaces it sees, they are lit again within a few frames when the sun, a
+    // light or the sky changes, and only probes that see something move are drawn again. Probes inside walls or under the ground are left out. A still scene costs nothing but the
+    // reading. All lighting models take it (Toon too). Characters (skinned meshes), see-through parts and water are lit by it but throw no light, and neither do the
+    // colors a surface shader makes (its material's base color and emissive count). Needs compute and the scene depth, not in browsers. Off at the Medium and Low quality levels.
+    //
+    // setDynamicGi: around the camera, nothing to place. Four grids of 8 x 6 x 8 probes, each with twice the spacing of the one before, move with the camera up to distance
+    // meters away (12-240; the probes near the camera are distance / 24 apart: 2 m at 48). Takes the place of setProbeGi and of a frame's volume (FrameParams::giCenter).
+    // About 32 MB of graphics memory and a 2048 shadow map
+    void setDynamicGi(bool enabled, f32 distance = 48.0f, f32 intensity = 1.0f);
+    // setProbeGi: one grid of 8 x 6 x 8 probes that fills a box around center (half sizes halfExtent), for one room or a small level. Outside the box the light fades into the
+    // sky's over one probe spacing.
+    // probesPerFrame: for both, how many probes are drawn again in a frame while something moves (1-16, six small views each; a new place fills with at least 8). blend: for both,
+    // how much of the new light a probe takes per turn (0.02-1)
+    void setProbeGi(bool enabled, Vec3 center = {}, Vec3 halfExtent = {4.0f, 2.0f, 4.0f}, u32 probesPerFrame = 2, f32 intensity = 1.0f, f32 blend = 0.5f);
     bool probeGiSupported() const;
-    f32 probeFaceRatio() const; // above 0 while a probe face is drawn: the smallest radius / distance an instance needs to be drawn (DrawList)
-    void noteMainList(const DrawList& list); // DrawList::submit: remembers the main view's list for the probe renders
-    void updateProbeGi();                    // beginOverlay: the probe renders (internal)
+    f32 probeFaceRatio() const; // above 0 while the instances of a probe's faces are culled: the smallest radius / distance that counts (cullViews)
+    void noteMainList(const DrawList& list); // DrawList::submit: remembers the main view's list for the probes
+    void updateProbeGi();                    // beginOverlay: draws and lights probes (internal)
     // Opt-in (off by default, no cost when off): volumetric fog (shaders/Fog.hlsl), a froxel volume of 160 x 90 columns and 32 exponential depth slices across the main
     // view (a fixed size, packed into one 2D atlas: the RHI has no 3D textures). A compute pass before the scene pass marches every column (density, the sun through its
     // shadow cascades with a Henyey-Greenstein phase, a sky ambient term, point and spot lights without their shadows); a fullscreen draw after the opaque 3D blends it over

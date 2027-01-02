@@ -4,10 +4,12 @@
 #define MK_GPU_PARTICLES
 
 static const uint kGpuState = 48u; // position age | velocity lifetime | random bits, rotation, light of the point lights (3 half floats, for lit ones)
+// After all of those, for an emitter with a node graph: what it remembers (4 numbers), its number | size, color (RGBA8), rotation as the graph gives them
+static const uint kGpuGraphState = 32u;
 static const uint kGpuCurves = 256u;
 static const uint kGpuCurveSteps = 16u;
 static const uint kGpuColors = 768u;
-static const uint kGpuLocal = 1u, kGpuReset = 2u, kGpuFloor = 4u, kGpuDepth = 8u, kGpuCellBlend = 64u, kGpuCellRandom = 128u, kGpuUpright = 256u; // GpuParticles::state
+static const uint kGpuLocal = 1u, kGpuReset = 2u, kGpuFloor = 4u, kGpuDepth = 8u, kGpuCellBlend = 64u, kGpuCellRandom = 128u, kGpuUpright = 256u, kGpuGraphLook = 512u; // GpuParticles::state
 
 uint gpuHash(uint v) // PCG
 {
@@ -33,5 +35,19 @@ float4 gpuCurve(ByteAddressBuffer b, uint emitter, uint table, float life)
 }
 // A particle's own mix of the two sides, another one per value
 float gpuMix(uint random, uint what) { return float(gpuHash(random ^ (what * 0x9E3779B9u)) >> 8) / 16777216.0; }
+
+float4 gpuColor(uint c) { return float4(c & 0xFFu, (c >> 8) & 0xFFu, (c >> 16) & 0xFFu, c >> 24) / 255.0; } // sRGB
+
+// A particle's size and color by the emitter's fields
+float4 gpuLook(ByteAddressBuffer b, uint emitter, float life, uint random, out float size)
+{
+    float4 sizes = gpuCurve(b, emitter, 0u, life);
+    size = max(lerp(sizes.x, sizes.y, gpuMix(random, 1u)), 0.0);
+    float t = life * float(kGpuCurveSteps - 1u);
+    uint i = min((uint)t, kGpuCurveSteps - 2u);
+    uint4 c = b.Load4(emitter + kGpuColors + i * 8u); // this step's two sides, the next one's
+    float mixed = gpuMix(random, 5u);
+    return lerp(lerp(gpuColor(c.x), gpuColor(c.y), mixed), lerp(gpuColor(c.z), gpuColor(c.w), mixed), t - float(i));
+}
 
 #endif

@@ -1142,26 +1142,52 @@ bool loadGltfMaterials(const std::string& path, std::vector<GltfMaterial>& out, 
     return true;
 }
 
-u32 countAnimations(const std::string& path) {
+namespace {
+// The description in a .gltf or .glb. The pictures and meshes after it stay unread. cgltf_free it, nullptr: not a model file
+cgltf_data* describe(const std::string& path, const char* onlyWith = nullptr) { // onlyWith: a word that has to be in it
     std::ifstream in(pathOf(path), std::ios::binary);
-    u32 head[5] = {}; // a .glb: magic, version, length, then the length and the kind of its first part, the JSON. The pictures and meshes after it stay unread
+    u32 head[5] = {}; // a .glb: magic, version, length, then the length and the kind of its first part, the JSON
     std::string json;
-    if (!in.read(reinterpret_cast<char*>(head), sizeof(head))) return 0;
+    if (!in.read(reinterpret_cast<char*>(head), sizeof(head))) return nullptr;
     if (head[0] == 0x46546C67u) {
-        if (head[3] > head[2]) return 0;
+        if (head[3] > head[2]) return nullptr;
         json.resize(head[3]);
-        if (!in.read(json.data(), static_cast<std::streamsize>(json.size()))) return 0;
+        if (!in.read(json.data(), static_cast<std::streamsize>(json.size()))) return nullptr;
     } else if (!readFile(pathOf(path), json)) {
-        return 0;
+        return nullptr;
     }
-    if (json.find("\"animations\"") == std::string::npos) return 0;
+    if (onlyWith && json.find(onlyWith) == std::string::npos) return nullptr;
     cgltf_options options{};
     options.type = cgltf_file_type_gltf;
     cgltf_data* data = nullptr;
-    if (cgltf_parse(&options, json.data(), json.size(), &data) != cgltf_result_success) return 0;
+    return cgltf_parse(&options, json.data(), json.size(), &data) == cgltf_result_success ? data : nullptr;
+}
+} // namespace
+
+u32 countAnimations(const std::string& path) {
+    cgltf_data* data = describe(path, "\"animations\"");
+    if (!data) return 0;
     const u32 count = static_cast<u32>(data->animations_count);
     cgltf_free(data);
     return count;
+}
+
+std::vector<std::string> animationNames(const std::string& path) {
+    std::vector<std::string> out;
+    cgltf_data* data = describe(path, "\"animations\"");
+    if (!data) return out;
+    for (cgltf_size i = 0; i < data->animations_count; ++i) out.emplace_back(data->animations[i].name ? data->animations[i].name : "");
+    cgltf_free(data);
+    return out;
+}
+
+VrmAbout vrmAbout(const std::string& path) {
+    VrmAbout out;
+    if (cgltf_data* data = describe(path, "\"VRM")) {
+        out = readVrmAbout(*data); // the text it was read from is gone, but cgltf keeps its own copies of names and extensions
+        cgltf_free(data);
+    }
+    return out;
 }
 
 bool loadAnimations(const std::string& path, AnimationFile& out, std::string& error) {

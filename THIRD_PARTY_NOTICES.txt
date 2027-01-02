@@ -318,7 +318,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-mkcontract v0.21.2 (317e8d9)
+mkcontract v0.22.0+82c3213 (82c3213)
 ==============================================================================
 MIT License
 

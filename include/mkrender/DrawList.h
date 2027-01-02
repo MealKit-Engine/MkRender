@@ -200,7 +200,6 @@ public:
         // buckets by their nearest visible instance, alpha clip buckets last (discard turns off early depth),
         // and instances inside small buckets by distance too (large ones like scatter grass stay in add order)
         const Vec3 eye = renderer.cameraPos();
-        const bool probeFace = renderer.probeFaceRatio() > 0.0f;
         m_order.clear();
         m_seeThrough.clear();
         for (size_t mesh = 0; mesh < m_buckets.size(); ++mesh) {
@@ -215,10 +214,6 @@ public:
             renderer.addCulled(static_cast<u32>(m_buckets[mesh].size() - visible.size()));
             if (visible.empty()) continue;
             const auto dist2 = [&](const InstanceData& inst) { return lengthSq(inst.position - eye); };
-            if (probeFace) { // no ordering for the probe faces (32 x 32 pixels, overdraw costs nothing)
-                m_order.push_back({0u, 0.0f, static_cast<u32>(mesh)});
-                continue;
-            }
             if (visible.size() <= kSortedBucketMax)
                 std::sort(visible.begin(), visible.end(), [&](const InstanceData& a, const InstanceData& b) {
                     return dist2(a) < dist2(b);
@@ -236,11 +231,10 @@ public:
         });
         for (const Order& o : m_order) {
             if (o.mesh < m_cull.skip.size() && m_cull.skip[o.mesh]) renderer.drawGpuCulled(static_cast<MeshId>(o.mesh));
-            else drawBucket(renderer, o.mesh, probeFace ? MeshPart::All : MeshPart::Solid);
+            else drawBucket(renderer, o.mesh, MeshPart::Solid);
         }
         if (gpuUsed) renderer.finishGpuCulling();
         m_cull.skip.clear();
-        if (probeFace) return; // the probe faces see the static scene: no skinned meshes, sprites, particles or screen space passes
         submitSkinned(renderer, frustum, occlusion);
         renderer.drawAmbientOcclusion(); // no-op while off
         renderer.drawContactShadows();   // likewise
@@ -370,7 +364,7 @@ private:
     }
     // The occluders as the current view sees them, or null (none added, or a probe face)
     const OcclusionBuffer* buildOcclusion(const Renderer& renderer) const {
-        if (m_occluders.empty() || renderer.probeFaceRatio() > 0.0f) return nullptr;
+        if (m_occluders.empty()) return nullptr;
         m_occlusion.begin(renderer.viewProj());
         for (const InstanceData& box : m_occluders) {
             std::array<Vec3, 8> corners;

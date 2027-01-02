@@ -33,6 +33,18 @@ struct Mtoon {
     f32 uvScroll[2] = {0, 0}, uvRotation = 0.0f; // per second: texture sizes, radians
 };
 
+// Who made an avatar and what its file says others may do with it
+struct VrmAbout {
+    enum class Allowed : u32 { Yes, No, Unsaid };
+    u32 version = 0; // as VrmSource
+    std::string name, authors, license; // license: a link, or its short name
+    bool credit = false;                // the author has to be named
+    Allowed others = Allowed::Unsaid;   // people who aren't the author
+    Allowed commercial = Allowed::Unsaid, redistribution = Allowed::Unsaid, modification = Allowed::Unsaid;
+    u32 springs = 0;                    // strands of hair and cloth that swing
+};
+VrmAbout readVrmAbout(const cgltf_data& data);
+
 struct VrmSource {
     struct Bind { // a shape key an expression moves, by its mesh (0.x) or node (1.0)
         i32 mesh = -1, node = -1;

@@ -400,22 +400,6 @@ std::string animMoveTransition(std::string_view text, size_t state, size_t index
 
 // ---------------------------------------------------------------- Cutscene files
 
-namespace {
-
-// Read as the one state of a state file, so the events are found and changed the same way
-std::string asState(std::string_view text) { return (text.find("\r\n") != std::string_view::npos ? "state cutscene\r\n" : "state cutscene\n") + std::string(text); }
-std::string asFile(const std::string& state) { return state.substr(state.find('\n') + 1); }
-constexpr float kLongest = 36000.0f; // seconds
-
-} // namespace
-
-AnimFileState cutsceneFile(std::string_view text) {
-    AnimFileState file = animStates(asState(text)).front();
-    file.name.clear();
-    for (AnimFileEvent& e : file.events) --e.line;
-    return file;
-}
-
 std::string cutsceneValue(std::string_view text, std::string_view key) {
     for (const std::string& line : split(text))
         if (const std::vector<std::string_view> w = words(line); w.size() > 1 && w[0] == key) return std::string(w[1]);
@@ -425,7 +409,7 @@ std::string cutsceneValue(std::string_view text, std::string_view key) {
 std::string cutsceneSet(std::string_view text, std::string_view key, const std::string& value) {
     std::vector<std::string> lines = split(text);
     size_t after = 0;
-    bool found = false;
+    bool found = false, timeline = false;
     for (size_t i = 0; i < lines.size(); ++i) {
         const std::vector<std::string_view> w = words(lines[i]);
         if (w.empty()) continue;
@@ -433,7 +417,10 @@ std::string cutsceneSet(std::string_view text, std::string_view key, const std::
             lines[i] = std::string(key) + " " + value + lineEnd(lines[i]);
             return join(lines);
         }
-        if (w[0] != "event") after = i, found = true; // a new setting goes with the others, before the events
+        constexpr std::string_view kTimeline[] = {"event", "actor", "object", "sound", "voice", "effect", "subtitle"}; // CutsceneStage.h
+        if (std::find(std::begin(kTimeline), std::end(kTimeline), w[0]) == std::end(kTimeline)) {
+            if (!timeline) after = i, found = true; // a new setting goes with the others, before what is on the timeline
+        } else timeline = true;
     }
     const std::string end = text.find("\r\n") != std::string_view::npos ? "\r\n" : "\n";
     if (found && lineEnd(lines[after]).empty()) lines[after] += end;
@@ -441,15 +428,8 @@ std::string cutsceneSet(std::string_view text, std::string_view key, const std::
     return join(lines);
 }
 
-std::string cutsceneAddEvent(std::string_view text, float at, const std::string& name) { return asFile(animAddEvent(asState(text), 0, at, name, kLongest)); }
-
-std::string cutsceneSetEvent(std::string_view text, size_t event, float at, const std::string& name) {
-    return asFile(animSetEvent(asState(text), 0, event, at, name, kLongest));
-}
-
-std::string cutsceneRemoveEvent(std::string_view text, size_t event) { return asFile(animRemoveEvent(asState(text), 0, event)); }
-
 std::string cutsceneNew(const std::string& file, const std::string& clip) {
+    if (file.empty()) return "@format cutscene 2\n";
     return "@format cutscene 1\nfile " + file + "\n" + (clip.empty() ? std::string() : "clip " + clip + "\n") + "blendOut 0.8\n";
 }
 

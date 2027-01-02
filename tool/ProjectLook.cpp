@@ -83,6 +83,9 @@ ProjectLook parseProjectLook(const std::string& projectText) {
     read("probeGiHalfZ", look.probeGiHalfZ);
     read("probeGiPerFrame", look.probeGiPerFrame);
     read("probeGiIntensity", look.probeGiIntensity);
+    read("dynamicGi", look.dynamicGi);
+    read("dynamicGiDistance", look.dynamicGiDistance);
+    read("dynamicGiIntensity", look.dynamicGiIntensity);
     read("volumetricFog", look.volumetricFog);
     read("volumetricFogDensity", look.volumetricFogDensity);
     read("volumetricFogDistance", look.volumetricFogDistance);
@@ -155,6 +158,7 @@ void applyProjectLook(const ProjectLook& s, Renderer& r, bool lens) {
     r.setTaa(s.taa, s.taaFeedback);
     r.setProbeGi(s.probeGi, {s.probeGiCenterX, s.probeGiCenterY, s.probeGiCenterZ}, {s.probeGiHalfX, s.probeGiHalfY, s.probeGiHalfZ},
                  s.probeGiPerFrame, s.probeGiIntensity);
+    r.setDynamicGi(s.dynamicGi, s.dynamicGiDistance, s.dynamicGiIntensity);
     r.setVolumetricFog(s.volumetricFog, s.volumetricFogDensity, 0.5f, s.volumetricFogDistance, s.volumetricFogHeightFalloff);
     r.setShadowCache(s.shadowCache);
     r.setScreenSpaceReflections(s.screenSpaceReflections, s.screenSpaceReflectionsIntensity, s.screenSpaceReflectionsDistance);

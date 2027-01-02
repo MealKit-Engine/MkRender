@@ -618,6 +618,7 @@ void App::drawAssets() {
                                 if (menuItem(kIconAdd, tr("Place at the view center"))) placeAsset(f, m_pivot);
                                 if (kind == ".scene" && menuItem(kIconAdd, tr("Place at the origin (both scenes line up)"))) placeAsset(f, {});
                                 if ((kind == ".glb" || kind == ".prefab") && menuItem(kIconRefresh, tr("Replace the selection with this"), nullptr, false, m_selected != 0)) replaceSelected(f);
+                                if (models && !m_project.empty() && menuItem(kIconModel, tr("Set up as a character..."))) openCharacter(f);
                                 if (menuItem(kIconFrame, tr("Find uses in this scene"))) findUses(f);
                                 if (menuItem(kIconCopy, tr("Copy path"))) ImGui::SetClipboardText(f.c_str());
                                 ImGui::Separator();

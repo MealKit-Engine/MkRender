@@ -297,8 +297,17 @@ bool applyScatter(std::vector<ScatterInstance>& items, char how, std::string_vie
             for (const auto& [i, s] : put) idx += (idx.empty() ? "" : ";") + std::to_string(i);
             *inv = {'x', idx};
         }
-        if (apply)
-            for (const auto& [i, s] : put) items.insert(items.begin() + static_cast<std::ptrdiff_t>(i), s);
+        if (apply) { // in one pass: placement rules move thousands at once
+            std::vector<ScatterInstance> merged;
+            merged.reserve(size);
+            size_t from = 0;
+            for (const auto& [i, s] : put) {
+                while (merged.size() < i) merged.push_back(items[from++]);
+                merged.push_back(s);
+            }
+            merged.insert(merged.end(), items.begin() + static_cast<std::ptrdiff_t>(from), items.end());
+            items = std::move(merged);
+        }
         return true;
     }
     case 'x': {
@@ -315,8 +324,14 @@ bool applyScatter(std::vector<ScatterInstance>& items, char how, std::string_vie
         for (size_t i : at) removed.emplace_back(i, items[i]);
         if (changed) *changed = true;
         if (inv) *inv = {'r', indexedText(removed)};
-        if (apply)
-            for (size_t k = at.size(); k-- > 0;) items.erase(items.begin() + static_cast<std::ptrdiff_t>(at[k]));
+        if (apply) {
+            size_t next = 0, to = 0;
+            for (size_t i = 0; i < items.size(); ++i) {
+                if (next < at.size() && at[next] == i) ++next;
+                else items[to++] = items[i];
+            }
+            items.resize(to);
+        }
         return true;
     }
     }

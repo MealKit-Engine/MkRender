@@ -425,6 +425,12 @@ void App::coeditFrame() {
         if (project(at, x, y)) ImGui::GetIO().AddMousePosEvent(x, y);
         else std::printf("SCRIPT mouse: %s is not on screen\n", rest.c_str());
         done();
+    } else if (word == "cursor") { // cursor <x> <y>: over that point of the window
+        std::istringstream args(rest);
+        f32 x = 0, y = 0;
+        args >> x >> y;
+        ImGui::GetIO().AddMousePosEvent(x, y);
+        done();
     } else if (word == "button") { // button down|up: the left one
         ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, rest == "down");
         done();

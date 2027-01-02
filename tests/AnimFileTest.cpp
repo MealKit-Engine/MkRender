@@ -1,4 +1,5 @@
 #include "AnimFile.h"
+#include "CutsceneStage.h"
 
 #include <cmath>
 #include <cstdio>
@@ -12,6 +13,69 @@ int g_failed = 0;
     do { \
         if (!(x)) std::printf("FAILED line %d: %s\n", __LINE__, #x), ++g_failed; \
     } while (false)
+
+// What is on a cutscene's timeline: read as the engine reads it, and only the changed line changes
+void cutsceneTimeline() {
+    using Kind = StageItem::Kind;
+    const std::string old = "# intro\r\n@format cutscene 1\r\nfile models/a.glb\r\nblendOut 0.6\r\nevent 0 Start\r\n";
+    StageFile f = stageFile(old);
+    CHECK(f.cues.size() == 1 && f.cues[0].line == 4 && f.cues[0].name == "Start" && !f.staged() && f.end(3.0f) == 3.0f);
+    StageItem late;
+    late.at = 2.5f, late.name = "Whoosh";
+    size_t line = 0;
+    const std::string two = stageAdd(old, {}, late, &line);
+    CHECK(two == old + "event 2.5 Whoosh\r\n" && line == 5); // an old file stays one
+    CHECK(stageRemove(two, 5) == old);
+
+    std::string t = stageAddTrack(old, "Mina", "models/mina.vrm");
+    CHECK(t.find("@format cutscene 2\r\n") != std::string::npos && t.ends_with("actor Mina models/mina.vrm\r\n"));
+    CHECK(stageAddTrack(t, "Mina", "models/b.glb") == t && stageAddTrack(t, "two words", "models/b.glb") == t);
+    t = stageAddTrack(t, "Big Gate", {});
+    StageItem key;
+    key.kind = Kind::Key, key.at = 2.0f, key.position = {0, 0, 4};
+    t = stageAdd(t, "Mina", key);
+    key.at = 0.0f, key.position = {0, 0, 0}, key.turn = {0, 90, 0}, key.scale = 2.0f;
+    t = stageAdd(t, "Mina", key);
+    CHECK(t.find("mina.vrm\r\n  key 0 0 0 0 turn 0 90 0 scale 2\r\n  key 2 0 0 4\r\nobject Big Gate\r\n") != std::string::npos);
+    StageItem hide;
+    hide.kind = Kind::Hide, hide.at = 3.0f;
+    t = stageAdd(t, "Big Gate", hide);
+    CHECK(stageAdd(t, {}, hide) == t && stageAdd(t, "Nobody", hide) == t);
+    StageItem said;
+    said.kind = Kind::Subtitle, said.at = 1.0f, said.seconds = 2.5f, said.object = "Mina", said.name = "Hello there: you";
+    t = stageAdd(t, {}, said);
+    StageItem spark;
+    spark.kind = Kind::Effect, spark.at = 0.5f, spark.seconds = 6.0f, spark.object = "Big Gate", spark.name = "spark";
+    t = stageAdd(t, {}, spark);
+    f = stageFile(t);
+    CHECK(f.staged() && f.tracks.size() == 2 && f.tracks[0].actor() && !f.tracks[1].actor() && f.end(3.0f) == 6.5f && stageProblems(t).empty());
+    CHECK(f.cues[2].name == "Hello there: you" && f.cues[2].object == "Mina" && f.cues[1].object == "Big Gate" && f.cues[1].seconds == 6.0f);
+    for (const StageTrack& track : f.tracks) // what was read writes the same line
+        for (const StageItem& i : track.items) CHECK(stageSet(t, i) == t);
+    for (const StageItem& i : f.cues) CHECK(stageSet(t, i) == t);
+    StageItem moved = f.cues[1];
+    moved.name = "two words";
+    CHECK(stageSet(t, moved) == t);
+    CHECK(stageSmooth(stageSmooth(t, "Mina", false), "Mina", true) == t && !stageFile(stageSmooth(t, "Mina", false)).tracks[0].smooth);
+    const std::string without = stageRemoveTrack(t, "Big Gate");
+    CHECK(without.find("Gate") == std::string::npos && without.find("effect 0.5 spark for 6\r\n") != std::string::npos);
+    CHECK(stageActorName(f, "models/mina.vrm") == "Mina2" && stageActorName(f, "models/old man.glb") == "Old_man");
+    CHECK(cutsceneSet(t, "length", "4").find("blendOut 0.6\r\nlength 4\r\nevent 0") != std::string::npos);
+
+    // The moment
+    CHECK(stageVisible(f.tracks[1], 2.9f) && !stageVisible(f.tracks[1], 3.0f));
+    StagePlace at;
+    CHECK(!stagePlace(f.tracks[1], 1.0f, at) && stagePlace(f.tracks[0], 1.0f, at) && std::fabs(at.position.z - 2.0f) < 1e-5f && std::fabs(at.scale - 1.5f) < 1e-5f);
+    CHECK(stagePlace(f.tracks[0], 0.0f, at) && mkrender::length(rotate(at.rotation, {0, 0, 1}) - mkrender::Vec3{1, 0, 0}) < 1e-5f);
+    CHECK(stagePlace(f.tracks[0], 9.0f, at) && at.position.z == 4.0f);
+
+    // Lines that say nothing are named, and the rest is read
+    const std::string broken = "@format cutscene 2\nactor Mina\n  key 0 0 0 0\nobject Gate\n  key 1 2\n  dance 1\n  show 1\nsound x door\nsound 1 door at Gate\n  key 0 0 0 0\n";
+    f = stageFile(broken);
+    CHECK(f.tracks.size() == 1 && f.tracks[0].items.size() == 1 && f.cues.size() == 1 && f.cues[0].object == "Gate");
+    const auto problems = stageProblems(broken);
+    CHECK(problems.size() == 5 && problems[0].line == 2 && problems[1].line == 5 && problems[4].line == 10);
+}
 } // namespace
 
 int main() {
@@ -43,14 +107,10 @@ int main() {
     CHECK(animAddEvent(text, 7, 0.0f, "Go") == text);
     // Cutscene files: seconds, and settings
     const std::string cut = "# intro\r\n@format cutscene 1\r\nfile models/a.glb\r\nblendOut 0.6\r\nevent 0 Start\r\n";
-    CHECK(cutsceneFile(cut).events.size() == 1 && cutsceneFile(cut).events[0].line == 4);
     CHECK(cutsceneValue(cut, "file") == "models/a.glb" && cutsceneValue(cut, "clip").empty());
-    const std::string late = cutsceneAddEvent(cut, 2.5f, "Whoosh");
-    CHECK(late == cut + "event 2.5 Whoosh\r\n");
-    CHECK(cutsceneRemoveEvent(late, 1) == cut);
-    CHECK(cutsceneSetEvent(late, 1, 3.0f, "Bang").find("event 3 Bang\r\n") != std::string::npos);
     CHECK(cutsceneSet(cut, "blendOut", "1").find("\r\nblendOut 1\r\n") != std::string::npos);
     CHECK(cutsceneSet(cut, "clip", "fly").find("blendOut 0.6\r\nclip fly\r\nevent 0 Start") != std::string::npos);
+    cutsceneTimeline();
     // A model held at a joint: z flipped like the palette, the object's transform on top, the joint's scale left out
     {
         const auto near = [](mkrender::Vec3 a, mkrender::Vec3 b) { return mkrender::length(a - b) < 1e-5f; };

@@ -538,7 +538,9 @@ void App::addScene(DrawList& list) {
     std::vector<std::pair<int, Decal>> decals;
     for (const Entity& e : m_scene.entities) {
         if (isHidden(e)) continue;
-        const Transform w = worldTransform(m_scene, e);
+        Transform w = worldTransform(m_scene, e);
+        const StageTrack* staged = cutTrack(e);
+        if (staged && (!stageVisible(*staged, m_cut.time) || !trackPlace(*staged, w))) continue;
         if (e.is(kKindSprite)) {
             f32 px = 0.5f, py = 0.5f;
             parseFloat(e.field("pivotX"), px);
@@ -706,6 +708,11 @@ void App::addScene(DrawList& list) {
             const std::string material = e.field("material");
             const ModelEntry& m = m_assets.model(e.model, material);
             if (const std::string problem = m_assets.materialError(e.model, material); !problem.empty()) reportProblem("Object " + e.name + ": " + problem);
+            if (m.ok && staged && (staged->has(StageItem::Kind::Anim) || staged->has(StageItem::Kind::Face))) {
+                inst.position = w.position, inst.rotation = w.rotation, inst.scale = w.scale;
+                addStagedModel(list, *staged, m, inst);
+                continue;
+            }
             if (m.ok && m.skinned()) {
                 const std::vector<BoneMatrix>& palette = posePalette(e, m);
                 inst.position = w.position;
@@ -732,6 +739,7 @@ void App::addScene(DrawList& list) {
         inst.scale = w.scale;
         list.add(mesh, inst);
     }
+    if (cutShown()) addActors(list);
     std::stable_sort(decals.begin(), decals.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& [order, decal] : decals) list.addDecal(decal);
     m_waterSurfaces.draw(*m_renderer, m_waterSheets, list);
@@ -822,6 +830,7 @@ void App::frame(f64 dt) {
     drawAnimGraph();
     drawCutscene();
     drawProjectSettings();
+    drawCharacter();
     m_matGraph.iconFont = iconFont;
     m_matGraph.draw(*m_renderer, m_assets, m_project, m_time, m_showMatGraph);
     drawProblems();
@@ -838,7 +847,8 @@ void App::frame(f64 dt) {
         drawOverlay();
         drawViewMode();
         drawPlayButtons();
-        if (!drawAttachGizmo()) drawGizmo();
+        if (!drawAttachGizmo() && !drawStageGizmo()) drawGizmo();
+        drawStageOverlay();
         drawFieldHandles();
         drawSpotHandle();
         drawPathHandles();

@@ -315,6 +315,12 @@ void App::cutsceneAddKey(const StageTrack& track, f32 time, const Transform& pla
     m_cut.line = line, m_cut.key = -1, m_cut.editing = false;
 }
 
+// What the middle of the view shows: where something new stands
+Vec3 App::viewSpot() {
+    SurfaceHit hit;
+    return m_uiW > 2.0f && surfaceUnder(m_uiX + m_uiW * 0.5f, m_uiY + m_uiH * 0.5f, false, hit) ? hit.position : m_pivot;
+}
+
 void App::cutsceneAddActor(const std::string& model, Vec3 at) {
     const std::string name = stageActorName(m_cut.stage, model);
     std::string text = stageAddTrack(m_cut.text, name, model);
@@ -387,7 +393,7 @@ void App::drawCutsceneAdd() {
     if (ImGui::BeginMenu(tr("Character or model"))) {
         const std::string wanted = search();
         for (const std::string& file : m_assets.modelFiles())
-            if ((wanted.empty() || lower(file).find(wanted) != std::string::npos) && ImGui::MenuItem(file.c_str())) cutsceneAddActor(file, m_pivot);
+            if ((wanted.empty() || lower(file).find(wanted) != std::string::npos) && ImGui::MenuItem(file.c_str())) cutsceneAddActor(file, viewSpot());
         ImGui::EndMenu();
     }
     ImGui::SetItemTooltip("%s", tr("It is there only while the cutscene plays"));
@@ -726,7 +732,7 @@ void App::drawCutsceneTracks(f32 height, f32 length) {
         if (const ImGuiPayload* drop = ImGui::AcceptDragDropPayload(kDragAsset)) {
             const std::string file(static_cast<const char*>(drop->Data), static_cast<size_t>(drop->DataSize));
             const std::vector<std::string>& models = m_assets.modelFiles();
-            if (std::find(models.begin(), models.end(), file) != models.end()) change = [this, file] { cutsceneAddActor(file, m_pivot); };
+            if (std::find(models.begin(), models.end(), file) != models.end()) change = [this, file] { cutsceneAddActor(file, viewSpot()); };
         }
         ImGui::EndDragDropTarget();
     }
@@ -989,7 +995,8 @@ void App::drawCutscene() {
     length = std::max(length, 1.0f);
 
     ImGui::SameLine();
-    if (ImGui::Button(m_cut.playing ? tr("Pause") : tr("Play"))) {
+    const f32 playWidth = std::max(ImGui::CalcTextSize(tr("Pause")).x, ImGui::CalcTextSize(tr("Play")).x) + ImGui::GetStyle().FramePadding.x * 2.0f; // the row stays as it is
+    if (ImGui::Button(m_cut.playing ? tr("Pause") : tr("Play"), ImVec2(playWidth, 0.0f))) {
         m_cut.playing = !m_cut.playing;
         if (m_cut.playing && m_cut.time >= end) m_cut.time = 0.0f;
     }

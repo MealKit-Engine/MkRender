@@ -561,6 +561,7 @@ private:
     void cutsceneAdd(const std::string& track, StageItem item); // and picks it
     void cutsceneAddKey(const StageTrack& track, f32 time, const Transform& place);
     void cutsceneAddActor(const std::string& model, Vec3 at);
+    Vec3 viewSpot();
     void cutsceneAddObject(const Entity& e);
     void removePicked();
     void duplicatePicked(); // at the playhead

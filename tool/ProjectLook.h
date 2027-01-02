@@ -39,6 +39,8 @@ struct ProjectLook {
     f32 probeGiCenterX = 0.0f, probeGiCenterY = 2.0f, probeGiCenterZ = 0.0f, probeGiHalfX = 12.0f, probeGiHalfY = 3.0f, probeGiHalfZ = 12.0f;
     u32 probeGiPerFrame = 2;
     f32 probeGiIntensity = 1.0f;
+    bool dynamicGi = false;
+    f32 dynamicGiDistance = 48.0f, dynamicGiIntensity = 1.0f;
     bool volumetricFog = false;
     f32 volumetricFogDensity = 0.02f, volumetricFogDistance = 60.0f, volumetricFogHeightFalloff = 0.0f;
     bool screenSpaceReflections = false;

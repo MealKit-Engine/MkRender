@@ -126,15 +126,11 @@ std::string animSetEvent(std::string_view text, size_t state, size_t event, floa
 std::string animRemoveEvent(std::string_view text, size_t state, size_t event);
 bool animEventName(std::string_view name); // one word, no '#'
 
-// A cutscene file (assets/cutscenes/<name>.cutscene, "@format cutscene 1"; module-asset Cutscene.h): one setting or event per line.
-// Its events are in seconds. The same rule: only the changed line is rewritten
-AnimFileState cutsceneFile(std::string_view text);                                  // its events; no name, no clips
-std::string cutsceneValue(std::string_view text, std::string_view key);             // "" if the file doesn't say
+// The settings of a cutscene file (assets/cutscenes/<name>.cutscene, "<key> <value>" lines; module-asset Cutscene.h). What is on its timeline:
+// CutsceneStage.h. The same rule: only the changed line is rewritten
+std::string cutsceneValue(std::string_view text, std::string_view key); // "" if the file doesn't say
 std::string cutsceneSet(std::string_view text, std::string_view key, const std::string& value);
-std::string cutsceneAddEvent(std::string_view text, float at, const std::string& name);
-std::string cutsceneSetEvent(std::string_view text, size_t event, float at, const std::string& name);
-std::string cutsceneRemoveEvent(std::string_view text, size_t event);
-// A new cutscene file's text. file: the camera's glTF relative to assets, clip: "" for the first
+// A new cutscene file's text. file: the camera's glTF relative to assets, "" without a camera; clip: "" for the first
 std::string cutsceneNew(const std::string& file, const std::string& clip);
 
 } // namespace mkrender::tool

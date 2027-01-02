@@ -3,6 +3,7 @@
 #include "AnimFile.h"
 #include "CameraClip.h"
 #include "CameraKeys.h"
+#include "CutsceneStage.h"
 
 #include "Assets.h"
 #include "ImportSettings.h"
@@ -569,31 +570,77 @@ private:
     std::vector<AnimFile> m_animUndo; // the files as they were before each change
     f64 m_animFilesAt = 0.0;
     bool m_showAnim = false;
-    // The Cutscene window: the project's cutscene files with their camera moving the view, and their events along the time
+    // The Cutscene window (AppCutscene.cpp): a cutscene file on one timeline, and its moment in the view
+    static constexpr size_t kNoLine = static_cast<size_t>(-1);
     void drawCutscene();
+    void openCutscene(const std::string& name);
     void loadCutscene();
+    void readStage();         // after m_cut.text changed
+    void readCutsceneNames(); // what its fields offer
+    void changeCutscene(const std::string& text); // writes the file, can be undone
+    void stepCutscene(bool undo);
+    bool cutKeys() const { return m_cutFocused && m_showCutscene; } // undo, redo, delete and duplicate are the cutscene's
+    bool writeFirstKey(const std::filesystem::path& path);
+    void changeCamera(const CameraPath& camera);
+    void keyCamera(f32 time);          // the view as it is; the first one makes the camera's file
+    void cutsceneAdd(const std::string& track, StageItem item); // and picks it
+    void cutsceneAddKey(const StageTrack& track, f32 time, const Transform& place);
+    void cutsceneAddActor(const std::string& model, Vec3 at);
+    Vec3 viewSpot();
+    void cutsceneAddObject(const Entity& e);
+    void removePicked();
+    void duplicatePicked(); // at the playhead
+    void drawCutsceneAdd();
+    StageItem cutsceneNewItem(StageItem item) const; // of its kind and time
+    void drawCutsceneTracks(f32 height, f32 length);
+    void drawCutsceneItem();
+    void drawCutsceneSettings(const CameraClip* clip);
+    f32 cutsceneEnd(const CameraClip* clip) const;
     struct CutsceneView {
         std::string name;                  // of assets/cutscenes/<name>.cutscene
         std::string path, text;            // the picked file
+        StageFile stage;                   // what it says
         std::string model, error;          // the camera file the clips are from
         std::filesystem::file_time_type modelTime{}; // of that file as read: exported again, it is read again
         std::vector<CameraClip> clips;
-        f32 time = 0.0f;
+        f32 time = 0.0f, zoom = 1.0f, scroll = 0.0f; // scroll: seconds left of the tracks' start
         bool playing = false, look = true; // look: the view is the cutscene's camera
-        int event = -1;
-        char event_name[64] = "";
+        bool show = true;                  // the view shows what the cutscene moves, and its actors
+        size_t line = kNoLine;             // the picked item, by its line in the file
+        std::string track;                 // the picked actor or object: its place has the handle in the view
+        u32 selected = 0;                  // the scene's selection as it was with that track
+        std::set<std::string> folded;      // tracks shown as one row
+        bool editing = false;              // edit is the picked item with what is being typed
+        StageItem edit;
+        size_t drag = kNoLine;             // the item that is dragged along the time
+        bool dragEnd = false;              // by its end
+        f32 grab = 0.0f, dragTo = 0.0f;
+        bool moving = false;               // the handle holds the track at moved
+        Transform moved;
         bool keyed = false; // the camera file is one keyed here, and path says its keys
         CameraPath camera;
         std::string cameraText; // that file as read
         int key = -1;
+        std::vector<std::string> reactions, sounds, voices, effects;
+        std::map<std::string, std::string> texts;
+        char filter[64] = "";
+        f32 top = 0.0f; // where the window begins on the screen
     } m_cut;
-    // The keys of a camera made here, on a track under the events, and what changes them
-    void drawCameraKeys(f32 left, f32 width, f32 span, bool editable);
+    // The moment in the view
+    bool cutShown() const { return m_showCutscene && m_cut.show && !m_fullDetail && m_cut.stage.staged(); }
+    const StageTrack* cutTrack(const Entity& e) const; // of an object of the scene, nullptr when the cutscene leaves it alone
+    bool trackPlace(const StageTrack& track, Transform& out) const; // now, in the world. False: nowhere in this scene
+    bool namedPlace(const std::string& name, Vec3& out) const;
+    void addStagedModel(DrawList& list, const StageTrack& track, const ModelEntry& model, InstanceData inst);
+    void addActors(DrawList& list);
+    bool drawStageGizmo();
+    void drawStageOverlay();
     PathKey viewKey(f32 time) const; // where the view is, as a key
     std::vector<std::string> m_cutNames;
-    std::vector<AnimFile> m_cutUndo;
+    std::vector<AnimFile> m_cutUndo, m_cutRedo;
     f64 m_cutAt = 0.0;
-    bool m_showCutscene = false;
+    bool m_showCutscene = false, m_openCutscene = false; // open: in front of the tabs beside it
+    bool m_cutFocused = false;
     // "New cutscene" in the Cutscene window: a name and a glTF with an animated camera
     void drawNewCutscene();
     struct NewCutscene {
@@ -603,6 +650,7 @@ private:
         std::vector<CameraClip> clips;
         std::string clip;
         bool keyed = true; // the camera is keyed here instead of coming from a file
+        bool none = false; // no camera
     } m_newCut;
     bool m_cutLook = false; // m_cutKey is the view's camera this frame
     bool m_cutWas = false;  // and was in the frame that is on the screen
@@ -620,7 +668,7 @@ private:
 public:
     void showAnimation() { m_showAnim = true; } // --animation
     void showAnimGraph() { openAnimGraph(); }    // --anim-graph
-    void showCutscene() { m_showCutscene = true; } // --cutscene
+    void showCutscene() { m_showCutscene = m_openCutscene = true; } // --cutscene
     void showMatGraph(const std::string& name) { m_matGraph.openGraph(m_project, name), m_showMatGraph = true; } // --graph
 private:
     void drawComposeSetting(const std::string& kind, const ComposeUse& use, const KindField& field);
@@ -901,6 +949,7 @@ private:
     std::vector<std::string> m_checkFiles; // still to read, one a frame (the object kinds are global: not on another thread)
     size_t m_checkNext = 0;
     std::vector<Problem> m_problems;
+    void checkTrack(const std::string& file, const StageTrack& track);
     u32 m_problemObject = 0;               // to select once its scene is open
     std::string m_problemScene;
 

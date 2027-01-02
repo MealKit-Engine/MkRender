@@ -24,7 +24,11 @@ else()
     target_compile_options(mkrender_meshopt PRIVATE -w)
 endif()
 
-add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppProblems.cpp AppCompare.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp Vrm.h Vrm.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Retarget.h Retarget.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp AssetTrash.h AssetTrash.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp AnimFile.h AnimFile.cpp AppAnim.cpp AppAnimGraph.cpp AppEffects.cpp AppProject.cpp AppShaderCost.cpp SceneMerge.h SceneMerge.cpp AppDiff.cpp RenderDoc.h RenderDoc.cpp CameraClip.h CameraClip.cpp CameraKeys.h CameraKeys.cpp TerrainTools.h TerrainTools.cpp AppTerrain.cpp CollisionShape.h CollisionShape.cpp NavMeshFile.h NavMeshFile.cpp AppNavMesh.cpp ImportSettings.h ImportSettings.cpp AssetImport.h AssetImport.cpp AppImport.cpp CharacterSetup.h CharacterSetup.cpp AppCharacter.cpp AppToolbar.cpp AppHierarchy.cpp AppFields.cpp AppCollision.cpp Strings.h ${imguizmo})
+add_executable(MkRender WIN32 main.cpp App.h AppShared.h App.cpp AppRender.cpp AppMenus.cpp AppPanels.cpp AppEditTools.cpp AppLights.cpp AppViewTools.cpp AppPrefabs.cpp AppProblems.cpp AppCompare.cpp AppAssets.cpp Assets.h Assets.cpp PaintedFiles.h PaintedFiles.cpp PickMesh.h PickMesh.cpp Model.h Model.cpp Vrm.h Vrm.cpp ModelLod.h ModelLod.cpp ProjectLook.h ProjectLook.cpp Anim.h Anim.cpp Retarget.h Retarget.cpp Process.cpp SceneFile.h SceneFile.cpp SceneEdit.h SceneEdit.cpp Prefab.h Prefab.cpp WriteCheck.h WriteCheck.cpp ViewTools.h ViewTools.cpp Lights.h Lights.cpp SceneFilter.h SceneFilter.cpp AssetOps.h AssetOps.cpp AssetTrash.h AssetTrash.cpp CoeditLink.h CoeditLink.cpp CoeditApp.cpp ComposeFile.h ComposeFile.cpp MatGraph.h MatGraph.cpp MatGraphPanel.h MatGraphPanel.cpp MatPreview.h MatPreview.cpp MatCost.h MatCost.cpp AnimFile.h AnimFile.cpp AppAnim.cpp AppAnimGraph.cpp AppEffects.cpp AppProject.cpp AppShaderCost.cpp SceneMerge.h SceneMerge.cpp AppDiff.cpp RenderDoc.h RenderDoc.cpp CameraClip.h CameraClip.cpp CameraKeys.h CameraKeys.cpp TerrainTools.h TerrainTools.cpp AppTerrain.cpp CollisionShape.h CollisionShape.cpp NavMeshFile.h NavMeshFile.cpp AppNavMesh.cpp ImportSettings.h ImportSettings.cpp AssetImport.h AssetImport.cpp AppImport.cpp AppToolbar.cpp AppHierarchy.cpp AppFields.cpp AppCollision.cpp Strings.h ${imguizmo})
+# The Cutscene window: the camera, and what else is on a cutscene's timeline
+target_sources(MkRender PRIVATE CutsceneStage.h CutsceneStage.cpp AppCutscene.cpp)
+# Character Setup: a dropped model becomes a character of the game
+target_sources(MkRender PRIVATE CharacterSetup.h CharacterSetup.cpp AppCharacter.cpp)
 # Measuring and capture
 target_sources(MkRender PRIVATE Measure.h Measure.cpp AppCapture.cpp)
 # Copies of a model or prefab along a path
@@ -132,7 +136,7 @@ if(MKRENDER_BUILD_TESTS)
     add_test(NAME mkrender_scenemerge_test COMMAND mkrender_scenemerge_test)
 
     # Events in animation state files (tests/AnimFileTest.cpp)
-    add_executable(mkrender_animfile_test ../tests/AnimFileTest.cpp AnimFile.cpp Anim.cpp Retarget.cpp)
+    add_executable(mkrender_animfile_test ../tests/AnimFileTest.cpp AnimFile.cpp CutsceneStage.cpp Anim.cpp Retarget.cpp)
     target_include_directories(mkrender_animfile_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(mkrender_animfile_test PRIVATE mkrender mkkit_strings)
     if(MSVC)

@@ -3,6 +3,7 @@
 #include "mkrhi/BcDecode.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -11,15 +12,20 @@
 #include "bc7enc.h"
 #include "rgbcx.h"
 #endif
+#if MKRHI_ASTC_ENCODE
+#include "astcenc.h"
+#endif
 
 // Moved from MealKit's modules/render/TextureCache.cpp: same mips, same blocks, same cache bytes and names.
 namespace mkrender {
 namespace {
 
-// Cache file: "MKTX", format version, platform format family (0 = BC; ASTC for mobile later), mkrhi::Format, size, mip count, data
+// Cache file: "MKTX", format version, platform format family (0 = BC, 1 = ASTC), mkrhi::Format, size, mip count, data
 constexpr u32 kMagic = 0x58544B4D; // "MKTX"
 constexpr u32 kVersion = 2;        // bump when the compression changes (it's in the cache name, so old files aren't used). 2: opaque stays opaque
-constexpr u32 kFamilyBc = 0;
+constexpr u32 kFamilyBc = 0, kFamilyAstc = 1;
+
+std::atomic<TextureBlocks> g_blocks{TextureBlocks::Bc};
 
 struct Header {
     u32 magic, version, family, format, width, height, mipLevels, reserved;
@@ -87,7 +93,36 @@ void compress(const std::vector<u8>& rgba, u32 w, u32 h, TextureUsage usage, std
 }
 #endif
 
+#if MKRHI_ASTC_ENCODE
+// Every mip as ASTC 4x4 (16 bytes a block like BC7). A normal map keeps r and g in an RGB block with blue at 0, so it reads (r, g, 0, 1) like BC5
+bool compressAstc(const std::vector<std::vector<u8>>& mips, u32 width, u32 height, TextureUsage usage, std::vector<u8>& out) {
+    astcenc_config config;
+    const astcenc_profile profile = usage == TextureUsage::Color ? ASTCENC_PRF_LDR_SRGB : ASTCENC_PRF_LDR;
+    if (astcenc_config_init(profile, 4, 4, 1, ASTCENC_PRE_FAST, 0, &config) != ASTCENC_SUCCESS) return false;
+    if (usage == TextureUsage::Normal) config.cw_b_weight = config.cw_a_weight = 0.01f; // constant: all the precision to r and g
+    astcenc_context* context = nullptr;
+    if (astcenc_context_alloc(&config, 1, &context, nullptr) != ASTCENC_SUCCESS) return false;
+    const astcenc_swizzle swizzle = usage == TextureUsage::Normal ? astcenc_swizzle{ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_0, ASTCENC_SWZ_1}
+                                                                  : astcenc_swizzle{ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A};
+    bool ok = true;
+    for (size_t mip = 0; mip < mips.size() && ok; ++mip) {
+        const u32 w = std::max(1u, width >> mip), h = std::max(1u, height >> mip);
+        void* slice = const_cast<u8*>(mips[mip].data()); // the encoder only reads it
+        astcenc_image image{w, h, 1, ASTCENC_TYPE_U8, &slice};
+        const size_t start = out.size(), bytes = mkrhi::textureMipBytes(mkrhi::Format::Astc4x4Unorm, w, h);
+        out.resize(start + bytes);
+        ok = (mip == 0 || astcenc_compress_reset(context) == ASTCENC_SUCCESS) &&
+             astcenc_compress_image(context, &image, &swizzle, out.data() + start, bytes, 0) == ASTCENC_SUCCESS;
+    }
+    astcenc_context_free(context);
+    return ok;
+}
+#endif
+
 } // namespace
+
+void setTextureBlocks(TextureBlocks blocks) { g_blocks = blocks; }
+TextureBlocks textureBlocks() { return g_blocks; }
 
 void buildMips(const u8* rgba, u32 width, u32 height, bool srgb, bool normal, std::vector<std::vector<u8>>& mips) {
     mips.clear();
@@ -124,21 +159,30 @@ void buildMips(const u8* rgba, u32 width, u32 height, bool srgb, bool normal, st
     }
 }
 
-bool hasTextureCompression() { return MKBAKE_BC != 0; }
+bool hasTextureCompression(TextureBlocks blocks) { return blocks == TextureBlocks::Astc ? MKRHI_ASTC_ENCODE != 0 : MKBAKE_BC != 0; }
 
 bool compressTexture(const u8* rgba, u32 width, u32 height, TextureUsage usage, CompressedTexture& out) {
-#if MKBAKE_BC
+    if (!hasTextureCompression(textureBlocks())) return false;
+#if MKBAKE_BC || MKRHI_ASTC_ENCODE
     std::vector<std::vector<u8>> mips;
     buildMips(rgba, width, height, usage == TextureUsage::Color, usage == TextureUsage::Normal, mips);
     out.width = width;
     out.height = height;
     out.mipLevels = static_cast<u32>(mips.size());
+    out.data.clear();
+#if MKRHI_ASTC_ENCODE
+    if (textureBlocks() == TextureBlocks::Astc) {
+        out.format = usage == TextureUsage::Color ? mkrhi::Format::Astc4x4Srgb : mkrhi::Format::Astc4x4Unorm;
+        return compressAstc(mips, width, height, usage, out.data);
+    }
+#endif
+#if MKBAKE_BC
     out.format = usage == TextureUsage::Normal  ? mkrhi::Format::Bc5Unorm
                  : usage == TextureUsage::Color ? mkrhi::Format::Bc7Srgb
                                                 : mkrhi::Format::Bc7Unorm;
-    out.data.clear();
     for (u32 mip = 0; mip < out.mipLevels; ++mip)
         compress(mips[mip], std::max(1u, width >> mip), std::max(1u, height >> mip), usage, out.data);
+#endif
     return true;
 #else
     (void)rgba, (void)width, (void)height, (void)usage, (void)out;
@@ -150,13 +194,14 @@ std::string textureCacheName(const void* encoded, size_t bytes, TextureUsage usa
     u64 h = fnv1a64(encoded, bytes);
     const u64 parts[2] = {static_cast<u64>(usage), kVersion}; // MealKit Hasher::add(u64) twice
     h = fnv1a64(parts, sizeof(parts), h);
+    if (const u64 family = kFamilyAstc; textureBlocks() == TextureBlocks::Astc) h = fnv1a64(&family, sizeof(family), h); // BC names stay as they were
     char name[40];
     std::snprintf(name, sizeof(name), "%016llx.mktex", static_cast<unsigned long long>(h));
     return name;
 }
 
 std::string textureFileBytes(const CompressedTexture& t) {
-    const Header hd{kMagic, kVersion, kFamilyBc, static_cast<u32>(t.format), t.width, t.height, t.mipLevels, 0};
+    const Header hd{kMagic, kVersion, mkrhi::isAstc(t.format) ? kFamilyAstc : kFamilyBc, static_cast<u32>(t.format), t.width, t.height, t.mipLevels, 0};
     std::string file(reinterpret_cast<const char*>(&hd), sizeof(hd));
     file.append(reinterpret_cast<const char*>(t.data.data()), t.data.size());
     return file;
@@ -166,9 +211,9 @@ bool readTextureFile(const std::string& file, CompressedTexture& out) {
     if (file.size() < sizeof(Header)) return false;
     Header hd;
     std::memcpy(&hd, file.data(), sizeof(hd));
-    if (hd.magic != kMagic || hd.version < 1 || hd.version > kVersion || hd.family != kFamilyBc || hd.mipLevels == 0 || hd.mipLevels > 16) return false;
+    if (hd.magic != kMagic || hd.version < 1 || hd.version > kVersion || hd.family > kFamilyAstc || hd.mipLevels == 0 || hd.mipLevels > 16) return false;
     const mkrhi::Format format = static_cast<mkrhi::Format>(hd.format);
-    if (!mkrhi::isBlockCompressed(format)) return false;
+    if (hd.family == kFamilyAstc ? !mkrhi::isAstc(format) : !mkrhi::isBc(format)) return false;
     u64 expect = 0;
     for (u32 mip = 0; mip < hd.mipLevels; ++mip)
         expect += mkrhi::textureMipBytes(format, std::max(1u, hd.width >> mip), std::max(1u, hd.height >> mip));

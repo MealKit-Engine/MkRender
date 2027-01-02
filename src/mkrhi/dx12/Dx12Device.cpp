@@ -1,5 +1,6 @@
 #include "Dx12.h"
 
+#include "mkrhi/BcDecode.h"
 #include "mkrhi/PipelineCache.h"
 
 #include "mkrhi/Files.h"
@@ -799,7 +800,9 @@ Texture Device::createTexture(u32 width, u32 height, Format format) {
     return {static_cast<u32>(m->textures.size())};
 }
 
-Texture Device::createTexture(const TextureInit& init) {
+Texture Device::createTexture(const TextureInit& given) {
+    std::vector<u8> decoded; // no graphics card of a PC samples ASTC
+    const TextureInit init = textureForGpu(given, true, false, decoded);
     Impl::TextureEntry entry;
     entry.format = toDxgi(init.format);
     D3D12_RESOURCE_DESC td{};

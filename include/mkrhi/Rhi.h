@@ -58,6 +58,7 @@ struct GpuInfo {
     u32 waveLaneCountMax = 0;
     bool uma = false; // shares memory with the CPU like integrated graphics
     bool bcTextures = true; // BC7/BC5 sampled by the GPU. Without it (most phones) the Vulkan and WebGPU backends decode them to RGBA8 at load (4x the memory)
+    bool astcTextures = false; // ASTC 4x4 sampled by the GPU (phones, Apple's chips). Without it decoded like BC, where the build has the decoder (MKRHI_ASTC)
     std::string unsupported; // min-spec shortfalls found by the backend (Vulkan version/features). Empty if none
 };
 
@@ -85,12 +86,15 @@ struct RenderTarget {
     explicit operator bool() const { return id != 0; }
 };
 
-// Texture formats. Srgb converts to linear on read (color textures). BC is 4×4 block compression (BC7 = color 16 bytes, BC5 = two channels 16 bytes)
+// Texture formats. Srgb converts to linear on read (color textures). BC is 4×4 block compression (BC7 = color 16 bytes, BC5 = two channels 16 bytes),
+// ASTC 4x4 the one phones have (16 bytes too; a normal map keeps (r, g, 0, 1) in it). Values are stored in files: new ones go at the end
 // Rgb9e5: HDR (shared exponent, 4 bytes. Sky/reflection cubemaps). Rgba16Float and R32Float are for storage textures (compute)
-enum class Format : u8 { R8Unorm, Rgba8Unorm, Rgba8Srgb, Bc7Unorm, Bc7Srgb, Bc5Unorm, Rgb9e5, Rgba16Float, R32Float };
+enum class Format : u8 { R8Unorm, Rgba8Unorm, Rgba8Srgb, Bc7Unorm, Bc7Srgb, Bc5Unorm, Rgb9e5, Rgba16Float, R32Float, Astc4x4Unorm, Astc4x4Srgb };
 
-inline bool isBlockCompressed(Format f) { return f == Format::Bc7Unorm || f == Format::Bc7Srgb || f == Format::Bc5Unorm; }
-// Bytes of one mip (no gaps between rows, block rows for BC)
+inline bool isBc(Format f) { return f == Format::Bc7Unorm || f == Format::Bc7Srgb || f == Format::Bc5Unorm; }
+inline bool isAstc(Format f) { return f == Format::Astc4x4Unorm || f == Format::Astc4x4Srgb; }
+inline bool isBlockCompressed(Format f) { return isBc(f) || isAstc(f); }
+// Bytes of one mip (no gaps between rows, block rows for BC and ASTC)
 inline u64 textureMipBytes(Format f, u32 width, u32 height) {
     if (isBlockCompressed(f)) return static_cast<u64>((width + 3) / 4) * ((height + 3) / 4) * 16;
     return static_cast<u64>(width) * height * (f == Format::R8Unorm ? 1u : f == Format::Rgba16Float ? 8u : 4u);

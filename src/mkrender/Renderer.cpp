@@ -2206,7 +2206,7 @@ bool squareTexture(const mkrhi::TextureInit& given, mkrhi::TextureInit& square, 
     const auto powerOfTwo = [](u32 v) { return (v & (v - 1)) == 0; };
     if (given.cube || !given.data || (given.width == given.height && powerOfTwo(given.width) && given.width >= 4 && given.width <= 2048)) return false;
     std::vector<u8> decoded;
-    const mkrhi::TextureInit from = mkrhi::textureWithoutBc(given, decoded);
+    const mkrhi::TextureInit from = mkrhi::textureForGpu(given, false, false, decoded);
     if (from.format != mkrhi::Format::Rgba8Unorm && from.format != mkrhi::Format::Rgba8Srgb) return false;
     constexpr u32 kLargest = 512;
     const u8* src = static_cast<const u8*>(from.data);

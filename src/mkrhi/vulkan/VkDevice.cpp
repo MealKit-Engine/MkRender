@@ -486,6 +486,7 @@ void Device::Impl::beginOverlay(const f32* clearColor) {
 // made on first use. Attachments stay in their attachment layouts; the explicit barriers around a pass do the transitions
 VkRenderPass Device::Impl::renderPass(VkFormat color, VkFormat depth, VkAttachmentLoadOp colorLoad, VkAttachmentLoadOp depthLoad,
                                       VkAttachmentStoreOp depthStore, bool depthReadOnly) {
+    const std::lock_guard lock(renderPassMutex);
     for (const RenderPassEntry& e : renderPasses)
         if (e.color == color && e.depth == depth && e.colorLoad == colorLoad && e.depthLoad == depthLoad && e.depthStore == depthStore &&
             e.depthReadOnly == depthReadOnly)
@@ -981,6 +982,7 @@ const std::string& Device::initError() const {
 void Device::shutdown() {
     if (!m) return;
     if (m->device) {
+        m->later.stop([this](size_t slot, VkPipeline p) { m->pipelines[slot] = p; }); // destroyed with the others
         vkDeviceWaitIdle(m->device);
         if (m->pipelineCache) {
             size_t size = 0;
@@ -1715,12 +1717,20 @@ void Device::beginPipelines() {
 void Device::endPipelines() {
     if (!m || !m->batch.open) return;
     m->batch.open = false;
-    const std::vector<detail::PipelineBatch::Item> items = std::exchange(m->batch.items, {});
+    std::vector<detail::PipelineBatch::Item> items = std::exchange(m->batch.items, {});
+    m->later.add(detail::PipelineBatch::takeLater(items), [impl = m](const detail::PipelineBatch::Item& item) {
+        return impl->buildPipeline(item.graphics, impl->colorFormat(item.graphics.target));
+    });
     for (const auto& item : items) // the render passes are made here, so the threads only look them up
         if (!item.compute) m->pipelinePass(item.graphics.target, m->colorFormat(item.graphics.target));
     detail::PipelineBatch::run(items, [this](const detail::PipelineBatch::Item& item) {
         m->pipelines[item.slot] = item.compute ? m->buildComputePipeline(item.cs) : m->buildPipeline(item.graphics, m->colorFormat(item.graphics.target));
     });
+}
+
+VkPipeline Device::Impl::pipeline(size_t slot) {
+    if (!pipelines[slot]) later.take(slot, pipelines[slot]);
+    return pipelines[slot];
 }
 
 bool Device::recreatePipeline(Pipeline pipeline, const ComputePipelineDesc& desc) {
@@ -1740,6 +1750,7 @@ bool Device::recreatePipeline(Pipeline pipeline, const ComputePipelineDesc& desc
 bool Device::recreatePipeline(Pipeline pipeline, const PipelineDesc& desc) {
     if (!m || m->inFrame || !pipeline || pipeline.id > m->pipelines.size() || m->pipelineIsCompute[pipeline.id - 1]) return false;
     vkDeviceWaitIdle(m->device);
+    m->later.finish([this](size_t slot, VkPipeline p) { m->pipelines[slot] = p; }); // they use the cache
     const VkPipelineCache cache = m->pipelineCache; // hot reload: not cached (the file would only grow)
     m->pipelineCache = VK_NULL_HANDLE;
     createPipeline(desc); // the new one appended at the end goes into the original slot
@@ -2186,7 +2197,7 @@ void CommandList::setPipeline(Pipeline pipeline) {
     const VkPipelineBindPoint point = compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
     m->computeBound = compute;
     const auto& overlay = m->overlayPipelines[pipeline.id - 1];
-    vkCmdBindPipeline(cmd, point, overlay && overlay->wide && m->boundFormat == kCanvasFormat ? overlay->wide : m->pipelines[pipeline.id - 1]);
+    vkCmdBindPipeline(cmd, point, overlay && overlay->wide && m->boundFormat == kCanvasFormat ? overlay->wide : m->pipeline(pipeline.id - 1));
     // The debug UI may have bound its own set, so rebind every time
     vkCmdBindDescriptorSets(cmd, point, m->pipelineLayout, 0, 1, &m->descriptorSet, 0, nullptr);
 }

@@ -499,6 +499,7 @@ const std::string& Device::initError() const {
 
 void Device::shutdown() {
     if (!m) return;
+    m->later.stop([](size_t, ComPtr<ID3D12PipelineState>) {});
     if (m->queue && m->fence) m->waitIdle();
     if (m->library && m->libraryDirty) {
         const u32 count = static_cast<u32>(m->libraryKeys.size());
@@ -1144,10 +1145,18 @@ void Device::beginPipelines() {
 void Device::endPipelines() {
     if (!m || !m->batch.open) return;
     m->batch.open = false;
-    const std::vector<detail::PipelineBatch::Item> items = std::exchange(m->batch.items, {});
+    std::vector<detail::PipelineBatch::Item> items = std::exchange(m->batch.items, {});
+    m->later.add(detail::PipelineBatch::takeLater(items), [impl = m](const detail::PipelineBatch::Item& item) {
+        return impl->buildPipeline(item.graphics, impl->colorFormat(item.graphics.target));
+    });
     detail::PipelineBatch::run(items, [this](const detail::PipelineBatch::Item& item) {
         m->pipelines[item.slot] = item.compute ? m->buildComputePipeline(item.cs) : m->buildPipeline(item.graphics, m->colorFormat(item.graphics.target));
     });
+}
+
+ID3D12PipelineState* Device::Impl::pipeline(size_t slot) {
+    if (!pipelines[slot]) later.take(slot, pipelines[slot]);
+    return pipelines[slot].Get();
 }
 
 bool Device::recreatePipeline(Pipeline pipeline, const ComputePipelineDesc& desc) {
@@ -1165,6 +1174,7 @@ bool Device::recreatePipeline(Pipeline pipeline, const ComputePipelineDesc& desc
 bool Device::recreatePipeline(Pipeline pipeline, const PipelineDesc& desc) {
     if (!m || m->inFrame || !pipeline || pipeline.id > m->pipelines.size() || m->pipelineIsCompute[pipeline.id - 1]) return false;
     m->waitIdle();
+    m->later.finish([this](size_t slot, ComPtr<ID3D12PipelineState> p) { m->pipelines[slot] = std::move(p); }); // they use the library
     ComPtr<ID3D12PipelineLibrary1> library = std::move(m->library); // hot reload: not cached (the file would only grow)
     createPipeline(desc); // the new one appended at the end goes into the original slot
     m->library = std::move(library);
@@ -1584,7 +1594,7 @@ void CommandList::setPipeline(Pipeline pipeline) {
     Device::Impl* m = m_device->impl();
     ID3D12GraphicsCommandList* list = m->list.Get();
     const auto& overlay = m->overlayPipelines[pipeline.id - 1];
-    list->SetPipelineState(overlay && overlay->wide && m->boundFormat == kCanvasFormat ? overlay->wide.Get() : m->pipelines[pipeline.id - 1].Get());
+    list->SetPipelineState(overlay && overlay->wide && m->boundFormat == kCanvasFormat ? overlay->wide.Get() : m->pipeline(pipeline.id - 1));
     // The debug UI may have bound its own root signature/heap, so rebind every time (root constants after this)
     ID3D12DescriptorHeap* heaps[] = {m->srvHeap.Get()};
     list->SetDescriptorHeaps(1, heaps);

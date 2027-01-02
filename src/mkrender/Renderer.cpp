@@ -35,6 +35,8 @@
 #include "g_ForwardMToonPbrPS.h"
 #include "g_ForwardMToonToonPS.h"
 #include "g_ForwardPbrPS.h"
+#include "g_ForwardPlainGiPbrPS.h"
+#include "g_ForwardPlainGiToonPS.h"
 #include "g_ForwardPlainPbrPS.h"
 #include "g_ForwardPlainToonPS.h"
 #include "g_ForwardToonPS.h"
@@ -301,14 +303,18 @@ constexpr u32 kTerrainLayers8 = kMaterialUnlit; // Forward.hlsl: the bit means t
 const mkrhi::ShaderCode kLightingPS[kLightingModelCount] = {
     {g_ForwardPbrPS, sizeof(g_ForwardPbrPS)}, {g_ForwardToonPS, sizeof(g_ForwardToonPS)}, {g_ForwardUnlitPS, sizeof(g_ForwardUnlitPS)}};
 const char* const kLightingDefines[kLightingModelCount] = {"LIGHTING_MODEL=0 -D MK_MTOON=0", "LIGHTING_MODEL=1 -D MK_MTOON=0", "LIGHTING_MODEL=2"};
-// Two more variants of the lit ones. Code for a look costs every pixel time, also where it never runs (measured on integrated graphics), so the common
-// case gets a shader without the rest. Plain: neither the frame (plainFrame) nor the mesh (GpuMesh::plain) needs more. MToon: the mesh has a
+// Three more variants of the lit ones. Code for a look costs every pixel time, also where it never runs (measured on integrated graphics), so the common
+// case gets a shader without the rest. Plain: neither the frame (plainFrame) nor the mesh (GpuMesh::plain) needs more. PlainGi: the same plus
+// probe GI, whose frames had nothing but the normal shader before; made when GI is first used (buildGi). MToon: the mesh has a
 // kMaterialToon material (GpuMesh::toon). The Unlit model shades nothing, so it has neither
-enum Look : u32 { kLookPlain, kLookMToon, kLookCount };
+// When a pipeline is built (mkrhi::PipelineDesc::later). What nearly every game draws is there when init returns; the large shaders follow while it loads
+enum Later : u32 { kLaterNormal = 1, kLaterLooks, kLaterPost, kLaterViews };
+enum Look : u32 { kLookPlain, kLookMToon, kLookPlainGi, kLookCount };
 constexpr u32 kLookModelCount = 2;
 const mkrhi::ShaderCode kLookPS[kLookCount][kLookModelCount] = {
     {{g_ForwardPlainPbrPS, sizeof(g_ForwardPlainPbrPS)}, {g_ForwardPlainToonPS, sizeof(g_ForwardPlainToonPS)}},
-    {{g_ForwardMToonPbrPS, sizeof(g_ForwardMToonPbrPS)}, {g_ForwardMToonToonPS, sizeof(g_ForwardMToonToonPS)}}};
+    {{g_ForwardMToonPbrPS, sizeof(g_ForwardMToonPbrPS)}, {g_ForwardMToonToonPS, sizeof(g_ForwardMToonToonPS)}},
+    {{g_ForwardPlainGiPbrPS, sizeof(g_ForwardPlainGiPbrPS)}, {g_ForwardPlainGiToonPS, sizeof(g_ForwardPlainGiToonPS)}}};
 
 // Toon ramp texture width. Project images are resampled (down or up) to this width with nearest pixels: step edges don't blur
 constexpr u32 kToonRampWidth = 256;
@@ -753,7 +759,8 @@ struct Renderer::Impl {
     mkrhi::Pipeline forward[kLightingModelCount]; // one per lighting model (init builds all: switching doesn't hitch)
     mkrhi::Pipeline forwardLook[kLookCount][2][2][kLookModelCount]; // [look][skinned][two-sided] the same states with kLookPS
     mkrhi::PipelineDesc forwardLookDesc[kLookCount][2][2][kLookModelCount];
-    std::vector<u64> plainFrames; // ring offsets of this frame's constants that the plain shader is enough for (writeFrameConstants)
+    struct PlainFrame { u64 offset; u32 look; };
+    std::vector<PlainFrame> plainFrames; // ring offsets of this frame's constants that a plain shader is enough for, and which (writeFrameConstants)
     mkrhi::Pipeline outline;                      // outline pass (inverted hull)
     mkrhi::Pipeline magic;                        // translucent magic meshes (PSMagic: premultiplied blend, no depth writes, both faces)
     mkrhi::PipelineDesc magicDesc;
@@ -884,7 +891,8 @@ struct Renderer::Impl {
     Vec3 giPositionOf(u32 level, GiCell c) const;
     void noteGiChanges(const DrawList& list);
     bool drawGiShadow(Renderer& r, const DrawList& list);
-    bool giPossible() const { return giCapture && giRelight && giSurface && ssgiDepth && device.readsEveryTexture(); }
+    bool giPossible() const { return fogCs && ssgiDepth && device.readsEveryTexture(); } // fogCs: compute is available
+    bool buildGi(); // the pipelines of probe GI, at its first use: few games have it, and a first start builds every pipeline
     const DrawList* giList = nullptr; // the main view's list of this frame (DrawList::submit)
     bool inOffscreen = false, probeFace = false, overlayBegun = false; // probeFace: culling for a probe's faces (probeFaceRatio)
     // overlayBegun: the probe renders ran in beginOverlay (else endFrame runs them)
@@ -1318,6 +1326,7 @@ struct Renderer::Impl {
         mkrhi::PipelineDesc d = forwardDesc[0];
         d.wireframe = true;
         d.cullBack = false;
+        d.later = kLaterViews;
         return d;
     }
     mkrhi::PipelineDesc overdrawDesc() const {
@@ -1325,6 +1334,7 @@ struct Renderer::Impl {
         d.additiveBlend = true;
         d.depthTest = false;
         d.cullBack = false;
+        d.later = kLaterViews;
         return d;
     }
 
@@ -1364,7 +1374,9 @@ struct Renderer::Impl {
         static const char* const kLookDefines[kLookCount][2][kLookModelCount] = {
             {{"LIGHTING_MODEL=0 -D MK_MTOON=0 -D MK_PLAIN=1", "LIGHTING_MODEL=1 -D MK_MTOON=0 -D MK_PLAIN=1"},
              {"LIGHTING_MODEL=0 -D MK_MTOON=0 -D MK_PLAIN=1 -D SKINNED=1", "LIGHTING_MODEL=1 -D MK_MTOON=0 -D MK_PLAIN=1 -D SKINNED=1"}},
-            {{"LIGHTING_MODEL=0", "LIGHTING_MODEL=1"}, {"LIGHTING_MODEL=0 -D SKINNED=1", "LIGHTING_MODEL=1 -D SKINNED=1"}}};
+            {{"LIGHTING_MODEL=0", "LIGHTING_MODEL=1"}, {"LIGHTING_MODEL=0 -D SKINNED=1", "LIGHTING_MODEL=1 -D SKINNED=1"}},
+            {{"LIGHTING_MODEL=0 -D MK_MTOON=0 -D MK_PLAIN=2", "LIGHTING_MODEL=1 -D MK_MTOON=0 -D MK_PLAIN=2"},
+             {"LIGHTING_MODEL=0 -D MK_MTOON=0 -D MK_PLAIN=2 -D SKINNED=1", "LIGHTING_MODEL=1 -D MK_MTOON=0 -D MK_PLAIN=2 -D SKINNED=1"}}};
         for (u32 look = 0; look < kLookCount; ++look)
             for (u32 skin = 0; skin < 2; ++skin)
                 for (u32 two = 0; two < 2; ++two)
@@ -1507,9 +1519,13 @@ struct Renderer::Impl {
     // The variant that draws a mesh, kLookCount = the normal one. View modes have shaders of their own
     u32 lookOf(const GpuMesh& mesh) const {
         if (debugView != DebugView::None || static_cast<u32>(lighting) >= kLookModelCount) return kLookCount;
-        return mesh.toon ? kLookMToon : mesh.plain && plainFrame() ? kLookPlain : kLookCount;
+        return mesh.toon ? kLookMToon : mesh.plain ? plainLook() : kLookCount;
     }
-    bool plainFrame() const { return std::find(plainFrames.begin(), plainFrames.end(), frameOffset) != plainFrames.end(); }
+    u32 plainLook() const {
+        for (const PlainFrame& f : plainFrames)
+            if (f.offset == frameOffset) return f.look;
+        return kLookCount;
+    }
     bool buildSurface(SurfaceShader& s, const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex, bool create) {
         const auto copy = [](const mkrhi::ShaderCode& from, std::vector<u8>& to) {
             if (!from.data || !from.size) return false;
@@ -1640,6 +1656,7 @@ bool Renderer::init(const RendererDesc& desc) {
                                 {"MATERIAL", mkrhi::VertexFormat::Uint16x2, 20}};
     forward.vertexStride = sizeof(GpuVertex);
     forward.target = mkrhi::Target::Scene;
+    forward.later = kLaterNormal;
     for (u32 i = 0; i < kLightingModelCount; ++i) {
         m->forwardDesc[i] = forward;
         m->forwardDesc[i].ps = kLightingPS[i];
@@ -1653,6 +1670,7 @@ bool Renderer::init(const RendererDesc& desc) {
     m->magicDesc = forward;
     m->magicDesc.ps = {g_ForwardMagicPS, sizeof(g_ForwardMagicPS)};
     m->magicDesc.cullBack = false;
+    m->magicDesc.later = kLaterLooks;
     m->magicDesc.premultipliedBlend = true;
     m->magicDesc.depthWrite = false;
     m->magic = m->device.createPipeline(m->magicDesc);
@@ -1676,6 +1694,7 @@ bool Renderer::init(const RendererDesc& desc) {
         m->forwardOverdraw = m->device.createPipeline(m->overdrawDesc());
 #if MKRENDER_DEBUG_VIEWS
         m->forwardDebugDesc = m->forwardDesc[0];
+        m->forwardDebugDesc.later = kLaterViews;
         m->forwardDebugDesc.ps = {g_ForwardDebugPS, sizeof(g_ForwardDebugPS)};
         m->forwardDebug = m->device.createPipeline(m->forwardDebugDesc);
 #endif
@@ -1722,6 +1741,7 @@ bool Renderer::init(const RendererDesc& desc) {
     shadow.vs = {g_ShadowVS, sizeof(g_ShadowVS)};
     shadow.ps = {g_ShadowPS, sizeof(g_ShadowPS)};
     shadow.target = mkrhi::Target::Shadow;
+    shadow.later = 0;
     shadow.cullBack = false; // double-sided: thin objects and open models cast shadows without gaps (normal offset prevents light leaks)
     m->shadowDesc = shadow;
     m->shadowPipeline = m->device.createPipeline(shadow);
@@ -1742,6 +1762,8 @@ bool Renderer::init(const RendererDesc& desc) {
                 for (u32 look = 0; look < kLookCount; ++look) {
                     mkrhi::PipelineDesc& d = m->forwardLookDesc[look][skin][two][i] = *base[skin][two];
                     d.ps = kLookPS[look][i];
+                    d.later = look == kLookPlain ? 0 : look == kLookPlainGi ? kLaterNormal : kLaterLooks;
+                    if (look == kLookPlainGi) continue; // buildGi
                     m->forwardLook[look][skin][two][i] = m->device.createPipeline(d);
                 }
     }
@@ -1788,6 +1810,7 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.depthWrite = false;
     ao.premultipliedBlend = false;
     ao.target = mkrhi::Target::Hdr;
+    ao.later = kLaterPost;
     ao.ps = {g_SsaoAoPS, sizeof(g_SsaoAoPS)};
     m->ssaoAoDesc = ao;
     ao.ps = {g_SsaoGtaoPS, sizeof(g_SsaoGtaoPS)};
@@ -1820,12 +1843,9 @@ bool Renderer::init(const RendererDesc& desc) {
     m->fogApplyDesc = ao;
     m->fogApply = m->device.createPipeline(m->fogApplyDesc);
     m->fogCs = m->device.createComputePipeline({{g_FogCS, sizeof(g_FogCS)}});
-    m->giCapture = m->device.createComputePipeline({{g_GiCaptureCS, sizeof(g_GiCaptureCS)}});
-    m->giRelight = m->device.createComputePipeline({{g_GiRelightCS, sizeof(g_GiRelightCS)}});
     m->giSurfaceDesc = m->forwardDesc[0];
     m->giSurfaceDesc.ps = {g_GiSurfacePS, sizeof(g_GiSurfacePS)};
     m->giSurfaceDesc.cullBack = false; // a probe that sees back faces is inside something
-    m->giSurface = m->device.createPipeline(m->giSurfaceDesc);
     // Edge outline: one draw into the scene (premultiplied ink)
     ao.vs = {g_EdgeOutlineVS, sizeof(g_EdgeOutlineVS)};
     ao.ps = {g_EdgeOutlinePS, sizeof(g_EdgeOutlinePS)};
@@ -2676,7 +2696,7 @@ void Renderer::Impl::placeGi(const FrameParams& p) {
         GiBox box = giSet;
         if (p.giHalfExtent.x > 0.0f && p.giHalfExtent.y > 0.0f && p.giHalfExtent.z > 0.0f)
             box = {true, p.giCenter, {std::max(p.giHalfExtent.x, 0.5f), std::max(p.giHalfExtent.y, 0.5f), std::max(p.giHalfExtent.z, 0.5f)}, std::clamp(p.giIntensity, 0.0f, 4.0f)};
-        if (!box.on) return;
+        if (!box.on || !buildGi()) return;
         layoutGi(1, box.center - box.extent, {box.extent.x * 2.0f / kGiDimX, box.extent.y * 2.0f / kGiDimY, box.extent.z * 2.0f / kGiDimZ}, false);
         giStrength = box.strength;
         giBase[0] = {};
@@ -2707,7 +2727,7 @@ Vec3 Renderer::Impl::giPositionOf(u32 level, GiCell c) const {
 
 void Renderer::setProbeGi(bool enabled, Vec3 center, Vec3 halfExtent, u32 probesPerFrame, f32 intensity, f32 blend) {
     if (!m) return;
-    m->giSet.on = enabled && m->giPossible();
+    m->giSet.on = enabled && m->buildGi();
     m->giSet.center = center;
     m->giSet.extent = {std::max(halfExtent.x, 0.5f), std::max(halfExtent.y, 0.5f), std::max(halfExtent.z, 0.5f)};
     m->giPerFrame = std::clamp<u32>(probesPerFrame, 1, kGiMaxPerFrame);
@@ -2717,7 +2737,7 @@ void Renderer::setProbeGi(bool enabled, Vec3 center, Vec3 halfExtent, u32 probes
 
 void Renderer::setDynamicGi(bool enabled, f32 distance, f32 intensity) {
     if (!m) return;
-    m->giFollowSet = {enabled && m->giPossible(), std::clamp(distance, 12.0f, 240.0f), std::clamp(intensity, 0.0f, 4.0f)};
+    m->giFollowSet = {enabled && m->buildGi(), std::clamp(distance, 12.0f, 240.0f), std::clamp(intensity, 0.0f, 4.0f)};
 }
 
 bool Renderer::autoExposureSupported() const { return m && m->autoExposureCs; }
@@ -3887,12 +3907,12 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     if (mainView) plainFrames.clear();
     if (u8* cpu = device.allocUpload(sizeof(fc), kRingAlignment, offset)) {
         std::memcpy(cpu, &fc, sizeof(fc));
-        // Every field that Forward.hlsl tests behind !kPlain
+        // Every field that Forward.hlsl tests behind !kPlain; probe GI has a plain shader of its own
         const bool area = std::any_of(frameLights.begin(), frameLights.end(), [](const PointLight& l) { return l.areaWidth > 0.0f && l.areaHeight > 0.0f; });
         const bool shadowExtras = fc.shadow[1] && (fc.shadow[3] || fc.shadowFilter[0] > 0.0f || fc.shadowFilter[1] > 0.0f || std::bit_cast<u32>(fc.shadowFilter[3]));
-        if (!area && !shadowExtras && !fc.lights[3] && !fc.cluster[0] && !fc.giGrid[0] && !fc.probes[0] && fc.env[3] != 2 && fc.heightFog[0] <= 0.0f &&
+        if (!area && !shadowExtras && !fc.lights[3] && !fc.cluster[0] && !fc.probes[0] && fc.env[3] != 2 && fc.heightFog[0] <= 0.0f &&
             !fc.water[3] && fc.waterPlane[1] == 0.0f && !fc.water2[1])
-            plainFrames.push_back(*offset);
+            if (!fc.giGrid[0] || forwardLook[kLookPlainGi][0][0][0]) plainFrames.push_back({*offset, fc.giGrid[0] ? kLookPlainGi : kLookPlain});
     } else {
         warnOverflow(sizeof(fc));
     }
@@ -4854,6 +4874,28 @@ f32 screenHeightAt(const Mat4& viewProj, const BoundingSphere& bounds, const Ins
 }
 } // namespace
 
+bool Renderer::Impl::buildGi() {
+    if (giRelight) return true;
+    if (!giPossible()) return false;
+    device.beginPipelines();
+    giCapture = device.createComputePipeline({{g_GiCaptureCS, sizeof(g_GiCaptureCS)}});
+    giRelight = device.createComputePipeline({{g_GiRelightCS, sizeof(g_GiRelightCS)}});
+    giSurface = device.createPipeline(giSurfaceDesc);
+    for (u32 skin = 0; skin < 2; ++skin)
+        for (u32 two = 0; two < 2; ++two)
+            for (u32 i = 0; i < kLookModelCount; ++i) {
+                forwardLook[kLookPlainGi][skin][two][i] = device.createPipeline(forwardLookDesc[kLookPlainGi][skin][two][i]);
+#ifndef MKRHI_BACKEND_WEBGPU
+                if (skin || !gpuCullCs) continue;
+                mkrhi::PipelineDesc d = forwardLookDesc[kLookPlainGi][0][two][i];
+                d.vs = {g_ForwardCulledVS, sizeof(g_ForwardCulledVS)};
+                forwardCulledLook[kLookPlainGi][two][i] = device.createPipeline(d);
+#endif
+            }
+    device.endPipelines();
+    return giRelight && giCapture && giSurface;
+}
+
 bool Renderer::Impl::buildGpuCulling() {
 #ifdef MKRHI_BACKEND_WEBGPU
     return false;
@@ -4871,6 +4913,7 @@ bool Renderer::Impl::buildGpuCulling() {
         if (i >= kLookModelCount) continue;
         for (u32 look = 0; look < kLookCount; ++look)
             for (u32 two = 0; two < 2; ++two) {
+                if (look == kLookPlainGi && !giRelight) continue; // buildGi
                 d.ps = forwardLookDesc[look][0][two][i].ps;
                 d.cullBack = !two;
                 forwardCulledLook[look][two][i] = device.createPipeline(d);

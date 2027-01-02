@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.75.3 LANGUAGES C CXX)
+project(mkrender VERSION 0.76.0 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -399,9 +399,11 @@ if(MKRENDER_DXC)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardPbrPS LIGHTING_MODEL=0 MK_MTOON=0)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardMToonPbrPS LIGHTING_MODEL=0)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardPlainPbrPS LIGHTING_MODEL=0 MK_MTOON=0 MK_PLAIN=1)
+    mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardPlainGiPbrPS LIGHTING_MODEL=0 MK_MTOON=0 MK_PLAIN=2)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardToonPS LIGHTING_MODEL=1 MK_MTOON=0)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardMToonToonPS LIGHTING_MODEL=1)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardPlainToonPS LIGHTING_MODEL=1 MK_MTOON=0 MK_PLAIN=1)
+    mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardPlainGiToonPS LIGHTING_MODEL=1 MK_MTOON=0 MK_PLAIN=2)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardUnlitPS LIGHTING_MODEL=2)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardBlendPbrPS LIGHTING_MODEL=0 MK_BLEND=1)
     mkrender_shader(Forward.hlsl PSMain ps_6_6 g_ForwardBlendToonPS LIGHTING_MODEL=1 MK_BLEND=1)

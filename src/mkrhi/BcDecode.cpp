@@ -192,15 +192,21 @@ void decodeBcToRgba8(Format format, u32 width, u32 height, const void* data, u8*
         }
 }
 
-Format formatWithoutBc(Format format) {
-    if (!isBlockCompressed(format)) return format;
-    return format == Format::Bc7Srgb ? Format::Rgba8Srgb : Format::Rgba8Unorm;
+bool decodeBlocksToRgba8(Format format, u32 width, u32 height, const void* data, u8* rgba) {
+    if (isAstc(format)) return decodeAstcToRgba8(format, width, height, data, rgba);
+    decodeBcToRgba8(format, width, height, data, rgba);
+    return true;
 }
 
-TextureInit textureWithoutBc(const TextureInit& given, std::vector<u8>& pixels) {
+Format storedFormat(Format format, bool bc, bool astc) {
+    if (isBc(format) ? bc : isAstc(format) ? astc : true) return format;
+    return format == Format::Bc7Srgb || format == Format::Astc4x4Srgb ? Format::Rgba8Srgb : Format::Rgba8Unorm;
+}
+
+TextureInit textureForGpu(const TextureInit& given, bool bc, bool astc, std::vector<u8>& pixels) {
     TextureInit init = given;
-    if (!isBlockCompressed(given.format)) return init;
-    init.format = formatWithoutBc(given.format);
+    init.format = storedFormat(given.format, bc, astc);
+    if (init.format == given.format) return init;
     const u32 faces = given.cube ? 6u : 1u;
     u64 total = 0;
     for (u32 mip = 0; mip < given.mipLevels; ++mip) total += faces * textureMipBytes(init.format, std::max(1u, given.width >> mip), std::max(1u, given.height >> mip));
@@ -210,7 +216,7 @@ TextureInit textureWithoutBc(const TextureInit& given, std::vector<u8>& pixels) 
     for (u32 face = 0; face < faces; ++face)
         for (u32 mip = 0; mip < given.mipLevels; ++mip) {
             const u32 w = std::max(1u, given.width >> mip), h = std::max(1u, given.height >> mip);
-            decodeBcToRgba8(given.format, w, h, src, dst);
+            decodeBlocksToRgba8(given.format, w, h, src, dst);
             src += textureMipBytes(given.format, w, h);
             dst += textureMipBytes(init.format, w, h);
         }

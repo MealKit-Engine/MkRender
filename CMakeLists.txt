@@ -19,7 +19,7 @@
 #   MKRENDER_USER_CONFIG       header with the host's own math/mesh/image types (include/mkrender/Config.h), and
 #   MKRENDER_USER_CONFIG_INCLUDE_DIRS  the folders it needs
 cmake_minimum_required(VERSION 3.25)
-project(mkrender VERSION 0.74.3 LANGUAGES C CXX)
+project(mkrender VERSION 0.75.0 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -90,7 +90,18 @@ set(mkrhi_sources
     src/mkrhi/WaitTimer.h
     src/mkrhi/PipelineCache.h
     include/mkrhi/BcDecode.h
-    src/mkrhi/BcDecode.cpp)
+    src/mkrhi/BcDecode.cpp
+    src/mkrhi/AstcDecode.cpp)
+# ASTC (phones) with Arm's astc-encoder from MKRHI_ASTCENC_DIR: OFF, DECODE (a phone's build: pixels for code that needs them, and for a
+# GPU without ASTC) or ENCODE (tools that make textures for phones; decodes too)
+set(MKRHI_ASTC ENCODE CACHE STRING "ASTC textures on the CPU: OFF, DECODE or ENCODE")
+if(NOT MKRHI_ASTCENC_DIR)
+    set(MKRHI_ASTCENC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/astcenc)
+endif()
+set(mkrhi_astc_sources "")
+if(MKRHI_ASTC)
+    file(GLOB mkrhi_astc_sources ${MKRHI_ASTCENC_DIR}/*.cpp)
+endif()
 if(MKRHI_BACKEND STREQUAL "Vulkan")
     list(APPEND mkrhi_sources src/mkrhi/vulkan/Vk.h src/mkrhi/vulkan/VkDevice.cpp src/mkrhi/vulkan/VkLibs.cpp)
     set(mkrhi_imgui_source src/mkrhi/vulkan/VkImGui.cpp)
@@ -124,7 +135,31 @@ if(MKRHI_IMGUI_TARGET)
     list(APPEND mkrhi_sources ${mkrhi_imgui_source})
 endif()
 
-add_library(mkrhi ${mkrender_lib_type} ${mkrhi_sources})
+add_library(mkrhi ${mkrender_lib_type} ${mkrhi_sources} ${mkrhi_astc_sources})
+if(MKRHI_ASTC)
+    # The same bytes from every machine: one instruction set level per processor family, no fused multiply-adds
+    set(astc_neon 0)
+    set(astc_sse 0)
+    if(NOT EMSCRIPTEN AND "${CMAKE_SYSTEM_PROCESSOR};${CMAKE_OSX_ARCHITECTURES}" MATCHES "arm64|ARM64|aarch64")
+        set(astc_neon 1)
+    elseif(NOT EMSCRIPTEN AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        set(astc_sse 20)
+    endif()
+    set(astc_definitions "ASTCENC_NEON=${astc_neon};ASTCENC_SSE=${astc_sse};ASTCENC_SVE=0;ASTCENC_AVX=0;ASTCENC_POPCNT=0;ASTCENC_F16C=0")
+    if(NOT MKRHI_ASTC STREQUAL "ENCODE")
+        list(APPEND astc_definitions ASTCENC_DECOMPRESS_ONLY)
+    endif()
+    if(MSVC)
+        set(astc_options /W0 /fp:precise)
+    else()
+        set(astc_options -w -ffp-contract=off -fno-math-errno)
+    endif()
+    set_source_files_properties(${mkrhi_astc_sources} PROPERTIES
+        COMPILE_DEFINITIONS "${astc_definitions}" SKIP_UNITY_BUILD_INCLUSION ON
+        COMPILE_OPTIONS "${astc_options}")
+    target_include_directories(mkrhi SYSTEM PRIVATE ${MKRHI_ASTCENC_DIR})
+    target_compile_definitions(mkrhi PRIVATE MKRHI_ASTC=1)
+endif()
 target_include_directories(mkrhi PUBLIC include PRIVATE src)
 target_compile_features(mkrhi PUBLIC cxx_std_20)
 target_compile_definitions(mkrhi PUBLIC MKRENDER_VERSION="${PROJECT_VERSION}")
@@ -170,6 +205,7 @@ endif()
 # CPU baking without GPU or files (include/mkrender/Bake.h): sky HDRIs, reflection probes, .cube LUTs, texture mips and BC7/BC5.
 # MKBAKE_BC (default ON) compiles the BC encoders from MKBAKE_BC7ENC_DIR (bc7enc.cpp, rgbcx.cpp; default third_party/bc7enc);
 # a host that ships only already compressed textures can turn it off.
+# ASTC for phones comes with MKRHI_ASTC=ENCODE (above).
 option(MKBAKE_BC "Build BC7/BC5 texture compression into mkbake" ON)
 if(NOT MKBAKE_BC7ENC_DIR)
     set(MKBAKE_BC7ENC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/bc7enc)
@@ -181,9 +217,12 @@ endif()
 add_library(mkbake ${mkrender_lib_type} ${mkbake_sources})
 target_include_directories(mkbake PUBLIC include)
 target_link_libraries(mkbake PUBLIC mkrhi)
-target_compile_definitions(mkbake PRIVATE MKBAKE_BC=$<BOOL:${MKBAKE_BC}> $<$<BOOL:${WIN32}>:_CRT_SECURE_NO_WARNINGS>)
+target_compile_definitions(mkbake PRIVATE MKBAKE_BC=$<BOOL:${MKBAKE_BC}> MKRHI_ASTC_ENCODE=$<STREQUAL:${MKRHI_ASTC},ENCODE> $<$<BOOL:${WIN32}>:_CRT_SECURE_NO_WARNINGS>)
 if(MKBAKE_BC)
     target_include_directories(mkbake SYSTEM PRIVATE ${MKBAKE_BC7ENC_DIR})
+endif()
+if(MKRHI_ASTC STREQUAL "ENCODE")
+    target_include_directories(mkbake SYSTEM PRIVATE ${MKRHI_ASTCENC_DIR})
 endif()
 if(MKRENDER_USER_CONFIG)
     target_compile_definitions(mkbake PUBLIC MKRENDER_USER_CONFIG="${MKRENDER_USER_CONFIG}")

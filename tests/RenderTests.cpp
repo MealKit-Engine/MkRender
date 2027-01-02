@@ -132,6 +132,29 @@ void testBake() {
     buildMips(rgba.data(), 8, 4, true, false, mips);
     check(mips.size() == 4 && mips.back().size() == 4, "mips down to 1x1");
     CompressedTexture tex, texRead;
+    if (hasTextureCompression(TextureBlocks::Astc)) { // for phones: sizes, file, name, and the pixels that come back
+        std::vector<u8> picture(20 * 12 * 4), back(20 * 12 * 4);
+        for (u32 i = 0; i < 20 * 12; ++i) {
+            picture[i * 4] = static_cast<u8>(40 + i % 20 * 8), picture[i * 4 + 1] = static_cast<u8>(200 - i / 20 * 9), picture[i * 4 + 2] = 90, picture[i * 4 + 3] = 255;
+        }
+        const std::string bcName = textureCacheName("x", 1, TextureUsage::Color);
+        setTextureBlocks(TextureBlocks::Astc);
+        check(textureCacheName("x", 1, TextureUsage::Color) != bcName, "ASTC textures have names of their own");
+        for (const TextureUsage usage : {TextureUsage::Color, TextureUsage::Normal, TextureUsage::Linear}) {
+            check(compressTexture(picture.data(), 20, 12, usage, tex) && tex.mipLevels == 5 && tex.data.size() == (15 + 6 + 2 + 1 + 1) * 16, "ASTC sizes");
+            check(tex.format == (usage == TextureUsage::Color ? mkrhi::Format::Astc4x4Srgb : mkrhi::Format::Astc4x4Unorm), "ASTC formats");
+            check(readTextureFile(textureFileBytes(tex), texRead) && texRead.data == tex.data && texRead.format == tex.format, "ASTC file round trip");
+            check(mkrhi::decodeBlocksToRgba8(tex.format, 20, 12, tex.data.data(), back.data()), "ASTC decoder built in");
+            int off = 0;
+            for (size_t i = 0; i < back.size(); ++i) {
+                const int want = usage == TextureUsage::Normal && i % 4 == 2 ? 0 : picture[i];
+                off = std::max(off, std::abs(back[i] - want));
+            }
+            check(off <= 8, "ASTC keeps a smooth picture");
+        }
+        setTextureBlocks(TextureBlocks::Bc);
+        check(textureCacheName("x", 1, TextureUsage::Color) == bcName, "BC names are as before");
+    }
     if (compressTexture(rgba.data(), 8, 4, TextureUsage::Color, tex)) {
         check(tex.format == mkrhi::Format::Bc7Srgb && tex.mipLevels == 4 && tex.data.size() == 32 + 16 * 3, "BC7 sizes");
         check(readTextureFile(textureFileBytes(tex), texRead) && texRead.data == tex.data, "texture file round trip");

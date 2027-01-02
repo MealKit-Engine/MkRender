@@ -1026,6 +1026,7 @@ New instance... = 新規インスタンス...
 Edit material instance = マテリアルインスタンスを編集
 A copy of the picked material with values of its own = 選んだマテリアルの、独自の値を持つコピー
 Letters, digits, - and _ only = 半角英数字、-、_のみ
+A scene's name can't have spaces: use _ instead = シーン名に空白は使えません。代わりに _ を使ってください
 There is a file of that name already = 同じ名前のファイルがすでにあります
 The base material isn't there = ベースマテリアルがありません
 Own value (off: the base material's) = 独自の値(オフ: ベースマテリアルの値)

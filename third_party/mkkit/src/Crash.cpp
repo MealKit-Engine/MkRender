@@ -36,7 +36,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #if defined(__has_include)
-#if __has_include(<execinfo.h>)
+#if __has_include(<execinfo.h>) && !(defined(__ANDROID__) && __ANDROID_API__ < 33) // Android has the header, and the functions from version 13 on
 #include <dlfcn.h>
 #include <execinfo.h>
 #define MKKIT_BACKTRACE 1

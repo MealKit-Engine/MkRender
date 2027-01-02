@@ -330,7 +330,7 @@ Window:
   --size <w>x<h>          window size
   --command <name>        run a command once the window is up (may repeat)
   --palette <text>        open the command palette with this text
-  --frames <n>            quit after n frames;  --capture <png> saves the last one
+  --frames <n>            quit after n frames;  --capture <png> saves the last one;  --hidden never shows the window
   --click <x>,<y>, --press <key>   with --frames: input for screen checks
   --version               print the version
   --help, -h              print this
@@ -514,7 +514,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     mkkit::applyDarkCaption(window);
-    SDL_ShowWindow(window);
+    if (!common.hidden && goldenShots.empty()) SDL_ShowWindow(window);
 
     mkkit::ContextDesc context;
     context.docking = true;

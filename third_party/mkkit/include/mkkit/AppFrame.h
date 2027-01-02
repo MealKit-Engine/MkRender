@@ -17,6 +17,7 @@ namespace mkkit {
 inline float clampUiScale(float scale) { return scale < 0.75f ? 0.75f : scale > 2.0f ? 2.0f : scale; }
 
 // --frames N          quit after N frames (docs and tests); the saved window layout is then neither read nor written
+// --hidden            the window is never shown, but still draws (--frames runs while somebody works at the same PC)
 // --capture <png>     with --frames: save the last frame
 // --size <w>x<h>      the window's size at 100% display scale (screen checks of narrow windows)
 // --ui-scale <percent> the size of text and controls for this run, whatever the app's setting says
@@ -29,6 +30,7 @@ inline float clampUiScale(float scale) { return scale < 0.75f ? 0.75f : scale > 
 // --palette <text>    open the command palette with this text (screen checks)
 struct CommonArgs {
     long frames = 0;
+    bool hidden = false;       // --hidden
     std::string capture, lang, select;
     int width = 0, height = 0; // --size; 0: the app's own
     float uiScale = 0.0f;      // --ui-scale as a factor; 0: the user's

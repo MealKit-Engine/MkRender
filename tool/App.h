@@ -76,6 +76,7 @@ public:
     bool openProject(const std::string& dir); // folder with mealkit.project (opens its main scene)
     bool openFile(const std::string& path);   // .scene, or a .gltf/.glb shown in a new unsaved scene
     void setPending(const std::string& path) { m_pending = path; } // opened in the next frame: a file, or "project:<folder>"
+    void reportRefusedDrops();
     void dropFile(const std::string& file, f32 x, f32 y); // let go over the window there
     void openPending();
     void select(u32 id);
@@ -1196,6 +1197,7 @@ private:
     std::string m_pendingActionPath;
     bool m_quitConfirmed = false;
     std::string m_pending;
+    std::string m_refusedDrops, m_refusedAssets; // names of dropped files, for one message
     mkkit::FileDialog m_sceneDialog, m_projectDialog, m_saveDialog;
 
     // ---- Measuring and capture (AppCapture.cpp, Measure.h)

@@ -364,6 +364,7 @@ void App::checkExternalChange() {
 }
 
 void App::openPending() {
+    reportRefusedDrops();
     for (mkkit::FileDialog* dialog : {&m_sceneDialog, &m_projectDialog, &m_saveDialog})
         if (const std::string why = dialog->takeProblem(); !why.empty()) {
             // A Linux desktop without a portal or zenity: a scene can still be saved, by name, among the project's scenes. The question for the
@@ -412,7 +413,22 @@ void App::dropFile(const std::string& file, f32 x, f32 y) {
         queueImport(path, assetFolderAt(x, y), overView ? &at : nullptr);
         return;
     }
-    setPending(file);
+    // Only one file can be opened, but every file that can't be is named (reportRefusedDrops)
+    const std::string name = utf8Of(pathOf(path).filename());
+    if (mkkit::hasExtension(path, {".scene", ".gltf", ".glb", ".vrm"}) || name == "mealkit.project") setPending(file);
+    else if (!asset.empty() && assetimport::importable(path)) m_refusedAssets += (m_refusedAssets.empty() ? "" : ", ") + name;
+    else m_refusedDrops += (m_refusedDrops.empty() ? "" : ", ") + name;
+}
+
+// The files of one drop arrive one at a time: one message for all of them
+void App::reportRefusedDrops() {
+    if (!m_refusedDrops.empty()) {
+        if (!m_assets.assetsDir().empty() && !showStart()) say(trn("Cannot open %s: not a .scene, .gltf, .glb, .vrm, .png, .hdr, .cube or .prefab file"), m_refusedDrops.c_str());
+        else say(trn("Cannot open %s: not a .scene, .gltf, .glb or .vrm file"), m_refusedDrops.c_str());
+    }
+    if (!m_refusedAssets.empty()) say(trn("Cannot open %s: it is already in the project's assets"), m_refusedAssets.c_str());
+    m_refusedDrops.clear();
+    m_refusedAssets.clear();
 }
 
 // Runs now when nothing is edited, else drawSaveDialog asks first

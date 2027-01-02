@@ -530,7 +530,7 @@ int main(int argc, char** argv) {
     if (forUser) g_window = window;
     app.iconFont = fonts.icons;
     app.languageOverride = common.lang; // before init: it loads the language
-    app.setKeepPrefs(scriptFile.empty());
+    app.setKeepPrefs(scriptFile.empty() && goldenShots.empty()); // regression shots look the same whatever this PC's View settings are, and leave them alone
     app.init(window, renderer);
     app.buildCommands(forUser ? prefDir : std::string());
     app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);

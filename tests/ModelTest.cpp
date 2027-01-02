@@ -289,8 +289,10 @@ int main() {
     in::Plan plan = in::plan(source, root, "models");
     CHECK(plan.asset == "models/t.gltf" && plan.copies.size() == 3 && !plan.clash && plan.missing.size() == 1);
     CHECK(in::apply(plan, root).empty());
-    CHECK(std::filesystem::exists(assets / "models" / "tex" / "a.png") && std::filesystem::exists(assets / "models" / "up.bin"));
+    CHECK(std::filesystem::exists(assets / "textures" / "t" / "tex" / "a.png") && std::filesystem::exists(assets / "models" / "up.bin"));
     CHECK(!plan.text.empty() && !in::plan(source, root, "models").clash); // the same again: nothing to ask
+    CHECK(plan.text.find("\"../textures/t/tex/a.png\"") != std::string::npos && !std::filesystem::exists(assets / "models" / "tex"));
+    CHECK(in::homeFolder("x.hdr") == "textures");
     std::ofstream(outside / "tex" / "a.png", std::ios::binary) << "changed";
     CHECK(in::plan(source, root, "models").clash);
     plan = in::plan(source, root, "models", true);

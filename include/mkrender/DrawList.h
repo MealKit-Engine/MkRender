@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 namespace mkrender {
@@ -34,7 +35,7 @@ void cullViews(const Renderer& renderer, const std::vector<std::vector<InstanceD
     const f32 minRatio = renderer.probeFaceRatio(); // probe faces drop what covers less than about a texel (0 = off)
     const Vec3 eye = renderer.cameraPos();
     constexpr u32 kChunk = 2048; // const-ok: instances per job (about 20 µs; waking a worker for less costs more than it saves)
-    renderer.parallelFor(static_cast<u32>(total), kChunk, [&](u32 begin, u32 end) {
+    const auto test = [&](u32 begin, u32 end) {
         size_t mesh = static_cast<size_t>(std::upper_bound(out.first.begin(), out.first.end(), begin) - out.first.begin()) - 1;
         BoundingSphere b = boundsOf(mesh);
         constexpr u32 kBlock = 64; // const-ok: spheres side by side, so the compiler tests several with one instruction
@@ -69,7 +70,8 @@ void cullViews(const Renderer& renderer, const std::vector<std::vector<InstanceD
                     flags[k] = 0;
             }
         }
-    });
+    };
+    renderer.parallelFor(static_cast<u32>(total), kChunk, std::ref(test)); // by reference: a copy of the captures would be a heap allocation
 }
 
 // out.visible = what cullViews found inside views[view]. Each bucket stays in order, so the result is the same as a serial loop's

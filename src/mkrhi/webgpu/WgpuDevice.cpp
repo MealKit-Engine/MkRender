@@ -1055,6 +1055,10 @@ Texture Device::createTexture(const TextureInit& given) {
     std::vector<u8> decoded;
     if (!isBlockCompressed(m->blocks) && storedFormat(given.format, m->gpu.bcTextures, m->gpu.astcTextures) == given.format) m->blocks = given.format;
     const TextureInit init = textureForGpu(given, m->gpu.bcTextures && !isAstc(m->blocks), m->gpu.astcTextures && !isBc(m->blocks), decoded);
+    if (static bool told = false; isAstc(given.format) && !isAstc(init.format) && !told) {
+        told = true;
+        MKRHI_WARN("ASTC textures are decoded to RGBA8 at load, four times the memory (%s)", m->gpu.astcTextures ? "BC textures came first" : "this GPU doesn't read ASTC");
+    }
     Impl::TextureEntry entry;
     entry.cube = init.cube;
     const u32 layers = init.cube ? 6u : 1u;

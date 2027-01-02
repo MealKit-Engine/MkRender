@@ -1450,6 +1450,10 @@ Texture Device::createTexture(const TextureInit& given) {
     // A block family this GPU lacks: every face and mip decoded to RGBA8, packed in the same order (BcDecode.h)
     std::vector<u8> decoded;
     const TextureInit init = textureForGpu(given, m->bcTextures, m->gpu.astcTextures, decoded);
+    if (static bool told = false; isAstc(given.format) && !isAstc(init.format) && !told) {
+        told = true;
+        MKRHI_WARN("This GPU doesn't read ASTC: ASTC textures are decoded to RGBA8 at load, four times the memory");
+    }
     Impl::TextureEntry entry;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;

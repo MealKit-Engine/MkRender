@@ -214,11 +214,13 @@ inline constexpr u32 kGpuParticlesDepth = 8u;      // bounce off the scene the c
 inline constexpr u32 kGpuParticlesCellBlend = 64u; // cells fade into each other
 inline constexpr u32 kGpuParticlesCellRandom = 128u; // each starts at a cell of its own
 inline constexpr u32 kGpuParticlesUpright = 256u;    // they start as the picture is drawn, not turned by chance
-inline constexpr u32 kMaxGpuParticles = 262144;    // of one emitter (12 MB)
+inline constexpr u32 kGpuParticlesGraphLook = 512u;  // size, color and rotation are what the graph's look gives
+inline constexpr u32 kMaxGpuParticles = 262144;    // of one emitter (12 MB, with a graph 20 MB)
 struct GpuParticlesDraw {
     u32 buffer = 0; // Renderer::createGpuParticles
     u32 shader = 0; // Renderer::createParticleShader
     GpuParticles emitter;
+    std::vector<u32> graph; // a node graph of MkFx as its library packs it (shaders/GpuGraph.hlsli), for a buffer that was made for one. Empty: none
 };
 
 u32 particleBits(f32 value); // a number in ParticleLook::rotation and frameMix
@@ -693,7 +695,8 @@ public:
     // Hot reload: new bytecode for an existing id. false = a pipeline couldn't be built (the old one stays)
     bool updateSurfaceShader(u32 surface, const mkrhi::ShaderCode (&ps)[kLightingModelCount], const SurfaceVertexCode* vertex = nullptr);
     // Room for this many GPU particles (0 = failed, or not supported). Outside a frame, like destroying (which waits for the GPU: keep them for reuse)
-    u32 createGpuParticles(u32 capacity);
+    // graph: for emitters with a node graph (GpuParticlesDraw::graph), which need more room and another shader; others can use it as well
+    u32 createGpuParticles(u32 capacity, bool graph = false);
     void destroyGpuParticles(u32 buffer);
     bool gpuParticlesSupported() const; // needs compute and a readable scene depth: not on WebGPU
     // Steps and draws them (DrawList::submit, after the other particles)

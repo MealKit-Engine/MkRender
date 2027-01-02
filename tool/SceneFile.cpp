@@ -666,6 +666,8 @@ std::vector<KindInfo> builtinKindList() {
     decal.fields = {field("image", "string", "", "Picture (PNG relative to assets)"), field("tint", "color", "#FFFFFF", "Tint"),
                     field("opacity", "float", "1", "Opacity (0..1)"), field("order", "int", "0", "Order (where decals overlap the higher one is on top)"),
                     field("fadeDistance", "float", "0", "Fades out at this distance from the camera (m, 0: never)")};
+    KindInfo effect = k(kKindEffect, "Particle effect", true, false, true); // engine scene::EffectFields
+    effect.fields = {field("effect", "string", "", "Particle effect (assets/effects/<name>.fx)", "pick=effects:.fx")};
     KindInfo water = k(kKindWater, "Water volume", false, true, false); // engine scene::WaterFields
     water.fields = {field("buoyancy", "float", "1.5", "Lift compared with weight (above 1 floats, below 1 sinks)"), field("linearDrag", "float", "0.5", "Water drag on moving"),
                     field("angularDrag", "float", "0.05", "Water drag on turning"), field("flow", "vec3", "0 0 0", "Current: velocity of the water (m/s, x and z)"),
@@ -683,7 +685,8 @@ std::vector<KindInfo> builtinKindList() {
             k(kKindTilemap, "Tilemap", false, false, false),       k(kKindPath, "Path", true, false, false),
             water,                                                postArea,
             k(kKindOccluder, "Occluder", false, true, true),      giVolume,
-            decal,                                                k(kKindGroup, "Group", true, false, false)};
+            decal,                                                effect,
+            k(kKindGroup, "Group", true, false, false)};
 }
 
 std::vector<KindInfo>& kindList() {
@@ -705,11 +708,17 @@ const std::vector<KindInfo>& kinds() { return kindList(); }
 
 void resetKinds() { kindList() = builtinKindList(); }
 
-bool addGroupKind() {
-    if (findKind(kKindGroup)) return false;
-    kindList().push_back(builtinKindList().back());
+namespace {
+bool addBuiltinKind(const char* name) {
+    if (findKind(name)) return false;
+    for (const KindInfo& k : builtinKindList())
+        if (k.name == name) kindList().push_back(k);
     return true;
 }
+} // namespace
+
+bool addGroupKind() { return addBuiltinKind(kKindGroup); }
+bool addEffectKind() { return addBuiltinKind(kKindEffect); }
 
 const KindInfo* findKind(const std::string& name) {
     for (const KindInfo& k : kindList())

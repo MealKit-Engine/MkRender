@@ -1555,3 +1555,13 @@ What is placed stays, as if you had placed it by hand = 配置した物は、手
 Run all placement rules = すべての配置ルールを実行
 Its license doesn't allow violent scenes: ask %s first if your game has fighting. = ライセンスで暴力的なシーンが認められていません。ゲームに戦闘がある場合は、先に%sに確認してください。
 It comes with terms of its own. Read them before you share the game: %s = 独自の利用規約があります。ゲームを公開する前に読んでください: %s
+
+# Particle effects placed in a level
+Particle effect = パーティクルエフェクト
+Particle effect (assets/effects/<name>.fx) = パーティクルエフェクト (assets/effects/<名前>.fx)
+Play particle effects = パーティクルエフェクトを再生
+Particle picture %s: cannot read it = パーティクル画像 %s: 読み込めません
+This project has no effects in assets/effects yet: make one in MkFx = assets/effectsにエフェクトがまだありません。MkFxで作ってください
+No particle effect picked = パーティクルエフェクトが選ばれていません
+This project's engine doesn't play placed effects yet and draws a box here: update the engine, then build the game = このプロジェクトのエンジンは配置したエフェクトをまだ再生できず、ここに箱を描きます。エンジンを更新してからゲームをビルドしてください
+A particle effect of the project (assets/effects), made in MkFx = プロジェクトのパーティクルエフェクト (assets/effects、MkFx で作成)

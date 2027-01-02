@@ -851,6 +851,12 @@ void App::updateBadges() {
         }
         if (m_kindsLoaded && !findKind(e.kind)) add(false, trf("Unknown kind %s: not in the project's object kinds", e.kind.c_str()));
         if (m_noGroupKind && e.is(kKindGroup)) add(false, tr("This project's engine doesn't know groups yet and draws a box here: update the engine, then build the game"));
+        if (e.is(kKindEffect)) {
+            if (m_noEffectKind) add(false, tr("This project's engine doesn't play placed effects yet and draws a box here: update the engine, then build the game"));
+            const std::string name = e.field("effect");
+            if (name.empty()) add(false, tr("No particle effect picked"));
+            else if (const std::string problem = m_effects.problem(name); !problem.empty()) add(true, problem);
+        }
         if (e.is(kKindProbe) && e.field("bake").empty()) add(false, tr("Reflection probe not baked"));
     }
 }

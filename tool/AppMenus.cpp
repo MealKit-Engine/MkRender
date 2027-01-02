@@ -221,6 +221,7 @@ void App::buildCommands(const std::string& userDir) {
          },
          .section = trn("View")},
         {.name = trn("Play animations"), .run = [this] { m_playAnims = !m_playAnims; }, .section = trn("View")},
+        {.name = trn("Play particle effects"), .run = [this] { m_playEffects = !m_playEffects; }, .section = trn("View")},
         {.name = trn("Bake reflection probes"), .enabled = [this] { return !bakingProbes() && !m_project.empty(); },
          .run = [this] { bakeProbes(); }, .section = trn("View")},
         {.name = trn("Bake navmesh"), .enabled = [this] { return !navBaking() && !m_project.empty(); },
@@ -568,6 +569,7 @@ void App::drawMenu() {
             ImGui::SetItemTooltip(tr("Uses the engine's texture cache (build/cache/textures) and fills it when missing. Off: plain RGBA8"));
             ImGui::Separator();
             c.menuItem("Play animations", m_playAnims);
+            c.menuItem("Play particle effects", m_playEffects);
             ImGui::SetItemTooltip(tr("Skinned models loop the clip of their anim field (off: the clip's first frame plus its offset)"));
             if (ImGui::BeginMenu(c.label("Panels"))) {
                 m_shell.panelItems({"Hierarchy", "Inspector", "Environment", "Lights", "Composition", "Assets", "Log", "Stats", "Look Dev", "Layers", "Side Views", "History"});

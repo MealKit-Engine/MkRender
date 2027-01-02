@@ -11,6 +11,7 @@
 #include "MatCost.h"
 #include "MatGraphPanel.h"
 #include "NavMeshFile.h"
+#include "PlacedEffects.h"
 #include "ProjectLook.h"
 #include "CharacterSetup.h"
 #include "CoeditLink.h"
@@ -31,6 +32,7 @@
 #include <mkrender/PostArea.h>
 #include <mkrender/WaterSurface.h>
 
+#include "mkfx/Render.h"
 #include "mkrender/DrawList.h"
 #include "mkrender/Renderer.h"
 
@@ -1076,6 +1078,15 @@ private:
     std::vector<PointLight> m_lights;
     std::vector<GiVolume> m_giVolumes;
     bool m_playAnims = true;
+    // Particle effects placed in the level (AppPlacedEffects.cpp)
+    bool m_playEffects = true, m_noEffectKind = false;
+    bool m_effectsStill = false; // a regression shot: simulated to one moment, then held
+    bool m_noParticles = false;  // a probe bake: particles stay out of the reflections, as in the game
+    PlacedEffects m_effects;
+    mkfx::ParticleDrawer m_particleDrawer;
+    void stepEffects(f32 dt);
+    void addEffectParticles(DrawList& list);
+    void effectPicker(const char* id, std::string& value);
     bool m_shot = false;
     // Asset thumbnails (Assets window): models and PNGs drawn into small offscreen targets, one per frame, redrawn when the file changes
     struct Thumb {

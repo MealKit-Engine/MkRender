@@ -30,6 +30,7 @@ inline constexpr const char* kKindWater = "water"; // water volume (engine scene
 inline constexpr const char* kKindTerrain = "terrain";
 inline constexpr const char* kKindSprite = "sprite";
 inline constexpr const char* kKindDecal = "decal"; // picture projected onto surfaces inside its box, along its y axis (engine scene::DecalFields, Lights.h)
+inline constexpr const char* kKindEffect = "effect"; // particle effect placed in the level, plays as long as the level does (engine scene::EffectFields)
 inline constexpr const char* kKindTilemap = "tilemap";
 inline constexpr const char* kKindGroup = "group"; // holds other objects, nothing of its own; also stands for a placed scene (engine scene::kTypeGroup, SubScene.h)
 inline constexpr const char* kKindPath = "path"; // ordered points an AI patrols (engine scene::PathFields: closed, points "x y z; x y z" in the object's own space)
@@ -180,6 +181,8 @@ bool loadKinds(const std::string& path, std::string& error);
 void resetKinds();
 // The project's kinds come from an engine from before `group` objects (it draws a box for one): adds the kind to the list, true
 bool addGroupKind();
+// The same for placed particle effects. True: the engine that wrote the kinds file doesn't play them
+bool addEffectKind();
 // Tilemap objects (engine scene::TilemapFields, same text format): cells are tokens row by row from the top, "." empty
 struct TileGrid {
     int width = 16, height = 9;

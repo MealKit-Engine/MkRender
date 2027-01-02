@@ -254,10 +254,72 @@ void testObjects() {
 
 } // namespace
 
+// Several models in a layer and instances leaning with the ground. The engine's asset tests expect the same numbers (scatter_mix)
+void testMix() {
+    const std::vector<ScatterModel> m = scatterModels("a.glb", 2.0f, "1 models/big rock.glb| 0 c.glb |d.glb|");
+    CHECK(m.size() == 4 && m[0].weight == 2.0f && m[1].model == "models/big rock.glb" && m[2].weight == 0.0f && m[3].model == "d.glb" && m[3].weight == 1.0f);
+    CHECK(scatterModelsText(m) == "1 models/big rock.glb|0 c.glb|1 d.glb" && scatterModels("a.glb", 2.0f, scatterModelsText(m)).size() == 4);
+    CHECK(scatterModels("a.glb", 1.0f, "").size() == 1 && scatterPick(scatterModels("a.glb", 0.0f, ""), {1, 2, 3}) == 0);
+    std::string picks;
+    for (int i = 0; i < 12; ++i) picks += static_cast<char>('0' + scatterPick(m, {static_cast<f32>(i) * 1.7f, 0, -3.25f}));
+    CHECK(picks == "030300003003");
+    size_t count[4] = {};
+    for (int x = 0; x < 100; ++x)
+        for (int z = 0; z < 100; ++z) ++count[scatterPick(m, {x * 0.37f, 0, z * 0.41f})];
+    CHECK(count[0] > 4700 && count[0] < 5300 && count[1] > 2300 && count[1] < 2700 && count[2] == 0 && count[3] > 2300 && count[3] < 2700);
+    // The height says nothing, and neither does what the file's three decimals leave out
+    for (int i = 0; i < 200; ++i) {
+        const Vec3 p{i * 0.0625f - 5.0f, 0, i * 0.3331f};
+        std::vector<ScatterInstance> back;
+        std::string error;
+        readScatter(scatterText({{p, 0, 1}}), back, error);
+        CHECK(scatterPick(m, p) == scatterPick(m, back[0].position) && scatterPick(m, p) == scatterPick(m, {p.x, 7, p.z}));
+    }
+
+    // A ramp rising along +x by one meter a meter
+    Heightmap ramp = flatHeightmap(33, 0);
+    for (u32 z = 0; z < 33; ++z)
+        for (u32 x = 0; x < 33; ++x) ramp.samples[z * 33 + x] = static_cast<u16>(x * 65535 / 32);
+    const ScatterGround ground{&ramp, {0, 8, 0}, {16, 16, 16}}; // heights 0..16 over x -8..8
+    const ScatterInstance on{{0, 8, 0}, 1.0f, 1.0f};
+    const f32 d = 0.70710678f;
+    Vec3 up = scatterUp(&ground, 1, on, 1.0f);
+    CHECK(std::fabs(up.x + d) < 0.01f && std::fabs(up.y - d) < 0.01f && std::fabs(up.z) < 0.001f);
+    const Vec3 half = scatterUp(&ground, 1, on, 0.5f);
+    CHECK(half.x < -0.3f && half.x > -0.45f);
+    CHECK(scatterUp(&ground, 1, on, 0.0f).y == 1.0f && scatterUp(&ground, 1, {{0, 9, 0}, 0, 1}, 1).y == 1.0f && // on a roof above it
+          scatterUp(&ground, 1, {{0, 5, 0}, 0, 1}, 1).y == 1.0f && scatterUp(&ground, 1, {{40, 8, 0}, 0, 1}, 1).y == 1.0f);
+    const Quat q = scatterRotation(up, on.yaw);
+    const Vec3 top = rotate(q, {0, 1, 0});
+    CHECK(std::fabs(top.x - up.x) < 1e-4f && std::fabs(top.y - up.y) < 1e-4f && std::fabs(top.z - up.z) < 1e-4f);
+    CHECK(std::fabs(2.0f * std::atan2(q.y, q.w) - on.yaw) < 1e-4f); // the turn reads back
+    CHECK(std::fabs(scatterRotation({0, 1, 0}, 1.0f).y - std::sin(0.5f)) < 1e-6f);
+
+    // An object a run leaned is still the run's; turned by hand it is handwork; on reshaped ground it is the run's again
+    Scene scene;
+    Entity layer;
+    layer.id = 1, layer.name = "Rocks", layer.kind = kKindScatter;
+    const TextFields solid{}, decoration{};
+    Entity object = placedEntity(layer, PlaceRules{}, "a.glb", on, solid, up);
+    object.id = 2;
+    scene.entities = {object};
+    const PlacedLean lean{&ground, 1, 1.0f, 0.0f};
+    ScatterInstance got;
+    CHECK(placedInstance(scene, object, "a.glb", solid, decoration, got, lean) && std::fabs(got.yaw - 1.0f) < 1e-4f);
+    CHECK(!placedInstance(scene, object, "a.glb", solid, decoration, got)); // a run without leaning would not have turned it
+    Entity turned = object;
+    turned.rotation = scatterRotation({0, 1, 0}, 1.0f);
+    CHECK(!placedInstance(scene, turned, "a.glb", solid, decoration, got, lean));
+    Heightmap flat = flatHeightmap(33, 20000);
+    const ScatterGround reshaped{&flat, {0, 8, 0}, {16, 16, 16}};
+    CHECK(placedInstance(scene, object, "a.glb", solid, decoration, got, {&reshaped, 1, 1.0f, 0.0f}));
+}
+
 int main() {
     testText();
     testRules();
     testAgain();
+    testMix();
     testObjects();
     if (!g_failures) std::printf("place rules ok\n");
     return g_failures != 0;

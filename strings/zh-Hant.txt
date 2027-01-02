@@ -1479,12 +1479,21 @@ Its file doesn't allow commercial use: ask %s before you sell the game. = 此檔
 Name %s in your game: its license asks for it. An exported game's THIRD_PARTY_NOTICES.txt does. = 其授權要求在遊戲中署名 %s。匯出的遊戲會在 THIRD_PARTY_NOTICES.txt 中註明。
 The model has no skeleton, so it can't be a character. Rig it in Blender or VRoid Studio first. = 模型沒有骨架，不能當作角色。請先在 Blender 或 VRoid Studio 中綁定骨架。
 The one in the scene only stands there, the players bring their own. Delete it if you don't need it. = 場景中的那個只是站在那裡，玩家會有自己的。不需要就刪除它。
+# Scatter layers: several models, leaning with the ground
+Choose a model for this layer first (Models). = 請先為此圖層選擇模型（模型）。
+Take this model out of the mix = 從混合中移除此模型
+Share = 占比
+How many of the layer are this model, against the others: 3 and 1 give three of the first for each of the second. Which one stands where follows from its place = 此模型在圖層中相對其他模型的分量：3 和 1 表示每 3 個第一種配 1 個第二種。哪個位置放哪一種由位置決定
+Add model = 加入模型
+Mixes another model into this layer, also into what is painted already = 在此圖層混入另一個模型，已繪製的內容也會混入
+Lean with ground = 隨地面傾斜
+0 stands upright. 1 tips each one with the slope of the terrain under it, for grass and rocks. On floors and other objects they stay upright = 0 保持直立。1 隨下方地形的坡度傾斜，適合草和岩石。在地板和其他物體上保持直立
+
 # Placement rules
 There is no terrain in the scene. Turn off Only on terrain to use floors and other objects. = 場景中沒有地形。要放在地板或其他物件上，請關閉「僅地形」。
 There is nothing in the scene to place things on. = 場景中沒有可以放置物件的地方。
 The object that Only inside names is gone, or is no closed path or box. = 「僅在內部」所選的物件已不存在，或者不是封閉路徑或方塊。
 Open a project first: what the rules place is saved in its assets. = 請先開啟專案：規則放置的內容儲存在專案的 assets 中。
-Choose a model for this layer first (Fields). = 請先為此圖層選擇模型（欄位）。
 The first run of a layer isn't possible during a co-edit session: run it once before you start one. = 協同編輯期間不能首次執行圖層的規則：請在開始之前先執行一次。
 That would be more than %u things: use a lower density, or Only inside. = 將超過 %u 個：請降低密度，或使用「僅在內部」。
 No free object ids from the host yet: try again in a moment. = 主機尚未提供可用的物件編號：請稍後再試。

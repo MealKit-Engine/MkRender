@@ -1479,12 +1479,21 @@ Its file doesn't allow commercial use: ask %s before you sell the game. = Seu ar
 Name %s in your game: its license asks for it. An exported game's THIRD_PARTY_NOTICES.txt does. = Cite %s no seu jogo: a licença pede. O THIRD_PARTY_NOTICES.txt de um jogo exportado faz isso.
 The model has no skeleton, so it can't be a character. Rig it in Blender or VRoid Studio first. = O modelo não tem esqueleto, então não pode ser um personagem. Coloque um antes no Blender ou VRoid Studio.
 The one in the scene only stands there, the players bring their own. Delete it if you don't need it. = O da cena só fica ali parado, os jogadores trazem o seu. Apague-o se não precisar.
+# Scatter layers: several models, leaning with the ground
+Choose a model for this layer first (Models). = Escolha primeiro um modelo para esta camada (Modelos).
+Take this model out of the mix = Tirar este modelo da mistura
+Share = Proporção
+How many of the layer are this model, against the others: 3 and 1 give three of the first for each of the second. Which one stands where follows from its place = Quanto da camada é este modelo, em relação aos outros: 3 e 1 dão três do primeiro para cada um do segundo. Qual fica em cada lugar depende da posição
+Add model = Adicionar modelo
+Mixes another model into this layer, also into what is painted already = Mistura outro modelo nesta camada, também no que já foi pintado
+Lean with ground = Inclinação
+0 stands upright. 1 tips each one with the slope of the terrain under it, for grass and rocks. On floors and other objects they stay upright = 0 fica em pé. 1 inclina cada um conforme a inclinação do terreno abaixo, para grama e pedras. Sobre pisos e outros objetos eles ficam em pé
+
 # Placement rules
 There is no terrain in the scene. Turn off Only on terrain to use floors and other objects. = Não há terreno na cena. Desligue Só no terreno para usar pisos e outros objetos.
 There is nothing in the scene to place things on. = Não há nada na cena onde colocar coisas.
 The object that Only inside names is gone, or is no closed path or box. = O objeto escolhido em Só dentro não existe mais, ou não é um caminho fechado nem uma caixa.
 Open a project first: what the rules place is saved in its assets. = Abra um projeto primeiro: o que as regras colocam é salvo nos assets dele.
-Choose a model for this layer first (Fields). = Escolha primeiro um modelo para esta camada (Campos).
 The first run of a layer isn't possible during a co-edit session: run it once before you start one. = A primeira execução de uma camada não é possível durante uma sessão de coedição: execute-a uma vez antes de começar.
 That would be more than %u things: use a lower density, or Only inside. = Seriam mais de %u itens: use uma densidade menor ou Só dentro.
 No free object ids from the host yet: try again in a moment. = O anfitrião ainda não deu ids de objeto livres: tente de novo em instantes.

@@ -1479,12 +1479,21 @@ Its file doesn't allow commercial use: ask %s before you sell the game. = 此文
 Name %s in your game: its license asks for it. An exported game's THIRD_PARTY_NOTICES.txt does. = 其许可证要求在游戏中署名 %s。导出的游戏会在 THIRD_PARTY_NOTICES.txt 中注明。
 The model has no skeleton, so it can't be a character. Rig it in Blender or VRoid Studio first. = 模型没有骨骼，不能作为角色。请先在 Blender 或 VRoid Studio 中绑定骨骼。
 The one in the scene only stands there, the players bring their own. Delete it if you don't need it. = 场景中的那个只是站在那里，玩家会有自己的。不需要就删除它。
+# Scatter layers: several models, leaning with the ground
+Choose a model for this layer first (Models). = 请先为此图层选择模型（模型）。
+Take this model out of the mix = 从混合中移除此模型
+Share = 占比
+How many of the layer are this model, against the others: 3 and 1 give three of the first for each of the second. Which one stands where follows from its place = 此模型在图层中相对其他模型的份量：3 和 1 表示每 3 个第一种配 1 个第二种。哪个位置放哪一种由位置决定
+Add model = 添加模型
+Mixes another model into this layer, also into what is painted already = 向此图层混入另一个模型，已绘制的内容也会混入
+Lean with ground = 随地面倾斜
+0 stands upright. 1 tips each one with the slope of the terrain under it, for grass and rocks. On floors and other objects they stay upright = 0 保持直立。1 随下方地形的坡度倾斜，适合草和岩石。在地板和其他物体上保持直立
+
 # Placement rules
 There is no terrain in the scene. Turn off Only on terrain to use floors and other objects. = 场景中没有地形。要放在地板或其他物体上，请关闭“仅地形”。
 There is nothing in the scene to place things on. = 场景中没有可以放置物体的地方。
 The object that Only inside names is gone, or is no closed path or box. = “仅在内部”所选的物体已不存在，或者不是闭合路径或盒子。
 Open a project first: what the rules place is saved in its assets. = 请先打开项目：规则放置的内容保存在项目的 assets 中。
-Choose a model for this layer first (Fields). = 请先为此图层选择模型（字段）。
 The first run of a layer isn't possible during a co-edit session: run it once before you start one. = 协同编辑期间不能首次运行图层的规则：请在开始之前先运行一次。
 That would be more than %u things: use a lower density, or Only inside. = 将超过 %u 个：请降低密度，或使用“仅在内部”。
 No free object ids from the host yet: try again in a moment. = 主机尚未提供可用的物体编号：请稍后再试。

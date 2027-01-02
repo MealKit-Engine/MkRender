@@ -138,9 +138,18 @@ std::string placedFolder(const Entity& layer);
 std::vector<u32> placedSet(const Scene& scene, u32 layerId); // the objects in that folder (also after the layer was renamed)
 // Id of the layer whose set the object is in, by its folder alone; 0: none
 u32 placedBy(const Entity& e);
-Entity placedEntity(const Entity& layer, const PlaceRules& rules, const std::string& model, const ScatterInstance& at, TextFields fields); // id 0
-// The object as an instance. false: it was turned, stretched or otherwise changed in a way an instance can't be
-bool placedInstance(const Scene& scene, const Entity& e, const std::string& model, const TextFields& solid, const TextFields& decoration, ScatterInstance& out);
+// up: the way it stands (mkrender::scatterUp, for a layer whose instances lean with the ground)
+Entity placedEntity(const Entity& layer, const PlaceRules& rules, const std::string& model, const ScatterInstance& at, TextFields fields, Vec3 up = {0.0f, 1.0f, 0.0f}); // id 0
+// How the objects of a run lean, for telling apart what was turned by hand
+struct PlacedLean {
+    const ScatterGround* grounds = nullptr;
+    size_t count = 0;
+    f32 align = 0.0f, sink = 0.0f;
+};
+// The object as an instance. false: it was turned, stretched or otherwise changed in a way an instance can't be. A lean the terrain under
+// it doesn't ask for is handwork, unless the object no longer sits on that terrain: then the ground was reshaped after the run
+bool placedInstance(const Scene& scene, const Entity& e, const std::string& model, const TextFields& solid, const TextFields& decoration, ScatterInstance& out,
+                    const PlacedLean& lean = {});
 
 // Scatter layers with rules in the order they are run
 std::vector<u32> ruleLayers(const Scene& scene);

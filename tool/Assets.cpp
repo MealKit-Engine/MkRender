@@ -741,6 +741,7 @@ const ScatterEntry& Assets::scatter(const std::string& file) {
     if (time == f.time && time != 0) return f.entry;
     f.time = time;
     f.entry = {};
+    f.entry.time = time;
     std::string text;
     if (time == -1 || !readBytes(resolve(file), text)) {
         f.entry.error = "cannot open " + file;

@@ -1479,12 +1479,21 @@ Its file doesn't allow commercial use: ask %s before you sell the game. = Son fi
 Name %s in your game: its license asks for it. An exported game's THIRD_PARTY_NOTICES.txt does. = Citez %s dans votre jeu : sa licence le demande. Le THIRD_PARTY_NOTICES.txt d'un jeu exporté le fait.
 The model has no skeleton, so it can't be a character. Rig it in Blender or VRoid Studio first. = Le modèle n'a pas de squelette : impossible d'en faire un personnage. Ajoutez-en un dans Blender ou VRoid Studio d'abord.
 The one in the scene only stands there, the players bring their own. Delete it if you don't need it. = Celui de la scène reste juste là, les joueurs apportent le leur. Supprimez-le si vous n'en avez pas besoin.
+# Scatter layers: several models, leaning with the ground
+Choose a model for this layer first (Models). = Choisissez d'abord un modèle pour ce calque (Modèles).
+Take this model out of the mix = Retirer ce modèle du mélange
+Share = Part
+How many of the layer are this model, against the others: 3 and 1 give three of the first for each of the second. Which one stands where follows from its place = La part de ce modèle dans le calque, par rapport aux autres : 3 et 1 donnent trois du premier pour un du second. Lequel va où dépend de son emplacement
+Add model = Ajouter un modèle
+Mixes another model into this layer, also into what is painted already = Mélange un autre modèle à ce calque, aussi dans ce qui est déjà peint
+Lean with ground = Inclinaison
+0 stands upright. 1 tips each one with the slope of the terrain under it, for grass and rocks. On floors and other objects they stay upright = 0 reste droit. 1 incline chacun selon la pente du terrain en dessous, pour l'herbe et les rochers. Sur les planchers et autres objets, ils restent droits
+
 # Placement rules
 There is no terrain in the scene. Turn off Only on terrain to use floors and other objects. = Il n'y a pas de terrain dans la scène. Désactivez Terrain seul pour utiliser les sols et les autres objets.
 There is nothing in the scene to place things on. = Il n'y a rien dans la scène sur quoi placer des éléments.
 The object that Only inside names is gone, or is no closed path or box. = L'objet choisi dans Seulement dans n'existe plus, ou n'est ni un tracé fermé ni une boîte.
 Open a project first: what the rules place is saved in its assets. = Ouvrez d'abord un projet : ce que les règles placent est enregistré dans ses assets.
-Choose a model for this layer first (Fields). = Choisissez d'abord un modèle pour cette couche (Champs).
 The first run of a layer isn't possible during a co-edit session: run it once before you start one. = La première exécution d'une couche est impossible pendant une session de coédition : lancez-la une fois avant.
 That would be more than %u things: use a lower density, or Only inside. = Cela ferait plus de %u éléments : baissez la densité ou utilisez Seulement dans.
 No free object ids from the host yet: try again in a moment. = L'hôte n'a pas encore fourni d'identifiants libres : réessayez dans un instant.

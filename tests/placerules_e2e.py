@@ -92,6 +92,30 @@ run("other", f"asset {GRASS} a 1 0 0 0 2\n" + other + ALL + "command Save\nwait 
 check("a scene saved as another: files of its own, the first scene's stay", "field file terrain/b_3.scatter" in text("other.scene") and (1, 0, 0, 0, 2) in items("other.scatter") and
       all(abs(i[2]) >= 12 for i in items("other.scatter")[1:] if i[4] != 2) and len([i for i in open(f"{assets}/{GRASS}").read().splitlines() if i.startswith("i ")]) == len(first.splitlines()) - 2 + 1)
 
+# Two models in a layer of objects that lean with a hill
+shutil.copy(f"{here}/mix_level/assets/terrain/hill.png", f"{assets}/terrain/hill.png")
+open(f"{assets}/scenes/m.scene", "w").write(
+    "# MealKit scene\n@format scene 6\n\nsun 0.4 0.8 0.3\n" + entity(1, "Ground", "terrain", ["heightmap terrain/hill.png"], "24 8 24").replace("position 0 0 0", "position 0 4 0") +
+    entity(2, "Rocks", "scatter", ["model models/crate.glb", "models 1 models/rock.glb", "align 1", "file ", "density 0.08", "minScale 0.5", "maxScale 0.5", "randomYaw true", "rules as solid; terrain; seed 3"]))
+def objects(name): # id -> model, rotation
+    found = {}
+    for block in text(name).split("\nentity\n")[1:]:
+        if "folder Placed by rules/" in block:
+            found[int(re.search(r"^id (\d+)", block, re.M)[1])] = (re.search(r"^model (.+)$", block, re.M)[1], tuple(map(float, re.search(r"^rotation (.+)$", block, re.M)[1].split())))
+    return found
+leans = lambda r: abs(r[0]) > 0.02 or abs(r[2]) > 0.02
+save = lambda n: f"save {W}/{n}.scene\n"
+run("mix", ALL + save("m1") + ALL + save("m2") + "command Save\nwait 5\nquit\n", "--file", "scenes/m.scene")
+first = objects("m1.scene")
+check("objects of both models", {m for m, _ in first.values()} == {"models/crate.glb", "models/rock.glb"}, f"{len(first)} objects")
+check("they lean with the hill", sum(leans(r) for _, r in first.values()) > len(first) // 3)
+check("running a mix again changes nothing", text("m1.scene") == text("m2.scene"))
+turned = [i for i, (_, r) in first.items() if leans(r)][0]
+rules = re.search(r"^field rules (.*)$", text("m1.scene"), re.M)[1]
+run("upright", f"op set\t{turned}\trotation\t0 0 0 1\nop set\t2\tfield align\t0\n" + ALL + save("m3") + "quit\n", "--file", "scenes/m.scene")
+after = objects("m3.scene")
+check("without the lean they are placed again upright, the one turned by hand stays", turned in after and not any(leans(r) for _, r in after.values()) and not (set(first) - {turned}) & set(after), f"{len(after)} objects")
+
 # A session: one runs the rules, the other sees the same
 port = "47561"
 a = start("host", f"host {port}\nwait-others 1\n" + other + ALL + "wait-synced\nsleep 1500\n" + dump("a") + f"dump t {TREES} {W}/a.record\nsleep 500\nquit\n", "--file", "scenes/a.scene")

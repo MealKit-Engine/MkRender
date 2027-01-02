@@ -457,7 +457,7 @@ std::vector<u32> placedSet(const Scene& scene, u32 layerId) {
     return ids;
 }
 
-Entity placedEntity(const Entity& layer, const PlaceRules& rules, const std::string& model, const ScatterInstance& at, TextFields fields) {
+Entity placedEntity(const Entity& layer, const PlaceRules& rules, const std::string& model, const ScatterInstance& at, TextFields fields, Vec3 up) {
     Entity e;
     e.kind = rules.output == PlaceRules::Output::Decoration ? kKindDecoration : kKindSolid;
     const size_t slash = model.find_last_of('/'), dot = model.find_last_of('.');
@@ -465,6 +465,7 @@ Entity placedEntity(const Entity& layer, const PlaceRules& rules, const std::str
     if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) e.name.resize(e.name.size() - (model.size() - dot));
     const Transform w = yawTransform(at);
     e.position = w.position, e.rotation = w.rotation, e.scale = w.scale;
+    if (up.x != 0.0f || up.z != 0.0f) e.rotation = scatterRotation(up, at.yaw);
     e.color = 0xFFFFFFFF;
     e.model = model;
     e.folder = placedFolder(layer);
@@ -473,13 +474,25 @@ Entity placedEntity(const Entity& layer, const PlaceRules& rules, const std::str
     return e;
 }
 
-bool placedInstance(const Scene& scene, const Entity& e, const std::string& model, const TextFields& solid, const TextFields& decoration, ScatterInstance& out) {
+bool placedInstance(const Scene& scene, const Entity& e, const std::string& model, const TextFields& solid, const TextFields& decoration, ScatterInstance& out,
+                    const PlacedLean& lean) {
     const Transform w = worldTransform(scene, e);
     out.position = w.position;
     out.yaw = 2.0f * std::atan2(w.rotation.y, w.rotation.w);
     if (out.yaw < 0.0f) out.yaw += 6.2831853f;
     out.scale = w.scale.x;
-    if (std::fabs(w.rotation.x) > 1e-3f || std::fabs(w.rotation.z) > 1e-3f || std::fabs(w.scale.y - w.scale.x) > 2e-3f || std::fabs(w.scale.z - w.scale.x) > 2e-3f) return false;
+    if (std::fabs(w.scale.y - w.scale.x) > 2e-3f || std::fabs(w.scale.z - w.scale.x) > 2e-3f) return false;
+    bool turned = std::fabs(w.rotation.x) > 1e-3f || std::fabs(w.rotation.z) > 1e-3f; // from upright
+    if (lean.align > 0.0f) {
+        const Quat want = scatterRotation(scatterUp(lean.grounds, lean.count, out, lean.align), out.yaw);
+        turned = std::fabs(w.rotation.x * want.x + w.rotation.y * want.y + w.rotation.z * want.z + w.rotation.w * want.w) < 0.99999f;
+        for (size_t i = 0; turned && i < lean.count; ++i) {
+            f32 y = 0.0f;
+            const ScatterGround& g = lean.grounds[i];
+            if (terrainHeightAt(*g.map, g.center, g.size, out.position.x, out.position.z, &y) && std::fabs(out.position.y - (y - lean.sink * out.scale)) > 0.02f) turned = false;
+        }
+    }
+    if (turned) return false;
     if (e.parent || e.model != model || e.color != 0xFFFFFFFF || e.flags || e.prefab) return false;
     if (!(e.is(kKindSolid) && e.fields == solid) && !(e.is(kKindDecoration) && e.fields == decoration)) return false;
     return std::none_of(scene.entities.begin(), scene.entities.end(), [&](const Entity& o) { return o.parent == e.id; });

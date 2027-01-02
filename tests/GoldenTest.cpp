@@ -1584,6 +1584,34 @@ void destroyWindow(NativeWindow& window) {
 
 namespace {
 
+// Large texture uploads (a whole UI atlas page, as on a game's first frame) don't take the upload ring from the frame's own data: the
+// lights of that frame are still used
+int checkUploadBudget(NativeWindow& window, const RendererDesc& desc) {
+    Renderer renderer;
+    if (!renderer.init(desc)) {
+        std::printf("FAIL upload budget: init\n");
+        return 1;
+    }
+    const std::vector<u8> page(static_cast<size_t>(kUiAtlasSize) * kUiAtlasSize * 4, 255);
+    renderer.updateUiAtlas(UiAtlas::Images, 0, 0, kUiAtlasSize, kUiAtlasSize, page.data());
+    const PointLight lights[3] = {};
+    FrameParams frame;
+    frame.lights = lights;
+    frame.lightCount = 3;
+    int failures = 0;
+    for (int i = 0; i < 6 && !failures; ++i) { // until the page is through
+        if (!renderer.beginFrame(frame)) continue;
+        if (renderer.lightStats().used != 3) {
+            std::printf("FAIL upload budget: frame %d used %u of 3 lights\n", i, renderer.lightStats().used);
+            failures = 1;
+        }
+        renderer.endFrame();
+    }
+    renderer.waitIdle();
+    renderer.shutdown();
+    return failures;
+}
+
 // GPU culling (Renderer::setGpuCulling): every scene drawn the CPU way and then through the culling pass has to give the same pixels, and the
 // pass has to keep exactly the instances the CPU's frustum test keeps. A renderer of its own, so nothing the shots set lingers
 int checkGpuCulling(NativeWindow& window, const RendererDesc& desc) {
@@ -2934,6 +2962,7 @@ int main(int argc, char** argv) {
         check(std::abs(off - usual) < 0.5, "off again, the picture is the usual one", off, usual);
     }
     renderer.shutdown();
+    if (only.empty() || std::find(only.begin(), only.end(), "upload_budget") != only.end()) failures += checkUploadBudget(window, desc);
     if (only.empty() || std::find(only.begin(), only.end(), "gpu_culling") != only.end()) failures += checkGpuCulling(window, desc);
     if (only.empty() || std::find(only.begin(), only.end(), "dynamic_gi") != only.end()) failures += checkDynamicGi(window, desc);
     destroyWindow(window);

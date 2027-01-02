@@ -994,6 +994,8 @@ struct Renderer::Impl {
     };
     u32 vertexOffsets = ~0u;     // set by drawSkinned around drawMesh: ring offset of the vertex offsets
     u64 frameSerial = 0;         // PackedOffsets::frame
+    static constexpr u64 kTextureBytesPerFrame = 4ull << 20; // of the upload ring (8 MB per frame)
+    u64 textureUploadFrame = 0, textureUploadBytes = 0;
     // Ring offset of a list's vertex offsets, uploaded by the first pass of the frame that draws them (~0u = none, or the ring is full: drawn unmoved)
     u32 uploadOffsets(const PackedOffsets* offsets) {
         if (!offsets || offsets->empty()) return ~0u;
@@ -1431,16 +1433,21 @@ struct Renderer::Impl {
         openPass = -1;
     }
 
-    // Copies pending atlas regions into this frame's upload ring (next frame if there's no room)
+    // Copies pending atlas regions into this frame's upload ring (next frame if there's no room). Up to kTextureBytesPerFrame of
+    // them: the frame's own data (materials, instances, lights) comes out of the same ring after this, and would find it full
     void flushUploads() {
+        if (textureUploadFrame != frameSerial) textureUploadFrame = frameSerial, textureUploadBytes = 0;
         mkrhi::CommandList& cmd = device.cmd();
         size_t done = 0;
         for (; done < uploads.size(); ++done) {
             const TextureUpload& u = uploads[done];
             const u32 pitch = device.copyPitch(u.w, u.bpp);
+            const u64 bytes = static_cast<u64>(pitch) * u.h;
+            if (textureUploadBytes && textureUploadBytes + bytes > kTextureBytesPerFrame) break; // the first always goes
             u64 offset = 0;
-            u8* dst = device.allocUpload(static_cast<u64>(pitch) * u.h, device.copyAlignment(), &offset);
+            u8* dst = device.allocUpload(bytes, device.copyAlignment(), &offset);
             if (!dst) break;
+            textureUploadBytes += bytes;
             for (u32 row = 0; row < u.h; ++row)
                 std::memcpy(dst + static_cast<size_t>(row) * pitch, u.pixels.data() + static_cast<size_t>(row) * u.w * u.bpp,
                             static_cast<size_t>(u.w) * u.bpp);
@@ -3725,6 +3732,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     frameLights.assign(p.lights, p.lights + std::min(submitted, lightLimit));
     for (PointLight& l : frameLights) // an area light reaches its range from its edges: culling and picking see the wider circle
         if (l.areaWidth > 0.0f && l.areaHeight > 0.0f) l.range += 0.5f * std::sqrt(l.areaWidth * l.areaWidth + l.areaHeight * l.areaHeight);
+    bool lightsDropped = false; // no room in the upload ring for the light table
     if (!frameLights.empty()) {
         struct LightGpu {
             f32 position[3];
@@ -3803,6 +3811,7 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
         } else {
             warnOverflow(bytes);
             frameLights.clear();
+            lightsDropped = true;
         }
     }
     if (wantClusters && !frameLights.empty()) {
@@ -3846,12 +3855,12 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     if (mainView && !fpActive && frameLights.size() > kMaxPointLights) frameLights.resize(kMaxPointLights); // 8-bit picks
     if (mainView) {
         lightStatsLast = {submitted, static_cast<u32>(frameLights.size())};
-        if (submitted > frameLights.size() && !lightLimitWarned) {
+        if (submitted > frameLights.size() && !lightsDropped && !lightLimitWarned) {
             MKRHI_WARN("%u point lights submitted, %zu used: the limit is %u %s", submitted, frameLights.size(), lightLimit,
                        fpActive ? "(Forward+ maxLights)"
                                 : "(per frame without Forward+; Forward+ lifts it where compute is supported, in a perspective main view)");
             lightLimitWarned = true;
-        } else if (submitted <= frameLights.size()) {
+        } else if (!lightsDropped && submitted <= frameLights.size()) {
             lightLimitWarned = false;
         }
     }

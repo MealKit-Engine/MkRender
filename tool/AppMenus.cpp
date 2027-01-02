@@ -110,6 +110,8 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Place along path"),
          .enabled = [this] { const Entity* e = m_scene.find(m_selected); return e && e->is(kKindPath) && !m_alongAsset.empty(); },
          .run = [this] { placeAlongPath(m_selected); }, .section = trn("Edit")},
+        {.name = trn("Run all placement rules"), .enabled = [this] { return !ruleLayers(m_scene).empty(); }, .run = [this] { runAllPlaceRules(); },
+         .section = trn("Edit")},
         {.name = trn("Hide"), .chord = ImGuiKey_H, .enabled = selected,
          .run = [this] {
              setHidden(m_selection, true);
@@ -458,6 +460,7 @@ void App::drawMenu() {
             }
             c.menuItem("Drop to floor");
             c.menuItem("Place along path");
+            c.menuItem("Run all placement rules");
             ImGui::SetItemTooltip("%s", tr("Select a path and choose a model or prefab in the Inspector first"));
             ImGui::Separator();
             c.menuItem("Hide");

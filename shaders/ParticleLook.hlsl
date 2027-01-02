@@ -68,8 +68,6 @@ float3 unpackDirection(uint v) // 10:10:10 snorm
     return normalize(float3(i) / 511.0 + 1e-6);
 }
 
-float4 gpuColor(uint c) { return float4(c & 0xFFu, (c >> 8) & 0xFFu, (c >> 16) & 0xFFu, c >> 24) / 255.0; } // sRGB
-
 struct LookVSOutput
 {
     float4 position : SV_Position;
@@ -171,13 +169,16 @@ LookVSOutput VSGpu(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     uint random = more.x;
     float4 style = loadFloat4(b, e + 192); // stretch, softness, cells, cells per second (0: once over its life)
     uint4 look = b.Load4(e + 208);         // flags, picture, state flags, columns | rows << 16
-    float4 sizes = gpuCurve(b, e, 0u, life);
-    float size = max(lerp(sizes.x, sizes.y, gpuMix(random, 1u)), 0.0);
-    float t = life * float(kGpuCurveSteps - 1u);
-    uint i = min((uint)t, kGpuCurveSteps - 2u);
-    uint4 c = b.Load4(e + kGpuColors + i * 8u); // this step's two sides, the next one's
-    float mixed = gpuMix(random, 5u);
-    float4 color = lerp(lerp(gpuColor(c.x), gpuColor(c.y), mixed), lerp(gpuColor(c.z), gpuColor(c.w), mixed), t - float(i));
+    float size;
+    float4 color = gpuLook(b, e, life, random, size);
+    uint turned = more.y;
+    if (look.z & kGpuGraphLook) // its node graph says it
+    {
+        uint3 by = uint3(mkBufferLoad4(pc.paletteOffset, b.Load(e + 224) * kGpuState + instanceId * kGpuGraphState + 16u).yzw);
+        size = asfloat(by.x);
+        color = gpuColor(by.y);
+        turned = by.z;
+    }
     if (look.z & kGpuLocal)
     {
         float4 q = loadFloat4(b, e + 16);
@@ -190,7 +191,7 @@ LookVSOutput VSGpu(uint vertexId : SV_VertexID, uint instanceId : SV_InstanceID)
     p.axis = style.x > 0.0 && dot(velocity.xyz, velocity.xyz) > 1e-8 ? normalize(velocity.xyz) * (size * 0.5 + length(velocity.xyz) * style.x * 0.5) : 0.0;
     uint4 bytes = (uint4)(saturate(color) * 255.0 + 0.5);
     p.color = p.colorEnd = bytes.x | bytes.y << 8 | bytes.z << 16 | bytes.w << 24;
-    p.rotation = more.y;
+    p.rotation = turned;
     p.softness = style.y;
     p.flags = look.x;
     p.picture = look.y;

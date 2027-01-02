@@ -5,6 +5,9 @@
 
 #include "Compute.hlsli"
 #include "GpuParticles.hlsli"
+#ifdef MK_GRAPH // the variant for emitters with a node graph: the others don't pay for it
+#include "GpuGraph.hlsli"
+#endif
 
 struct GpuPush // Renderer.cpp GpuPush
 {
@@ -13,7 +16,8 @@ struct GpuPush // Renderer.cpp GpuPush
     uint emitter;      // GpuParticles in the ring
     uint state;        // g_rwBuffers index
     uint depthTexture; // 0 = no collision with the scene
-    uint3 pad;
+    uint graph;        // MK_GRAPH: the program in the ring
+    uint2 pad;
     float4 viewport;   // of the scene in the depth texture: x y width height
 };
 [[vk::push_constant]] ConstantBuffer<GpuPush> pc : register(b0);
@@ -86,6 +90,125 @@ float3 lightsAt(ByteAddressBuffer b, uint2 table, float3 p) // ring offset, coun
         sum += loadFloat3(b, o + 16) * fall;
     }
     return sum * 0.5;
+}
+
+// What a graph says about a step, in the space the particle moves in
+struct Push
+{
+    bool force, velocity, position; // given
+    float3 forceBy, velocityTo, positionTo;
+};
+
+// One step of a particle's way, with all that the emitter's fields do to it
+void moveParticle(ByteAddressBuffer b, uint flags, float step, uint random, Push push, inout float3 position, inout float3 velocity, inout float age, float lifetime, inout float rotation)
+{
+    uint e = pc.emitter;
+    float4 originDt = loadFloat4(b, e), q = loadFloat4(b, e + 16);
+    float life = saturate(age / lifetime);
+    float4 first = gpuCurve(b, e, 0u, life), second = gpuCurve(b, e, 1u, life);
+    float gravity = lerp(first.z, first.w, gpuMix(random, 2u)), drag = lerp(second.x, second.y, gpuMix(random, 3u)), spin = lerp(second.z, second.w, gpuMix(random, 4u));
+    float4 wind = loadFloat4(b, e + 128), pull = loadFloat4(b, e + 144), swirl = loadFloat4(b, e + 160), hit = loadFloat4(b, e + 176);
+    bool local = (flags & kGpuLocal) != 0;
+    float4 back = float4(-q.xyz, q.w);
+    float3 center = local ? 0.0 : originDt.xyz;
+    float3 force = float3(0.0, -gravity, 0.0);
+    if (local)
+    {
+        force = gpuRotate(back, force); // down and the wind are the world's
+        wind.xyz = gpuRotate(back, wind.xyz);
+    }
+    if (swirl.x != 0.0)
+    {
+        float3 axis = loadFloat3(b, e + 80);
+        if (!local) axis = gpuRotate(q, axis);
+        float3 across = cross(axis, position - center);
+        float len = length(across);
+        if (len > 1e-5) force += across * (swirl.x / len);
+    }
+    if (pull.w != 0.0)
+    {
+        float3 way = pull.xyz - position;
+        float len = length(way);
+        if (len > 1e-3) force += way * (pull.w / max(len, 0.1)); // softer close by
+    }
+    if (swirl.y != 0.0) force += curl(position / max(swirl.z, 0.01) + float3(0.0, wind.w * swirl.w, 0.0)) * swirl.y;
+    if (push.force) force += push.forceBy;
+    velocity += force * step;
+    velocity = wind.xyz + (velocity - wind.xyz) * max(1.0 - drag * step, 0.0);
+    if (push.velocity) velocity = push.velocityTo;
+    float3 from = position;
+    position += velocity * step;
+    if (push.position)
+    {
+        position = push.positionTo;
+        if (!push.velocity && step > 0.0) velocity = (position - from) / step; // for what is stretched along it, and a collision
+    }
+    rotation += spin * 6.2831853 * step * ((random & 1u) ? 1.0 : -1.0);
+    age += step;
+
+    // What it hits: the floor, or the scene as far as the camera sees it
+    float3 normal = 0.0;
+    if (local && (flags & (kGpuFloor | kGpuDepth)))
+    {
+        from = originDt.xyz + gpuRotate(q, from);
+        position = originDt.xyz + gpuRotate(q, position);
+        velocity = gpuRotate(q, velocity);
+    }
+    if ((flags & kGpuFloor) && position.y < hit.w && from.y >= hit.w - 1e-3)
+    {
+        normal = float3(0.0, 1.0, 0.0);
+        position.y = hit.w;
+    }
+    else if ((flags & kGpuDepth) && pc.depthTexture != 0u)
+    {
+        uint f = pc.frameOffset;
+        float4x4 viewProj = float4x4(loadFloat4(b, f), loadFloat4(b, f + 16), loadFloat4(b, f + 32), loadFloat4(b, f + 48));
+        float4 clip = mul(float4(position, 1.0), viewProj);
+        if (clip.w > 0.01)
+        {
+            float2 uv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+            int2 texel = int2(pc.viewport.xy + uv * pc.viewport.zw);
+            if (all(uv > 0.0) && all(uv < 1.0))
+            {
+                float4 params = loadFloat4(b, f + 672);
+                float z = mkLoad2D(pc.depthTexture, texel, 0).r;
+                float behind = linearDepth(params, clip.z / clip.w) - linearDepth(params, z);
+                float thick = max(length(velocity) * step * 2.0, 0.25); // deeper behind the surface: it is behind the object, not in it
+                if (z > 0.0 && behind > 0.0 && behind < thick)
+                {
+                    float4x4 inverse = float4x4(loadFloat4(b, f + 224), loadFloat4(b, f + 240), loadFloat4(b, f + 256), loadFloat4(b, f + 272));
+                    int2 dx = int2(texel.x + 1 < int(pc.viewport.x + pc.viewport.z) ? 1 : -1, 0), dy = int2(0, texel.y + 1 < int(pc.viewport.y + pc.viewport.w) ? 1 : -1);
+                    float3 at = worldAt(inverse, texel, z);
+                    float3 side = worldAt(inverse, texel + dx, mkLoad2D(pc.depthTexture, texel + dx, 0).r) - at;
+                    float3 down = worldAt(inverse, texel + dy, mkLoad2D(pc.depthTexture, texel + dy, 0).r) - at;
+                    float3 n = cross(side, down);
+                    float len = length(n);
+                    if (len > 1e-12)
+                    {
+                        n /= len;
+                        if (dot(n, loadFloat3(b, f + 64) - at) < 0.0) n = -n;
+                        if (dot(velocity, n) < 0.0)
+                        {
+                            normal = n;
+                            position = at + n * 0.002;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (dot(normal, normal) > 0.0)
+    {
+        float into = dot(velocity, normal);
+        float3 slide = velocity - normal * into;
+        velocity = slide * (1.0 - saturate(hit.y)) - normal * (abs(into) < 0.15 ? 0.0 : into * saturate(hit.x));
+        age += lifetime * saturate(hit.z);
+    }
+    if (local && (flags & (kGpuFloor | kGpuDepth)))
+    {
+        position = gpuRotate(back, position - originDt.xyz);
+        velocity = gpuRotate(back, velocity);
+    }
 }
 
 [numthreads(64, 1, 1)]
@@ -162,104 +285,95 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         rotation = asfloat(mkRwLoad(pc.state, o + 36));
     }
 
-    float life = saturate(age / lifetime);
-    float4 first = gpuCurve(b, e, 0u, life), second = gpuCurve(b, e, 1u, life);
-    float gravity = lerp(first.z, first.w, gpuMix(random, 2u)), drag = lerp(second.x, second.y, gpuMix(random, 3u)), spin = lerp(second.z, second.w, gpuMix(random, 4u));
-    float4 wind = loadFloat4(b, e + 128), pull = loadFloat4(b, e + 144), swirl = loadFloat4(b, e + 160), hit = loadFloat4(b, e + 176);
+    Push push = (Push)0;
+#ifdef MK_GRAPH
     bool local = (flags & kGpuLocal) != 0;
     float4 back = float4(-q.xyz, q.w);
-    float3 center = local ? 0.0 : originDt.xyz;
-    float3 force = float3(0.0, -gravity, 0.0);
-    if (local)
+    GraphValues v = (GraphValues)0;
+    uint extra = counts.x * kGpuState + id.x * kGpuGraphState;
+    bool born = order < counts.z;
+    float memory[4] = {0.0, 0.0, 0.0, 0.0};
+    float number = float(counts.y + order);
+    uint n;
+    if (!born)
     {
-        force = gpuRotate(back, force); // down and the wind are the world's
-        wind.xyz = gpuRotate(back, wind.xyz);
+        [unroll] for (n = 0; n < 4; ++n) memory[n] = asfloat(mkRwLoad(pc.state, extra + n * 4u));
+        number = asfloat(mkRwLoad(pc.state, extra + 16u));
     }
-    if (swirl.x != 0.0)
+    // The three phases in one loop, so that the interpreter stands in the shader once: birth, step (and the move itself), look
+    [loop] for (uint phase = 0; phase < 3u; ++phase)
     {
-        float3 axis = loadFloat3(b, e + 80);
-        if (!local) axis = gpuRotate(q, axis);
-        float3 across = cross(axis, position - center);
-        float len = length(across);
-        if (len > 1e-5) force += across * (swirl.x / len);
-    }
-    if (pull.w != 0.0)
-    {
-        float3 way = pull.xyz - position;
-        float len = length(way);
-        if (len > 1e-3) force += way * (pull.w / max(len, 0.1)); // softer close by
-    }
-    if (swirl.y != 0.0) force += curl(position / max(swirl.z, 0.01) + float3(0.0, wind.w * swirl.w, 0.0)) * swirl.y;
-    velocity += force * step;
-    velocity = wind.xyz + (velocity - wind.xyz) * max(1.0 - drag * step, 0.0);
-    float3 from = position;
-    position += velocity * step;
-    rotation += spin * 6.2831853 * step * ((random & 1u) ? 1.0 : -1.0);
-    age += step;
-
-    // What it hits: the floor, or the scene as far as the camera sees it
-    float3 normal = 0.0;
-    if (local && (flags & (kGpuFloor | kGpuDepth)))
-    {
-        from = originDt.xyz + gpuRotate(q, from);
-        position = originDt.xyz + gpuRotate(q, position);
-        velocity = gpuRotate(q, velocity);
-    }
-    if ((flags & kGpuFloor) && position.y < hit.w && from.y >= hit.w - 1e-3)
-    {
-        normal = float3(0.0, 1.0, 0.0);
-        position.y = hit.w;
-    }
-    else if ((flags & kGpuDepth) && pc.depthTexture != 0u)
-    {
-        uint f = pc.frameOffset;
-        float4x4 viewProj = float4x4(loadFloat4(b, f), loadFloat4(b, f + 16), loadFloat4(b, f + 32), loadFloat4(b, f + 48));
-        float4 clip = mul(float4(position, 1.0), viewProj);
-        if (clip.w > 0.01)
+        uint3 part = b.Load3(pc.graph + phase * 16u + 4u); // instructions, what they read, what they write
+        bool runs = part.x != 0u && (phase != kPhaseBirth || born) && (phase != kPhaseStep || step > 0.0);
+        if (runs)
         {
-            float2 uv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
-            int2 texel = int2(pc.viewport.xy + uv * pc.viewport.zw);
-            if (all(uv > 0.0) && all(uv < 1.0))
-            {
-                float4 params = loadFloat4(b, f + 672);
-                float z = mkLoad2D(pc.depthTexture, texel, 0).r;
-                float behind = linearDepth(params, clip.z / clip.w) - linearDepth(params, z);
-                float thick = max(length(velocity) * step * 2.0, 0.25); // deeper behind the surface: it is behind the object, not in it
-                if (z > 0.0 && behind > 0.0 && behind < thick)
-                {
-                    float4x4 inverse = float4x4(loadFloat4(b, f + 224), loadFloat4(b, f + 240), loadFloat4(b, f + 256), loadFloat4(b, f + 272));
-                    int2 dx = int2(texel.x + 1 < int(pc.viewport.x + pc.viewport.z) ? 1 : -1, 0), dy = int2(0, texel.y + 1 < int(pc.viewport.y + pc.viewport.w) ? 1 : -1);
-                    float3 at = worldAt(inverse, texel, z);
-                    float3 side = worldAt(inverse, texel + dx, mkLoad2D(pc.depthTexture, texel + dx, 0).r) - at;
-                    float3 down = worldAt(inverse, texel + dy, mkLoad2D(pc.depthTexture, texel + dy, 0).r) - at;
-                    float3 n = cross(side, down);
-                    float len = length(n);
-                    if (len > 1e-12)
-                    {
-                        n /= len;
-                        if (dot(n, loadFloat3(b, f + 64) - at) < 0.0) n = -n;
-                        if (dot(velocity, n) < 0.0)
-                        {
-                            normal = n;
-                            position = at + n * 0.002;
-                        }
-                    }
-                }
-            }
+            float passed = phase == kPhaseStep ? step : 0.0;
+            v.given[kInPosition] = local ? position : gpuRotate(back, position - originDt.xyz);
+            v.given[kInVelocity] = local ? velocity : gpuRotate(back, velocity);
+            v.given[kInAge] = age + passed;
+            v.given[kInLife] = min((age + passed) / lifetime, 1.0);
+            v.given[kInLifetime] = lifetime;
+            v.given[kInNumber] = number;
+            [unroll] for (n = 0; n < 4; ++n) v.given[kInMemory + n] = memory[n];
+            v.given[kInStep] = passed;
+            float size;
+            float4 color = gpuLook(b, e, saturate(age / lifetime), random, size);
+            v.given[kInSize] = size;
+            v.given[kInColor] = color.rgb;
+            v.given[kInAlpha] = color.a;
+            graphRun(b, pc.graph, phase, random, v);
+            [unroll] for (n = 0; n < 4; ++n)
+                if ((part.z & (1u << (kOutMemory + n))) && graphFinite(v.made[kOutMemory + n])) memory[n] = v.made[kOutMemory + n].x;
+        }
+        uint made = runs ? part.z : 0u;
+        float3 madePosition = v.made[kOutPosition], madeVelocity = v.made[kOutVelocity], madeForce = v.made[kOutForce];
+        bool hasPosition = (made & (1u << kOutPosition)) && graphFinite(madePosition), hasVelocity = (made & (1u << kOutVelocity)) && graphFinite(madeVelocity);
+        if (!local)
+        {
+            madePosition = originDt.xyz + gpuRotate(q, madePosition);
+            madeVelocity = gpuRotate(q, madeVelocity);
+            madeForce = gpuRotate(q, madeForce);
+        }
+        if (phase == kPhaseBirth)
+        {
+            if (hasPosition) position = madePosition;
+            if (hasVelocity) velocity = madeVelocity;
+            if ((made & (1u << kOutLifetime)) && graphFinite(v.made[kOutLifetime])) lifetime = clamp(v.made[kOutLifetime].x, 0.01, max(loadFloat4(b, e + 80).w, 0.01));
+            if ((made & (1u << kOutAngle)) && graphFinite(v.made[kOutAngle])) rotation = radians(v.made[kOutAngle].x);
+        }
+        else if (phase == kPhaseStep)
+        {
+            push.force = (made & (1u << kOutForce)) && graphFinite(madeForce);
+            push.velocity = hasVelocity;
+            push.position = hasPosition;
+            push.forceBy = madeForce;
+            push.velocityTo = madeVelocity;
+            push.positionTo = madePosition;
+            moveParticle(b, flags, step, random, push, position, velocity, age, lifetime, rotation);
+            if ((made & (1u << kOutKill)) && v.made[kOutKill].x > 0.0) age = lifetime;
+        }
+        else
+        {
+            // What it looks like, for the drawing (ParticleLook.hlsl VSGpu)
+            float size;
+            float4 color = gpuLook(b, e, saturate(age / lifetime), random, size);
+            float angle = rotation;
+            if ((made & (1u << kOutSize)) && graphFinite(v.made[kOutSize])) size = max(v.made[kOutSize].x, 0.0);
+            if ((made & (1u << kOutColor)) && graphFinite(v.made[kOutColor])) color.rgb = v.made[kOutColor];
+            if ((made & (1u << kOutAlpha)) && graphFinite(v.made[kOutAlpha])) color.a = v.made[kOutAlpha].x;
+            if ((made & (1u << kOutAngle)) && graphFinite(v.made[kOutAngle])) angle = radians(v.made[kOutAngle].x);
+            uint4 bytes = (uint4)(saturate(color) * 255.0 + 0.5);
+            mkRwStore(pc.state, extra + 20u, asuint(size));
+            mkRwStore(pc.state, extra + 24u, bytes.x | bytes.y << 8 | bytes.z << 16 | bytes.w << 24);
+            mkRwStore(pc.state, extra + 28u, asuint(angle));
         }
     }
-    if (dot(normal, normal) > 0.0)
-    {
-        float into = dot(velocity, normal);
-        float3 slide = velocity - normal * into;
-        velocity = slide * (1.0 - saturate(hit.y)) - normal * (abs(into) < 0.15 ? 0.0 : into * saturate(hit.x));
-        age += lifetime * saturate(hit.z);
-    }
-    if (local && (flags & (kGpuFloor | kGpuDepth)))
-    {
-        position = gpuRotate(back, position - originDt.xyz);
-        velocity = gpuRotate(back, velocity);
-    }
+    [unroll] for (n = 0; n < 4; ++n) mkRwStore(pc.state, extra + n * 4u, asuint(memory[n]));
+    mkRwStore(pc.state, extra + 16u, asuint(number));
+#else
+    bool local = (flags & kGpuLocal) != 0;
+    moveParticle(b, flags, step, random, push, position, velocity, age, lifetime, rotation);
+#endif
 
     mkRwStore(pc.state, o, asuint(position.x));
     mkRwStore(pc.state, o + 4, asuint(position.y));

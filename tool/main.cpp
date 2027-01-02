@@ -7,6 +7,8 @@
 //   MkRender --check-edits ...            every frame, the scene must equal the scene text of the last check plus the edit ops recorded since (always on in debug builds)
 //   MkRender --write <file.scene|file.prefab under assets> --from <text file> --project <folder> [--base <text file>] [--dry-run]   the whole new
 //            text of the file, checked first; --undo-write <file> --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
+//   MkRender --setup-character <model> --project <folder> [--character-slot <setting>|none] [--dry-run]   makes the model a character of the game
+//            (CharacterSetup.h) and lists what is left to do by hand; a model outside the project is copied into it first
 //   MkRender --check-files --project <folder>   the same check of every scene and prefab, --check-file <file> of one, writing nothing
 //   MkRender [--project <folder>] --merge <base.scene> <ours.scene> <theirs.scene>   three-way merge by object into the ours file (SceneMerge.h);
 //            exit 1 when both changed the same value (listed, ours kept). For git: .gitattributes "*.scene merge=mkscene",
@@ -14,10 +16,13 @@
 //   MkRender --check-scene <file.scene>   reads and writes the scene in memory: "SCENE same" when the text comes back
 //            unchanged, "SCENE equal" when only float text differs (old %.9g files), else the first differing line (exit 1)
 #include "App.h"
+#include "AssetImport.h"
+#include "CharacterSetup.h"
 #include "SceneMerge.h"
 #include "WriteCheck.h"
 
 
+#include <mkcontract/Files.h>
 #include <mkcontract/References.h>
 #include <mkkit/AssetDrag.h>
 #include <mkkit/Crash.h>
@@ -240,6 +245,62 @@ int prefabFiles(const std::string& project, bool write) {
     return bad ? 1 : 0;
 }
 
+// --setup-character <model>: the Character Setup window without a window. A model from outside the project is copied into assets/models first.
+// slot: the game's setting for it ("pawn.playerModel"), "" the player's, "none" none. dryRun: says what it would do. Exit code 1 if it can't
+int setUpCharacter(const std::string& project, const std::string& model, const std::string& slot, bool dryRun) {
+    using namespace mkrender::tool;
+    const auto fail = [](const std::string& why) { return std::printf("CHARACTER FAIL %s\n", why.c_str()), 1; };
+    std::error_code ec;
+    const std::string assets = mkcontract::joinPath(project, "assets");
+    if (project.empty() || !std::filesystem::is_directory(mkcontract::pathOf(assets), ec)) return fail("name the project with --project <folder>");
+    std::string asset = model, source = mkcontract::joinPath(assets, model);
+    if (!mkcontract::pathExists(source) || mkcontract::pathOf(model).is_absolute()) {
+        source = model;
+        const std::filesystem::path inside = std::filesystem::relative(mkcontract::pathOf(model), mkcontract::pathOf(assets), ec);
+        asset = ec ? std::string() : mkcontract::utf8Of(inside);
+        std::replace(asset.begin(), asset.end(), '\\', '/');
+        if (asset.empty() || asset.starts_with("..") || inside.is_absolute()) { // from outside
+            const assetimport::Plan copy = assetimport::plan(model, assets, assetimport::homeFolder(model));
+            if (!copy.error.empty()) return fail(copy.error);
+            if (copy.clash) return fail(copy.main + " is there already and differs: rename one of the two");
+            asset = copy.main;
+            std::printf("%s %s\n", dryRun ? "would copy it to" : "copied to", ("assets/" + asset).c_str());
+            if (!dryRun) {
+                if (const std::string error = assetimport::apply(copy, assets); !error.empty()) return fail(error);
+                source = mkcontract::joinPath(assets, asset);
+            }
+        }
+    }
+    ModelData data;
+    std::string error;
+    if (!loadGltf(source, data, error)) return fail(error);
+    character::Options options;
+    const std::vector<character::Slot> slots = character::projectSlots(project);
+    if (slot.empty() && !slots.empty()) options.slot = slots.front().model;
+    if (!slot.empty() && slot != "none") {
+        if (std::none_of(slots.begin(), slots.end(), [&](const character::Slot& s) { return s.model == slot; })) {
+            std::string known;
+            for (const character::Slot& s : slots) known += " " + s.model;
+            return fail("the game has no character setting " + slot + "; it has:" + (known.empty() ? " none" : known));
+        }
+        options.slot = slot;
+    }
+    const character::Plan plan = character::plan(project, character::factsOf(asset, data, vrmAbout(source)), options);
+    if (!plan.error.empty()) return fail(plan.error);
+    for (const character::Change& c : plan.changes) std::printf("%s %s\n", dryRun ? "would write" : "wrote", c.file.c_str());
+    if (!dryRun)
+        if (const std::string why = character::apply(project, plan.changes); !why.empty()) return fail(why);
+    int hand = 0;
+    for (const character::Note::Kind kind : {character::Note::Hand, character::Note::Done, character::Note::Info})
+        for (const character::Note& n : plan.notes)
+            if (n.kind == kind) {
+                hand += kind == character::Note::Hand;
+                std::printf("%s [%s] %s\n", kind == character::Note::Hand ? "BY HAND" : kind == character::Note::Done ? "done" : "note", n.id.c_str(), n.text.c_str());
+            }
+    std::printf("CHARACTER ok %s (%zu files, %d things left to do by hand)\n", asset.c_str(), plan.changes.size(), hand);
+    return 0;
+}
+
 } // namespace
 
 // What a --script run leaves out, because the script plays the mouse and the keys itself: a window that opens beside this one takes the focus,
@@ -290,6 +351,9 @@ Files without a window:
   --check-terrain <file.png|.scatter> does decoding and encoding keep the bytes
   --check-prefabs <folder>            wrong or outdated prefab links
   --update-prefabs <folder>           write those that are behind
+  --setup-character <model> --project <folder> [--character-slot <setting>|none] [--dry-run]
+                          animations, toon look, hair, collision and the game's setting for a model with a skeleton;
+                          lists what is left to do by hand
 
 For tests:
   --debug-layer, --check-edits, --no-present, --window-rect <x,y,w,h>, --script <file>,
@@ -335,8 +399,11 @@ int main(int argc, char** argv) {
     int pixelX = -1, pixelY = -1; // --pixel x,y: pixel inspector at that window pixel
     // --frames, --capture, --lang, --select 5 or 5,7,9 (mkkit/AppFrame.h)
     mkkit::CommonArgs common;
+    std::string character, characterSlot; // --setup-character <model>, --character-slot <setting>
+    bool dryRun = false;
     mkcontract::WriteJob write; // --write <file> --from <text file>, --undo-write <file>
     for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--dry-run") == 0) dryRun = true; // --write reads it too
         if (common.take(i, argc, argv) || write.take(i, argc, argv)) continue;
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
         else if (std::strcmp(argv[i], "--file") == 0 && i + 1 < argc) { file = argv[++i]; fileIsAsset = true; }
@@ -366,6 +433,8 @@ int main(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--check-prefabs") == 0 && i + 1 < argc) return prefabFiles(argv[++i], false);
         else if (std::strcmp(argv[i], "--update-prefabs") == 0 && i + 1 < argc) return prefabFiles(argv[++i], true);
+        else if (std::strcmp(argv[i], "--setup-character") == 0 && i + 1 < argc) character = argv[++i];
+        else if (std::strcmp(argv[i], "--character-slot") == 0 && i + 1 < argc) characterSlot = argv[++i];
         else if (std::strcmp(argv[i], "--check-terrain") == 0 && i + 1 < argc) return checkTerrain(argv[++i]);
         else if (std::strcmp(argv[i], "--pixel") == 0 && i + 1 < argc) std::sscanf(argv[++i], "%d,%d", &pixelX, &pixelY);
         else if (std::strcmp(argv[i], "--view-mode") == 0 && i + 1 < argc) viewMode = std::atoi(argv[++i]); // 0 lit .. 16 texel density (render::DebugView)
@@ -380,6 +449,10 @@ int main(int argc, char** argv) {
     if (write.asked()) {
         write.project = project;
         return mkcontract::runWrite(write, {{".scene", ".prefab"}, [&](const std::string& text) { return mkrender::tool::writeFindings(project, write.file, text); }});
+    }
+    if (!character.empty()) {
+        if (!common.lang.empty()) mkkit::setLanguage(common.lang);
+        return setUpCharacter(project, character, characterSlot, dryRun);
     }
     mkrhi::setLog(logLine);
 

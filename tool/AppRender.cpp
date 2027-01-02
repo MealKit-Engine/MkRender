@@ -830,6 +830,7 @@ void App::frame(f64 dt) {
     drawAnimGraph();
     drawCutscene();
     drawProjectSettings();
+    drawCharacter();
     m_matGraph.iconFont = iconFont;
     m_matGraph.draw(*m_renderer, m_assets, m_project, m_time, m_showMatGraph);
     drawProblems();

@@ -339,6 +339,46 @@ std::vector<std::pair<std::string, u32>> humanBones(const cgltf_data& data) {
     return std::move(out.bones);
 }
 
+VrmAbout readVrmAbout(const cgltf_data& data) {
+    using Allowed = VrmAbout::Allowed;
+    VrmAbout out;
+    Json vrm;
+    const char* one = extension(data.data_extensions, data.data_extensions_count, "VRMC_vrm");
+    const char* zero = extension(data.data_extensions, data.data_extensions_count, "VRM");
+    if ((!one && !zero) || !parse(one ? one : zero, vrm)) return out;
+    const Json& meta = vrm["meta"];
+    out.version = one ? 2 : 1;
+    if (one) { // what the file leaves out is not allowed (the specification's defaults)
+        out.name = meta["name"].text;
+        for (const Json& author : meta["authors"].items) out.authors += (out.authors.empty() ? "" : ", ") + author.text;
+        out.license = !meta["otherLicenseUrl"].text.empty() ? meta["otherLicenseUrl"].text : meta["licenseUrl"].text;
+        out.credit = meta["creditNotation"].text != "unnecessary";
+        out.others = meta["avatarPermission"].text == "everyone" ? Allowed::Yes : Allowed::No;
+        const std::string& commercial = meta["commercialUsage"].text;
+        out.commercial = commercial == "corporation" || commercial == "personalProfit" ? Allowed::Yes : Allowed::No;
+        out.redistribution = meta["allowRedistribution"].on() ? Allowed::Yes : Allowed::No;
+        out.modification = meta["modification"].text.rfind("allow", 0) == 0 ? Allowed::Yes : Allowed::No;
+        const char* text = extension(data.data_extensions, data.data_extensions_count, "VRMC_springBone");
+        if (Json springs; text && parse(text, springs))
+            for (const Json& s : springs["springs"].items) out.springs += s["joints"].items.size() > 1 ? 1u : 0u;
+        return out;
+    }
+    out.name = meta["title"].text;
+    out.authors = meta["author"].text;
+    const std::string& license = meta["licenseName"].text;
+    out.license = !meta["otherLicenseUrl"].text.empty() ? meta["otherLicenseUrl"].text : license == "Other" ? std::string() : license;
+    out.credit = license.rfind("CC_BY", 0) == 0;
+    const std::string& who = meta["allowedUserName"].text;
+    if (!who.empty()) out.others = who == "Everyone" ? Allowed::Yes : Allowed::No;
+    const std::string& commercial = meta["commercialUssageName"].text; // spelled so in the specification
+    if (!commercial.empty()) out.commercial = commercial == "Allow" ? Allowed::Yes : Allowed::No;
+    if (license.find("_NC") != std::string::npos) out.commercial = Allowed::No;
+    if (license == "Redistribution_Prohibited") out.redistribution = Allowed::No;
+    else if (license.rfind("CC", 0) == 0) out.redistribution = Allowed::Yes, out.modification = license.find("_ND") == std::string::npos ? Allowed::Yes : Allowed::No;
+    for (const Json& group : vrm["secondaryAnimation"]["boneGroups"].items) out.springs += static_cast<u32>(group["bones"].items.size());
+    return out;
+}
+
 void readVrm(cgltf_data& data, VrmSource& out) {
     out = {};
     out.materials.resize(data.materials_count);

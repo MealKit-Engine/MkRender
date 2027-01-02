@@ -12,6 +12,7 @@
 #include "MatGraphPanel.h"
 #include "NavMeshFile.h"
 #include "ProjectLook.h"
+#include "CharacterSetup.h"
 #include "CoeditLink.h"
 #include "ComposeFile.h"
 #include "Measure.h"
@@ -380,6 +381,30 @@ private:
     std::vector<std::pair<ImVec4, std::string>> m_folderRects; // of the Assets window this frame: min x/y, max x/y, folder
     std::string m_importName; // what the question is about
     mkkit::FileDialog m_importDialog;
+
+    // Character Setup (AppCharacter.cpp, CharacterSetup.h): opened for an imported character, or from the Assets window
+    bool characterModel(const std::string& path); // it has a skeleton, and a person's
+    bool startSceneOpen() const;
+    void openCharacter(const std::string& model);
+    void setUpCharacter();
+    void undoCharacter();
+    void characterFilesChanged();
+    void selectCharacter();
+    void drawCharacter();
+    struct CharacterUi {
+        bool show = false, done = false;
+        int center = 0; // frames to keep the window in the middle: it got another size
+        std::vector<u32> idle; // objects of the scene that were given the clip
+        std::string model, error;
+        character::Facts facts;
+        std::vector<character::Slot> slots;
+        character::Options options;
+        std::vector<character::Change> changes; // written, for the undo
+        std::vector<character::Note> notes;
+        Environment look; // of the open scene before, when it was changed, and its lines after
+        std::vector<std::pair<std::string, std::string>> lookText;
+    };
+    CharacterUi m_character;
 
     // Assets
     void drawAssets();

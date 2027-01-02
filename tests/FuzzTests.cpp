@@ -58,7 +58,15 @@ void graph(std::string_view in) {
     must(matgraph::load(text, again, error), "a written graph can't be read");
     if (matgraph::save(again) != text) std::fprintf(stderr, "first:\n%s\nsecond:\n%s\n", text.c_str(), matgraph::save(again).c_str());
     must(matgraph::save(again) == text, "a written graph reads as another one");
-    matgraph::generate(read, "a", code, error);
+    // As a subgraph file it is every subgraph it names: uses of itself end, and so does extract()
+    const matgraph::SubgraphSource itself = [&read](const std::string&, std::string&) { return &read; };
+    matgraph::generate(read, "a", code, error, nullptr, nullptr, 0, itself);
+    matgraph::generate(matgraph::previewOf(read), "a", code, error, nullptr, nullptr, 0, itself);
+    std::vector<int> all;
+    for (const auto& [id, n] : read.nodes) all.push_back(id);
+    matgraph::Graph made;
+    if (matgraph::extract(read, all, "shaders/a.sub.matgraph", itself, made, error))
+        must(matgraph::load(matgraph::save(made), again, error), "a made subgraph can't be read");
 }
 
 void compose(std::string_view in) {
@@ -143,13 +151,20 @@ std::vector<mkcontract::fuzz::Target> mkcontract::fuzz::targets() {
     const int color = g.add("color", 0, 0);
     g.connect({color, 0, 1, 0});
     g.group({color, g.addComment(0, 0, "a\nnote")}, "tint");
+    matgraph::Graph part = matgraph::newSubgraph();
+    const int in = part.add("sub_in", 0, 0), call = part.add("subgraph", 0, 0);
+    part.nodes[call].path = "shaders/b.sub.matgraph";
+    part.nodes[call].ports[in] = {1.0f, 2.0f, 3.0f};
+    part.connect({in, 0, call, in});
+    part.connect({call, 1, 1, 0});
+    part.remove(part.add("uv", 0, 0));
     Heightmap hills = flatHeightmap(33, 20000);
     return {{"scene", scene, {scenes + entity, "version 1\nentity\nname a\nkind box\nend\n"}},
             {"prefab", prefab, {prefabs + entity, prefabs}},
             {"clip", [](std::string_view in) { std::vector<Entity> out; readClip(std::string(in), out); }, {scenes + entity}},
             {"tiles", [](std::string_view in) { parseTileCells(std::string(in), 8, 8), parseSolidTiles(std::string(in)); u8 c[4]; parseColorText(std::string(in), c); parseProjectLook(std::string(in)); },
              {"0*8 1 2 -1 3", "3 5 8-11", "#FF00AA80", "shading toon\ntoonSteps 3\n"}},
-            {"graph", graph, {matgraph::save(g)}},
+            {"graph", graph, {matgraph::save(g), matgraph::save(part)}},
             {"compose", compose, {"@format compose 1\nkind Crate\n  use health\n    max 5\n  use breakable\norder health breakable\nrow a\nfrom door\n"}},
             {"systems", systems, {"@format systems 1\nsystem health\ncomponent\nkinds Crate Barrel\nevents died\nfield max\nlabel Max|How much\ntype number\nmin 0\nmax 9\ndefault 5\n", "@format object-kinds 1\nkind crate\nlabel Crate\nfield size\ntype vec3\ndefault 1 1 1\n"}},
             {"scatter", [](std::string_view in) { std::vector<ScatterInstance> out; std::string error; readScatter(std::string(in), out, error); }, {"@format scatter 1\n1 2 3 0.5 1\n4 5 6 0 2\n"}},

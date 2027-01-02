@@ -41,16 +41,16 @@ void MatCost::compile(Job job) {
     m_finished = true;
 }
 
-void MatCost::update(const matgraph::Graph& graph, const std::string& key, const std::string& project) {
+void MatCost::update(const matgraph::Graph& graph, const std::string& key, const std::string& project, const matgraph::SubgraphSource& subgraphs) {
     if (key != m_key) {
         m_key = key;
         m_jobs.clear();
         m_jobs[-1] = {kPlain, true};
         std::string code, error;
-        if (matgraph::generate(graph, "cost", code, error)) m_jobs[0] = {wrapped(code), true};
+        if (matgraph::generate(graph, "cost", code, error, nullptr, nullptr, 0, subgraphs)) m_jobs[0] = {wrapped(code), true};
         for (const auto& [id, n] : graph.nodes) {
-            if (n.kind == "output" || n.kind == "float" || n.kind == "color" || n.kind == "param_float" || n.kind == "param_color") continue;
-            if (matgraph::generate(graph, "cost", code, error, nullptr, nullptr, id)) m_jobs[id] = {wrapped(code), false};
+            if (n.kind == "output" || n.kind == "float" || n.kind == "color" || n.kind == "param_float" || n.kind == "param_color" || n.kind == "sub_in") continue;
+            if (matgraph::generate(graph, "cost", code, error, nullptr, nullptr, id, subgraphs)) m_jobs[id] = {wrapped(code), false};
         }
         readBudgets(project);
         if (m_done.size() > 512) m_done.clear();

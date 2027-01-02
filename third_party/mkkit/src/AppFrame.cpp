@@ -16,6 +16,7 @@ static_assert(SDL_VERSION == SDL_VERSIONNUM(3, 4, 18), "MkKit is pinned to SDL 3
 namespace mkkit {
 
 bool CommonArgs::take(int& i, int argc, char** argv) {
+    if (std::strcmp(argv[i], "--hidden") == 0) return hidden = true;
     if (i + 1 >= argc) return false;
     if (std::strcmp(argv[i], "--frames") == 0) frames = std::strtol(argv[++i], nullptr, 10);
     else if (std::strcmp(argv[i], "--capture") == 0) capture = argv[++i];

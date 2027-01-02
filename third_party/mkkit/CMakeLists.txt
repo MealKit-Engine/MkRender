@@ -14,7 +14,7 @@
 #            mkkit_app_strings(<target> <folder>) (cmake/AppStrings.cmake), the language files beside the program
 # Standalone (the kit's own tests): cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux
 cmake_minimum_required(VERSION 3.25)
-project(mkkit VERSION 0.21.0 LANGUAGES CXX)
+project(mkkit VERSION 0.23.3 LANGUAGES CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -64,6 +64,8 @@ add_library(mkkit_strings ${MKKIT_LIBRARY_TYPE}
     include/mkkit/KitText.h
     include/mkkit/Crash.h
     include/mkkit/TextChange.h
+    include/mkkit/GraphLayout.h
+    src/GraphLayout.cpp
     src/Crash.cpp
     src/TextChange.cpp
     include/mkkit/Recovery.h
@@ -132,6 +134,7 @@ if(MKKIT_IMGUI_TARGET)
         include/mkkit/Curve.h
         include/mkkit/Gradient.h
         include/mkkit/Timeline.h
+        include/mkkit/GraphView.h
         include/mkkit/PropertyGrid.h
         include/mkkit/Appearance.h
         include/mkkit/Settings.h
@@ -158,6 +161,7 @@ if(MKKIT_IMGUI_TARGET)
         src/Curve.cpp
         src/Gradient.cpp
         src/Timeline.cpp
+        src/GraphView.cpp
         src/PropertyGrid.cpp
         src/Appearance.cpp
         src/Settings.cpp

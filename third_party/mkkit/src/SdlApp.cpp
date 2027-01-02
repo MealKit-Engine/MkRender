@@ -35,7 +35,7 @@ int runSdlApp(const SdlAppDesc& desc, const CommonArgs& args, const SdlAppHooks&
     setWindowIcon(window, desc.iconPng, desc.iconPngSize);
     if (hooks.beforeShow) hooks.beforeShow(window);
     applyDarkCaption(window);
-    SDL_ShowWindow(window);
+    if (!args.hidden) SDL_ShowWindow(window);
     if (hooks.shown) hooks.shown(window);
 
     ContextDesc context;

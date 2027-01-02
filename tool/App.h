@@ -21,6 +21,7 @@
 #include "Strings.h"
 #include "TerrainTools.h"
 #include "PathPlace.h"
+#include "PlaceRules.h"
 #include "Prefab.h"
 #include "ViewTools.h"
 
@@ -778,6 +779,23 @@ private:
     std::vector<std::string> m_alongFiles; // of the open combo
     int m_alongKind = -1;                  // 0 as in the prefab, 1 solid, 2 decoration; -1 not chosen: a prefab as it is, a model solid
     u32 m_alongFor = 0, m_alongRequest = 0;
+    // ---- Placement rules of a scatter layer (AppPlaceRules.cpp, PlaceRules.h)
+    void drawPlaceRules(Entity& e);
+    void watchPlaceRules(const Entity& before, const Entity& after); // asks for a run when a rule was changed
+    void runPlaceRules(const std::vector<u32>& layers); // in the order given, part of the open undo step
+    void runAllPlaceRules();                            // every layer with rules, one undo step
+    void clearPlaced(u32 layerId);                      // takes away what the rules made, not handwork
+    void forgetCleared(u32 layerId);                    // spots emptied by hand may be filled again
+    bool placeRulesRun(u32 layerId, bool nothing);      // one layer; nothing: as if no spot were wanted. false: m_rulesNote says why
+    bool placeSite(const Entity& layer, const PlaceRules& rules, PlaceSite& site);
+    void replaceScatter(const std::string& file, const std::vector<ScatterInstance>& items); // the file's instances, as ops of the open step
+    enum class RulesAsk { None, Run, Clear, Forget };
+    RulesAsk m_rulesAsk = RulesAsk::None; // done after the inspector's own change
+    bool m_rulesLive = true;              // place again after a rule was changed
+    bool m_rulesTouched = false;
+    u32 m_rulesFor = 0;                   // the layer the note is about
+    std::string m_rulesNote;
+    bool m_rulesFailed = false;
     int m_pathDrag = -1;                  // index of the point being dragged
     u32 m_pathDragId = 0;
     bool m_handleUsing = false; // the mouse belongs to a handle this frame (no click select)

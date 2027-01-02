@@ -560,6 +560,7 @@ void App::drawInspector() {
             if (checkbox("##checker", &checker)) e.flags = checker ? e.flags | kInstanceChecker : e.flags & ~kInstanceChecker;
             }
             if (e.is(kKindScatter) || e.is(kKindTerrain)) drawBrushInspector(e);
+            if (e.is(kKindScatter)) drawPlaceRules(e);
             if (e.is(kKindSprite)) drawSpriteInspector(e);
             if (e.is(kKindTilemap)) drawTilemapInspector(e);
             if (e.is(kKindPath)) drawPathInspector(e);
@@ -598,7 +599,14 @@ void App::drawInspector() {
             }
 
             if (inspectorSection("fields", tr("Fields"))) drawFields(e);
+            watchPlaceRules(base, e);
             m_edit.update(base, e);
+            if (const RulesAsk ask = std::exchange(m_rulesAsk, RulesAsk::None); ask != RulesAsk::None) {
+                const u32 layer = e.id;
+                if (ask == RulesAsk::Run) runPlaceRules({layer});
+                else if (ask == RulesAsk::Clear) clearPlaced(layer);
+                else forgetCleared(layer);
+            }
             if (m_alongRequest) placeAlongPath(std::exchange(m_alongRequest, 0));
         }
     }

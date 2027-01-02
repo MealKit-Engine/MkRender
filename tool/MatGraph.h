@@ -2,6 +2,11 @@
 
 // Material node graph (engine docs/DECISIONS.md 2026-12-21 "A material node graph"): assets/shaders/<name>.matgraph is the source,
 // <name>.surface.hlsl is generated from it and goes the same way as a hand-written surface shader. Pure data, no UI.
+//
+// A subgraph is a group of nodes in a file of its own, assets/shaders/<name>.sub.matgraph ("@format matsubgraph 1"), used as one
+// "subgraph" node in other graphs. Its "sub_in" and "sub_out" nodes are that node's pins; a pin is numbered by its port node's id,
+// so renaming and moving ports keeps the links. It makes no shader: generate() writes its nodes into each graph that uses it
+#include <array>
 #include <functional>
 #include <map>
 #include <string>
@@ -28,8 +33,8 @@ struct Kind {
 
 inline constexpr int kOffsetPin = 5;          // the output's "offset": vertex movement in world meters
 inline constexpr float kDefaultOffset = 0.5f; // the output's value[0]: the most it moves
-const std::vector<Kind>& kinds();
-const Kind* findKind(const std::string& key);
+const std::vector<Kind>& kinds(); // what every graph can have (and the output)
+const Kind* findKind(const std::string& key); // also "subgraph" and a subgraph's "sub_in" and "sub_out"
 
 struct Node {
     int id = 0;
@@ -39,6 +44,7 @@ struct Node {
     std::string code; // custom: the body of its function, or one expression
     float value[4] = {};
     std::vector<float> in; // one per input pin
+    std::map<int, std::array<float, 3>> ports; // subgraph: numbers typed on its inputs, by port; the others have the port's default
 };
 
 struct Link {
@@ -64,6 +70,8 @@ struct Graph {
     std::vector<Link> links;
     std::map<int, Comment> comments;
     std::vector<Group> groups;
+    bool sub = false; // a subgraph: port nodes instead of an output node
+    int lastId = 0;   // subgraph: the highest id it has had, so a new port never takes a deleted one's links
     int nextId() const;
     bool has(int id) const { return nodes.count(id) || comments.count(id); }
     int addComment(float x, float y, const std::string& text = {});
@@ -74,7 +82,68 @@ struct Graph {
     bool connect(const Link& link);                     // replaces what fed the input; false for a cycle or a missing pin
 };
 
-Graph newGraph(); // just the output node
+Graph newGraph();    // just the output node
+Graph newSubgraph(); // one output port
+
+// ---- Subgraphs
+inline constexpr const char* kSubgraphSuffix = ".sub.matgraph";
+inline constexpr int kPorts = 32;    // most inputs and outputs of a subgraph (what a node can show)
+inline constexpr int kPortUv = 4;    // sub_in value[3]: 1..3 floats, or a float2 that is the mesh's UV when nothing is connected
+std::string subgraphPath(const std::string& name);  // "shaders/<name>.sub.matgraph", under assets
+std::string subgraphName(const std::string& path);  // the file's name without ".sub.matgraph"
+struct Port {
+    int id = 0; // the sub_in or sub_out node
+    std::string name;
+    int type = 1;
+    float value[3] = {}; // an input's default
+    int width() const { return type == kPortUv ? 2 : type; }
+};
+struct Interface {
+    std::vector<Port> in, out; // top to bottom, as the port nodes lie in the subgraph
+};
+Interface interfaceOf(const Graph& graph);
+// The subgraph of a path under assets; nullptr and why. The result stays valid until the next generate() or flatten() is done
+using SubgraphSource = std::function<const Graph*(const std::string& path, std::string& error)>;
+// Reads subgraph files, again when one changed on disk
+class SubgraphFiles {
+public:
+    void setAssets(const std::string& assets); // the project's assets folder
+    SubgraphSource source();
+    const Graph* get(const std::string& path, std::string& error);
+    unsigned revision() const { return m_revision; } // grows whenever a file read before turned out to have changed
+
+private:
+    struct Entry {
+        long long time = 0;
+        unsigned long long size = 0;
+        Graph graph;
+        std::string error;
+    };
+    std::string m_assets;
+    std::map<std::string, Entry> m_entries;
+    unsigned m_revision = 0;
+};
+// The graph with every subgraph node replaced by its nodes, and port nodes by plain conversions: what the shader is made of
+struct Flat {
+    struct Origin {
+        std::string subgraph;
+        int id = 0;
+    };
+    Graph graph;
+    std::map<int, Origin> origin; // of the nodes that came out of a subgraph
+    int firstInner = 0;           // ids from here on are not in the graph (a subgraph node keeps its id, for its first output)
+};
+// false: a subgraph is missing or damaged, uses itself, or there are too many nodes
+bool flatten(const Graph& graph, const SubgraphSource& subgraphs, Flat& out, std::string& error);
+// Whether the graph has a subgraph node of this path, directly or through other subgraphs
+bool usesSubgraph(const Graph& graph, const std::string& path, const SubgraphSource& subgraphs);
+// A subgraph with an output node showing its first output, to preview and count it
+Graph previewOf(const Graph& subgraph);
+// Moves the chosen nodes (with their comments and whole groups) into `made`, with ports for what was connected from and to outside,
+// and puts one subgraph node of `path` in their place. false and why: nothing to move, or a path leaves the selection and comes back
+bool extract(Graph& graph, const std::vector<int>& ids, const std::string& path, const SubgraphSource& subgraphs, Graph& made, std::string& error);
+// The floats an output pin gives
+int pinWidth(const Graph& graph, int node, int pin, const SubgraphSource& subgraphs);
 // Comments and groups are "#@comment" and "#@group" lines: a reader that knows only nodes skips them as remarks
 std::string save(const Graph& graph);
 bool load(const std::string& text, Graph& out, std::string& error);
@@ -101,7 +170,8 @@ struct PreviewSlot {
 // The surface shader of the graph. name = the file's name without extensions. slots (only with preview): filled with the nodes
 // the shader can show; the caller declares SurfaceParams { float pick; }
 bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview = nullptr,
-              std::vector<PreviewSlot>* slots = nullptr, int costNode = 0); // costNode: only that node and what feeds it
+              std::vector<PreviewSlot>* slots = nullptr, int costNode = 0, // costNode: only that node and what feeds it
+              const SubgraphSource& subgraphs = {});
 // The meters of the file's "//@vertex <max>" line (it has surfOffset); 0 = none
 float vertexMax(const std::string& source);
 // Instructions and texture samples in DXC's listing (the same count as module-render SurfaceParams.cpp countShader)
@@ -114,5 +184,13 @@ ShaderCounts countShader(const std::string& listing);
 bool filePrelude(const std::string& source, const PreviewTexture& texture, std::string& prelude, std::string& error, bool packed = false);
 // The first line of every generated file: a file without it is somebody's own and is never overwritten
 std::string generatedMarker(const std::string& name);
+// Writes <folder>/<name>.surface.hlsl when it differs. HandWritten: a file without the marker is there and stays
+enum class Write { Done, Same, HandWritten, Failed };
+Write writeShader(const std::string& folder, const std::string& name, const std::string& code);
+// After a subgraph was saved: generates the shader of every graph in <assets>/shaders that uses it. failed: "name: why"
+struct Updated {
+    std::vector<std::string> written, failed;
+};
+Updated updateUsers(const std::string& assets, const std::string& path);
 
 } // namespace mkrender::tool::matgraph

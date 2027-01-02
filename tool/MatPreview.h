@@ -26,7 +26,7 @@ public:
     // False where this build or PC can't compile shaders
     static bool available();
     // Once per UI frame while the window shows: compiles when the code changed, takes a finished compile
-    void update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time);
+    void update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time, const matgraph::SubgraphSource& subgraphs);
     // The same for a hand-written surface shader file: recompiled when it is saved. No node previews
     void updateFile(Renderer& renderer, Assets& assets, const std::string& path, f64 time);
     // Inside the frame, with the other offscreen targets

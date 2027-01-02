@@ -131,6 +131,17 @@ if(MKRENDER_BUILD_TESTS)
     endif()
     add_test(NAME mkrender_matgraph_test COMMAND mkrender_matgraph_test)
 
+    # Subgraphs of the material graph: their file, flattening, the materials a saved one updates (tests/SubgraphTest.cpp)
+    add_executable(mkrender_subgraph_test ../tests/SubgraphTest.cpp MatGraph.cpp)
+    target_include_directories(mkrender_subgraph_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_features(mkrender_subgraph_test PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(mkrender_subgraph_test PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(mkrender_subgraph_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME mkrender_subgraph_test COMMAND mkrender_subgraph_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
     # game.compose edits and the systems file
     add_executable(mkrender_compose_test ../tests/ComposeTest.cpp ComposeFile.cpp)
     target_include_directories(mkrender_compose_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

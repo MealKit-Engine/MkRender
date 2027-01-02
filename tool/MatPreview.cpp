@@ -234,7 +234,7 @@ void MatPreview::start(std::string source, float maxOffset, std::vector<matgraph
     m_thread = std::thread(&MatPreview::compile, this, std::move(source), maxOffset);
 }
 
-void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time) {
+void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Graph& graph, f64 time, const matgraph::SubgraphSource& subgraphs) {
     if (!available()) return;
     m_file = false;
     begin(renderer, "graph");
@@ -243,7 +243,7 @@ void MatPreview::update(Renderer& renderer, Assets& assets, const matgraph::Grap
     };
     std::string code, error;
     std::vector<matgraph::PreviewSlot> slots;
-    if (matgraph::generate(graph, "preview", code, error, &texture, &slots))
+    if (matgraph::generate(graph, "preview", code, error, &texture, &slots, 0, subgraphs))
         start(std::string(kParams) + "#include \"Surface.hlsli\"\n" + code, matgraph::vertexMax(code), std::move(slots));
     frame(time);
 }
@@ -255,11 +255,12 @@ void MatPreview::updateFile(Renderer& renderer, Assets& assets, const std::strin
     const matgraph::PreviewTexture texture = [&assets](const std::string& map, const std::string& kind) {
         return assets.previewTexture(map, kind == "data" ? 1 : kind == "normal" ? 2 : 0);
     };
-    std::ifstream in(path, std::ios::binary);
+    const fs::path file(std::u8string(path.begin(), path.end())); // UTF-8, like all the app's paths
+    std::ifstream in(file, std::ios::binary);
     const std::string text(std::istreambuf_iterator<char>(in), {});
     std::string prelude, error;
     std::error_code ec;
-    const auto written = static_cast<long long>(fs::last_write_time(path, ec).time_since_epoch().count()); // a save recompiles, also of an include-only change
+    const auto written = static_cast<long long>(fs::last_write_time(file, ec).time_since_epoch().count()); // a save recompiles, also of an include-only change
     std::string include = path;
     std::replace(include.begin(), include.end(), '\\', '/');
     if (!matgraph::filePrelude(text, texture, prelude, error)) m_error = error;

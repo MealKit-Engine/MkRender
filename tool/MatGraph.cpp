@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <set>
 #include <sstream>
@@ -84,8 +86,28 @@ const std::vector<Kind>& kinds() {
     return all;
 }
 
+namespace {
+
+// Not in kinds(): where they can be depends on the file
+const std::vector<Kind>& subgraphKinds() {
+    static const std::vector<Kind> all = {
+        {"subgraph", "Subgraph", "Subgraph", {}, {}},                                   // path = the file; its pins are the file's ports
+        {"sub_in", "Subgraph input", "Port", {}, {{"value", 0, ""}}, true, false, 4},   // value: the default, value[3]: the type
+        {"sub_out", "Subgraph output", "Port", {{"value", 0, ""}}, {}, true, false, 1}, // value[0]: the type
+        {"cast", "Conversion", "Hidden", {{"value", 0, ""}}, {{"value", 0, ""}}, false, false, 1}, // what flatten() makes of a port
+    };
+    return all;
+}
+
+bool isPort(const std::string& kind) { return kind == "sub_in" || kind == "sub_out"; }
+int portType(float v, int most) { return v >= 1.0f && v <= static_cast<float>(most) ? static_cast<int>(v) : 1; }
+
+} // namespace
+
 const Kind* findKind(const std::string& key) {
     for (const Kind& k : kinds())
+        if (key == k.key) return &k;
+    for (const Kind& k : subgraphKinds())
         if (key == k.key) return &k;
     return nullptr;
 }
@@ -99,7 +121,9 @@ int Graph::add(const std::string& kind, float x, float y) {
     n.x = x;
     n.y = y;
     if (k->named) n.name = k->texture ? "map" + std::to_string(n.id) : "value" + std::to_string(n.id);
+    if (isPort(kind)) n.name = (kind == "sub_in" ? "in" : "out") + std::to_string(n.id);
     for (int i = 0; i < k->values; ++i) n.value[i] = kind == "output" ? kDefaultOffset : 1.0f;
+    if (kind == "sub_out") n.value[0] = 3.0f;
     if (kind == "custom") n.value[0] = 3.0f, n.code = "a * b";
     for (const Pin& p : k->in) n.in.push_back(p.number);
     nodes[n.id] = n;
@@ -109,6 +133,7 @@ int Graph::add(const std::string& kind, float x, float y) {
 void Graph::remove(int id) {
     if (const auto it = nodes.find(id); it != nodes.end()) {
         if (it->second.kind == "output") return;
+        if (sub) lastId = std::max(lastId, id);
         nodes.erase(it);
         std::erase_if(links, [id](const Link& l) { return l.from == id || l.to == id; });
     } else if (!comments.erase(id))
@@ -118,7 +143,7 @@ void Graph::remove(int id) {
 }
 
 int Graph::nextId() const {
-    return std::max(nodes.empty() ? 0 : nodes.rbegin()->first, comments.empty() ? 0 : comments.rbegin()->first) + 1;
+    return std::max({lastId, nodes.empty() ? 0 : nodes.rbegin()->first, comments.empty() ? 0 : comments.rbegin()->first}) + 1;
 }
 
 int Graph::addComment(float x, float y, const std::string& text) {
@@ -147,8 +172,10 @@ bool Graph::connect(const Link& link) {
     const auto from = nodes.find(link.from), to = nodes.find(link.to);
     if (from == nodes.end() || to == nodes.end()) return false;
     const Kind *a = findKind(from->second.kind), *b = findKind(to->second.kind);
-    if (!a || !b || link.out < 0 || link.out >= static_cast<int>(a->out.size()) || link.in < 0 || link.in >= static_cast<int>(b->in.size()))
-        return false;
+    if (!a || !b || link.out < 0 || link.in < 0) return false;
+    // A subgraph's pins are its file's ports: any number here, and one the file no longer has is not connected (flatten)
+    if (from->second.kind != "subgraph" && link.out >= static_cast<int>(a->out.size())) return false;
+    if (to->second.kind != "subgraph" && link.in >= static_cast<int>(b->in.size())) return false;
     // A cycle: the source already depends on the target
     std::vector<int> open{link.from};
     std::set<int> seen;
@@ -200,7 +227,7 @@ bool identifier(const std::string& s) {
 } // namespace
 
 std::string save(const Graph& graph) {
-    std::string out = "@format matgraph 1\n";
+    std::string out = graph.sub ? "@format matsubgraph 1\n" : "@format matgraph 1\n";
     for (const auto& [id, n] : graph.nodes) {
         const Kind* k = findKind(n.kind);
         if (!k) continue;
@@ -208,7 +235,8 @@ std::string save(const Graph& graph) {
         out += "node " + at + " " + n.kind + " " + number(n.x) + " " + number(n.y) + "\n";
         if (k->named) out += "name " + at + " " + n.name + "\n";
         if (!n.code.empty()) out += "code " + at + " " + escape(n.code) + "\n";
-        if (k->texture && !n.path.empty()) out += "path " + at + " " + n.path + "\n";
+        if ((k->texture || n.kind == "subgraph") && !n.path.empty()) out += "path " + at + " " + n.path + "\n";
+        for (const auto& [port, v] : n.ports) out += "port " + at + " " + std::to_string(port) + " " + number(v[0]) + " " + number(v[1]) + " " + number(v[2]) + "\n";
         if (k->values) {
             out += "value " + at;
             for (int i = 0; i < k->values; ++i) out += " " + number(n.value[i]);
@@ -228,6 +256,8 @@ std::string save(const Graph& graph) {
         for (const int id : g.members) members += (members.empty() ? "" : ",") + std::to_string(id);
         out += "#@group " + members + " " + escape(g.name) + "\n";
     }
+    if (graph.sub && graph.lastId > std::max(graph.nodes.empty() ? 0 : graph.nodes.rbegin()->first, graph.comments.empty() ? 0 : graph.comments.rbegin()->first))
+        out += "#@last " + std::to_string(graph.lastId) + "\n";
     return out;
 }
 
@@ -250,7 +280,7 @@ bool read(const std::string& text, Graph& out, std::string& error) {
     std::vector<Group> groups;
     std::istringstream in(text);
     std::string line;
-    int row = 0;
+    int row = 0, last = 0;
     bool header = false;
     const auto fail = [&](const std::string& what) {
         error = "line " + std::to_string(row) + ": " + what;
@@ -262,7 +292,9 @@ bool read(const std::string& text, Graph& out, std::string& error) {
         std::string word;
         if (!(words >> word)) continue;
         // A damaged one is left out: to others these are remarks, and the graph stays readable
-        if (word == "#@comment") {
+        if (word == "#@last") {
+            if (int n = 0; words >> n && n > 0 && n < (1 << 24)) last = n;
+        } else if (word == "#@comment") {
             Comment c;
             if (words >> c.id >> c.x >> c.y) {
                 c.x = plain(c.x), c.y = plain(c.y);
@@ -284,7 +316,9 @@ bool read(const std::string& text, Graph& out, std::string& error) {
         if (!header) {
             std::string format;
             int version = 0;
-            if (word != "@format" || !(words >> format >> version) || format != "matgraph" || version != 1) return fail("not a matgraph 1 file");
+            if (word != "@format" || !(words >> format >> version) || (format != "matgraph" && format != "matsubgraph") || version != 1)
+                return fail("not a matgraph 1 file");
+            out.sub = format == "matsubgraph";
             header = true;
             continue;
         }
@@ -295,7 +329,7 @@ bool read(const std::string& text, Graph& out, std::string& error) {
             n.id = id;
             if (!(words >> n.kind >> n.x >> n.y)) return fail("node <id> <kind> <x> <y>");
             const Kind* k = findKind(n.kind);
-            if (!k) return fail("unknown node kind '" + n.kind + "'");
+            if (!k || n.kind == "cast") return fail("unknown node kind '" + n.kind + "'");
             if (id <= 0 || out.nodes.count(id)) return fail("node number used twice");
             for (const Pin& p : k->in) n.in.push_back(p.number);
             n.x = plain(n.x), n.y = plain(n.y);
@@ -314,6 +348,13 @@ bool read(const std::string& text, Graph& out, std::string& error) {
         Node& n = it->second;
         if (word == "name") words >> n.name;
         else if (word == "path") words >> n.path;
+        else if (word == "port" && n.kind == "subgraph") {
+            int port = 0;
+            std::array<float, 3> v{};
+            if (!(words >> port >> v[0] >> v[1] >> v[2]) || port <= 0) return fail("bad port");
+            for (float& f : v) f = plain(f);
+            n.ports[port] = v;
+        }
         else if (word == "code") {
             std::string rest;
             std::getline(words >> std::ws, rest);
@@ -332,6 +373,7 @@ bool read(const std::string& text, Graph& out, std::string& error) {
             return fail("unknown line '" + word + "'");
     }
     if (!header) return fail("empty file");
+    if (out.sub) out.lastId = last;
     for (Comment& c : comments)
         if (c.id > 0 && c.id < (1 << 24) && !out.has(c.id)) out.comments[c.id] = std::move(c);
     std::set<int> grouped;
@@ -353,7 +395,13 @@ bool load(const std::string& text, Graph& out, std::string& error) {
         return false;
     };
     const auto outputs = std::count_if(out.nodes.begin(), out.nodes.end(), [](const auto& n) { return n.second.kind == "output"; });
-    if (outputs != 1) return fail("needs exactly one output node");
+    const auto ports = std::count_if(out.nodes.begin(), out.nodes.end(), [](const auto& n) { return isPort(n.second.kind); });
+    if (out.sub) {
+        if (outputs) return fail("a subgraph has no output node");
+    } else {
+        if (outputs != 1) return fail("needs exactly one output node");
+        if (ports) return fail("input and output ports are only in a subgraph");
+    }
     return true;
 }
 
@@ -395,7 +443,7 @@ std::vector<int> paste(Graph& graph, const std::string& clip, float dx, float dy
     if (!read(clip, part, error)) return added;
     std::map<int, int> to; // the copied number → the new one
     for (auto& [id, n] : part.nodes) {
-        if (n.kind == "output") continue;
+        if (n.kind == "output" || (isPort(n.kind) && !graph.sub)) continue;
         Node own = n;
         own.id = graph.nextId();
         own.x += dx, own.y += dy;
@@ -503,10 +551,32 @@ ShaderCounts countShader(const std::string& listing) {
     return out;
 }
 
+namespace {
+bool emitShader(const Flat& flat, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview,
+                std::vector<PreviewSlot>* slots, int costNode);
+} // namespace
+
 std::string generatedMarker(const std::string& name) { return "// Generated by MkRender from " + name + ".matgraph: edit the graph, not this file"; }
 
-bool generate(const Graph& graph, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview,
-              std::vector<PreviewSlot>* slots, int costNode) {
+bool generate(const Graph& source, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview,
+              std::vector<PreviewSlot>* slots, int costNode, const SubgraphSource& subgraphs) {
+    // Subgraphs: their nodes in place of the nodes that stand for them
+    if (std::any_of(source.nodes.begin(), source.nodes.end(), [](const auto& n) { return n.second.kind == "subgraph" || isPort(n.second.kind); })) {
+        Flat flat;
+        if (!flatten(source, subgraphs, flat, error)) return false;
+        return emitShader(flat, name, out, error, preview, slots, costNode);
+    }
+    Flat same;
+    same.graph = source;
+    same.firstInner = source.nextId();
+    return emitShader(same, name, out, error, preview, slots, costNode);
+}
+
+namespace {
+
+bool emitShader(const Flat& flat, const std::string& name, std::string& out, std::string& error, const PreviewTexture* preview,
+                std::vector<PreviewSlot>* slots, int costNode) {
+    const Graph& graph = flat.graph;
     struct Value {
         std::string expr;
         int width = 1;
@@ -533,7 +603,10 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
         if (done.count(id)) return true;
         const Node& n = graph.nodes.at(id);
         const Kind& k = *findKind(n.kind);
-        const std::string label = std::string(k.label) + " (node " + std::to_string(id) + "): ";
+        const auto inside = flat.origin.find(id);
+        const std::string label = inside == flat.origin.end()
+                                      ? std::string(k.label) + " (node " + std::to_string(id) + "): "
+                                      : "subgraph " + inside->second.subgraph + ", node " + std::to_string(inside->second.id) + ": ";
 
         // What feeds each input, converted to the node's width
         std::vector<const Value*> fed(k.in.size(), nullptr);
@@ -555,7 +628,10 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
         for (size_t i = 0; i < k.in.size(); ++i) {
             const Pin& p = k.in[i];
             // A custom node's inputs each keep what is fed to them
-            const int width = p.width ? p.width : n.kind == "custom" ? (fed[i] ? fed[i]->width : 1) : wide;
+            const int width = p.width ? p.width
+                              : n.kind == "cast" ? portType(n.value[0], 3)
+                              : n.kind == "custom" ? (fed[i] ? fed[i]->width : 1)
+                                                   : wide;
             if (fed[i]) {
                 if (!convert(*fed[i], width, a[i])) {
                     error = label + error;
@@ -629,7 +705,8 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
             emit(2, 1, "input.base.metallic");
             emit(3, 3, "input.base.emissive");
             emit(4, 3, "input.base.normal");
-        } else if (key == "float") emit(0, 1, literal(n.value[0]));
+        } else if (key == "cast") emit(0, portType(n.value[0], 3), a[0]);
+        else if (key == "float") emit(0, 1, literal(n.value[0]));
         else if (key == "color" || (key == "param_color" && preview))
             emit(0, 3, "float3(" + literal(n.value[0]) + ", " + literal(n.value[1]) + ", " + literal(n.value[2]) + ")");
         else if (key == "param_float") emit(0, 1, preview ? literal(n.value[0]) : "input.params." + n.name);
@@ -732,6 +809,7 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
         slots->clear();
         for (const auto& [id, n] : graph.nodes) {
             if (n.kind == "output" || n.kind == "float" || n.kind == "color" || n.kind == "param_float" || n.kind == "param_color") continue;
+            if (id >= flat.firstInner) break; // inside a subgraph: no node on screen to show it on
             if (static_cast<int>(slots->size()) == kPreviewSlots) break;
             std::string ignored = error;
             const bool made = visit(id);
@@ -790,6 +868,470 @@ bool generate(const Graph& graph, const std::string& name, std::string& out, std
         if (!preview) out += line + "\n";
     out += "\n" + functions + "Surface surf(SurfaceInput input)\n{\n" + head + "    Surface s = input.base;\n" + body + shows + "    return s;\n}\n" + moved;
     return true;
+}
+
+} // namespace
+
+// ---- Subgraphs
+
+Graph newSubgraph() {
+    Graph g;
+    g.sub = true;
+    g.add("sub_out", 600.0f, 120.0f);
+    return g;
+}
+
+std::string subgraphPath(const std::string& name) { return "shaders/" + name + kSubgraphSuffix; }
+
+std::string subgraphName(const std::string& path) {
+    const size_t slash = path.find_last_of('/');
+    std::string name = path.substr(slash == std::string::npos ? 0 : slash + 1);
+    if (name.ends_with(kSubgraphSuffix)) name.resize(name.size() - std::string(kSubgraphSuffix).size());
+    return name;
+}
+
+Interface interfaceOf(const Graph& graph) {
+    std::vector<const Node*> ports;
+    for (const auto& [id, n] : graph.nodes)
+        if (isPort(n.kind)) ports.push_back(&n);
+    std::stable_sort(ports.begin(), ports.end(), [](const Node* a, const Node* b) { return a->y != b->y ? a->y < b->y : a->x < b->x; });
+    Interface out;
+    for (const Node* n : ports) {
+        const bool in = n->kind == "sub_in";
+        std::vector<Port>& side = in ? out.in : out.out;
+        if (static_cast<int>(side.size()) == kPorts) continue;
+        Port p;
+        p.id = n->id;
+        p.name = n->name;
+        p.type = portType(n->value[in ? 3 : 0], in ? kPortUv : 3);
+        if (in) std::copy(n->value, n->value + 3, p.value);
+        side.push_back(std::move(p));
+    }
+    return out;
+}
+
+void SubgraphFiles::setAssets(const std::string& assets) {
+    if (assets == m_assets) return;
+    m_assets = assets;
+    m_entries.clear();
+    ++m_revision;
+}
+
+SubgraphSource SubgraphFiles::source() {
+    return [this](const std::string& path, std::string& error) { return get(path, error); };
+}
+
+const Graph* SubgraphFiles::get(const std::string& path, std::string& error) {
+    namespace fs = std::filesystem;
+    const auto fail = [&](const std::string& what) {
+        error = "subgraph " + subgraphName(path) + ": " + what;
+        return nullptr;
+    };
+    if (path.empty() || path[0] == '/' || path.find("..") != std::string::npos || path.find(':') != std::string::npos) return fail("not a path under assets");
+    const fs::path file = fs::path(std::u8string(m_assets.begin(), m_assets.end())) / std::u8string(path.begin(), path.end());
+    std::error_code ec, sized;
+    const auto time = fs::last_write_time(file, ec);
+    const auto size = fs::file_size(file, sized);
+    const long long stamp = ec ? 0 : static_cast<long long>(time.time_since_epoch().count());
+    const unsigned long long bytes = sized ? 0 : static_cast<unsigned long long>(size);
+    auto it = m_entries.find(path);
+    if (it == m_entries.end() || it->second.time != stamp || it->second.size != bytes) {
+        if (it != m_entries.end()) ++m_revision;
+        Entry entry;
+        entry.time = stamp;
+        entry.size = bytes;
+        std::ifstream in(file, std::ios::binary);
+        if (!in) entry.error = "the file is missing (" + path + ")";
+        else {
+            const std::string text{std::istreambuf_iterator<char>(in), {}};
+            if (!load(text, entry.graph, entry.error)) {
+            } else if (!entry.graph.sub)
+                entry.error = "not a subgraph file";
+            else
+                entry.error.clear();
+        }
+        it = m_entries.insert_or_assign(path, std::move(entry)).first;
+    }
+    if (!it->second.error.empty()) return fail(it->second.error);
+    return &it->second.graph;
+}
+
+namespace {
+
+constexpr size_t kMostNodes = 2000; // subgraphs in subgraphs multiply
+constexpr size_t kDeepest = 32;
+
+// Replaces the subgraph nodes of `graph` (its own port nodes stay). open: the subgraphs being expanded, outermost first
+bool expand(Graph& graph, const SubgraphSource& subgraphs, std::map<int, Flat::Origin>& origin, std::vector<std::string>& open, int& next,
+            std::string& error) {
+    std::vector<int> calls;
+    for (const auto& [id, n] : graph.nodes)
+        if (n.kind == "subgraph") calls.push_back(id);
+    for (const int call : calls) {
+        const Node own = graph.nodes.at(call);
+        const std::string name = subgraphName(own.path);
+        if (std::find(open.begin(), open.end(), own.path) != open.end()) {
+            error = "a subgraph uses itself: ";
+            for (const std::string& path : open) error += subgraphName(path) + " > ";
+            error += name;
+            return false;
+        }
+        if (open.size() >= kDeepest) {
+            error = "subgraphs are nested too deeply";
+            return false;
+        }
+        if (!subgraphs) {
+            error = "subgraph " + name + ": cannot be read here";
+            return false;
+        }
+        const Graph* found = subgraphs(own.path, error);
+        if (!found) return false;
+        Graph inner = *found;
+        const Interface ports = interfaceOf(inner);
+        std::map<int, Flat::Origin> deeper;
+        int innerNext = inner.nextId();
+        open.push_back(own.path);
+        const bool ok = expand(inner, subgraphs, deeper, open, innerNext, error);
+        open.pop_back();
+        if (!ok) return false;
+        if (graph.nodes.size() + inner.nodes.size() > kMostNodes) {
+            error = "subgraph " + name + ": too many nodes";
+            return false;
+        }
+
+        // The links from and to this node, by port
+        std::map<int, Link> fed;
+        std::vector<Link> leaving, rest;
+        for (const Link& l : graph.links) {
+            if (l.to == call) fed[l.in] = l;
+            else if (l.from == call) leaving.push_back(l);
+            else rest.push_back(l);
+        }
+        graph.links = std::move(rest);
+        graph.nodes.erase(call);
+
+        std::map<int, int> to; // inner id → id here
+        // The node's own id goes to its first output: its preview and cost are that
+        const int first = ports.out.empty() ? 0 : ports.out.front().id;
+        for (const auto& [id, n] : inner.nodes) to[id] = id == first ? call : next++;
+        const auto place = [&](Node node, int inside) {
+            const auto deep = deeper.find(inside);
+            if (node.id != call) origin[node.id] = deep != deeper.end() ? deep->second : Flat::Origin{name, inside};
+            graph.nodes[node.id] = std::move(node);
+        };
+        for (const auto& [id, n] : inner.nodes) {
+            Node node = n;
+            node.id = to[id];
+            if (isPort(n.kind)) {
+                node.kind = "cast";
+                node.in = {0.0f};
+                for (float& v : node.value) v = 0.0f;
+            }
+            const auto port = std::find_if(ports.in.begin(), ports.in.end(), [id = id](const Port& p) { return p.id == id; });
+            if (n.kind == "sub_out") node.value[0] = static_cast<float>(portType(n.value[0], 3));
+            if (n.kind == "sub_in") {
+                const int type = portType(n.value[3], kPortUv);
+                node.value[0] = static_cast<float>(type == kPortUv ? 2 : type);
+                const auto typed = own.ports.find(id);
+                const float* value = typed != own.ports.end() ? typed->second.data() : n.value;
+                Node constant;
+                constant.id = next;
+                int pin = 0;
+                if (const auto from = fed.find(id); from != fed.end() && port != ports.in.end()) graph.links.push_back({from->second.from, from->second.out, node.id, 0});
+                else if (type == 1) node.in = {value[0]};
+                else {
+                    if (type == kPortUv) constant.kind = "uv";
+                    else if (type == 2) constant.kind = "combine", constant.in = {value[0], value[1], 0.0f}, pin = 1;
+                    else constant.kind = "color", std::copy(value, value + 3, constant.value);
+                    ++next;
+                    graph.links.push_back({constant.id, pin, node.id, 0});
+                    place(std::move(constant), id);
+                }
+            }
+            place(std::move(node), id);
+        }
+        for (const Link& l : inner.links) graph.links.push_back({to[l.from], l.out, to[l.to], l.in});
+        // A link of a port that is gone is no link
+        for (Link l : leaving) {
+            if (std::none_of(ports.out.begin(), ports.out.end(), [&l](const Port& p) { return p.id == l.out; })) continue;
+            l.from = to[l.out];
+            l.out = 0;
+            graph.links.push_back(l);
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+bool flatten(const Graph& graph, const SubgraphSource& subgraphs, Flat& out, std::string& error) {
+    out = Flat();
+    out.graph = graph;
+    out.firstInner = graph.nextId();
+    int next = out.firstInner;
+    std::vector<std::string> open;
+    if (!expand(out.graph, subgraphs, out.origin, open, next, error)) return false;
+    // A subgraph's own ports, when it is previewed: its inputs at their defaults
+    for (auto& [id, n] : out.graph.nodes) {
+        if (!isPort(n.kind)) continue;
+        const bool in = n.kind == "sub_in";
+        const int type = portType(n.value[in ? 3 : 0], in ? kPortUv : 3);
+        const float value[3] = {n.value[0], n.value[1], n.value[2]};
+        n.kind = "cast";
+        n.in = {in && type == 1 ? value[0] : 0.0f};
+        for (float& v : n.value) v = 0.0f;
+        n.value[0] = static_cast<float>(type == kPortUv ? 2 : type);
+        if (!in || type == 1) continue;
+        Node constant;
+        constant.id = next++;
+        int pin = 0;
+        if (type == kPortUv) constant.kind = "uv";
+        else if (type == 2) constant.kind = "combine", constant.in = {value[0], value[1], 0.0f}, pin = 1;
+        else constant.kind = "color", std::copy(value, value + 3, constant.value);
+        out.graph.links.push_back({constant.id, pin, id, 0});
+        out.graph.nodes[constant.id] = constant; // after every id there is: the loop gets to it and passes it by
+    }
+    return true;
+}
+
+bool usesSubgraph(const Graph& graph, const std::string& path, const SubgraphSource& subgraphs) {
+    std::set<std::string> seen;
+    std::function<bool(const Graph&)> has = [&](const Graph& g) {
+        std::vector<std::string> inner; // taken first: reading one may move the graph being looked at
+        for (const auto& [id, n] : g.nodes)
+            if (n.kind == "subgraph") inner.push_back(n.path);
+        for (const std::string& p : inner) {
+            if (p == path) return true;
+            if (!seen.insert(p).second || !subgraphs) continue;
+            std::string ignored;
+            if (const Graph* next = subgraphs(p, ignored); next && has(*next)) return true;
+        }
+        return false;
+    };
+    return has(graph);
+}
+
+Graph previewOf(const Graph& subgraph) {
+    Graph g = subgraph;
+    const Interface ports = interfaceOf(subgraph);
+    const int output = g.add("output", 0.0f, 0.0f);
+    // A float2 has no color of its own: its node preview shows it
+    if (!ports.out.empty() && ports.out.front().type != 2) g.links.push_back({ports.out.front().id, 0, output, 0});
+    return g;
+}
+
+int pinWidth(const Graph& graph, int node, int pin, const SubgraphSource& subgraphs) {
+    std::map<int, int> known; // of the nodes whose outputs take the widest input
+    std::function<int(int, int)> width = [&](int id, int out) {
+        const auto it = graph.nodes.find(id);
+        if (it == graph.nodes.end()) return 1;
+        const Node& n = it->second;
+        if (n.kind == "custom") return std::clamp(static_cast<int>(n.value[0]), 1, 3);
+        if (n.kind == "sub_in") return portType(n.value[3], kPortUv) == kPortUv ? 2 : portType(n.value[3], kPortUv);
+        if (n.kind == "subgraph") {
+            std::string ignored;
+            const Graph* found = subgraphs ? subgraphs(n.path, ignored) : nullptr;
+            if (found)
+                for (const Port& p : interfaceOf(*found).out)
+                    if (p.id == out) return p.width();
+            return 1;
+        }
+        const Kind* k = findKind(n.kind);
+        if (!k || out < 0 || out >= static_cast<int>(k->out.size())) return 1;
+        if (k->out[static_cast<size_t>(out)].width) return k->out[static_cast<size_t>(out)].width;
+        if (const auto found = known.find(id); found != known.end()) return found->second;
+        int wide = 1;
+        for (const Link& l : graph.links)
+            if (l.to == id && l.in < static_cast<int>(k->in.size()) && k->in[static_cast<size_t>(l.in)].width == 0) wide = std::max(wide, width(l.from, l.out));
+        return known[id] = wide;
+    };
+    return width(node, pin);
+}
+
+bool extract(Graph& graph, const std::vector<int>& ids, const std::string& path, const SubgraphSource& subgraphs, Graph& made, std::string& error) {
+    std::set<int> chosen, notes;
+    for (const int id : ids) {
+        if (const auto n = graph.nodes.find(id); n != graph.nodes.end() && n->second.kind != "output" && !isPort(n->second.kind)) chosen.insert(id);
+        if (graph.comments.count(id)) notes.insert(id);
+    }
+    if (chosen.empty()) {
+        error = "no nodes to move";
+        return false;
+    }
+    // One node in their place can't both feed and be fed by a node outside
+    std::vector<int> walk;
+    std::set<int> after;
+    for (const Link& l : graph.links)
+        if (chosen.count(l.from) && !chosen.count(l.to)) walk.push_back(l.to);
+    while (!walk.empty()) {
+        const int at = walk.back();
+        walk.pop_back();
+        if (!after.insert(at).second) continue;
+        for (const Link& l : graph.links) {
+            if (l.from != at) continue;
+            if (chosen.count(l.to)) {
+                error = "a connection leaves the selection and comes back: select the nodes between too";
+                return false;
+            }
+            walk.push_back(l.to);
+        }
+    }
+
+    Graph inner;
+    inner.sub = true;
+    float left = 0.0f, right = 0.0f, top = 0.0f, middle = 0.0f;
+    bool any = false;
+    for (const int id : chosen) {
+        const Node& n = graph.nodes.at(id);
+        inner.nodes[id] = n;
+        left = any ? std::min(left, n.x) : n.x;
+        right = any ? std::max(right, n.x) : n.x;
+        top = any ? std::min(top, n.y) : n.y;
+        middle += n.x / static_cast<float>(chosen.size());
+        any = true;
+    }
+    for (const int id : notes) inner.comments[id] = graph.comments.at(id);
+    for (const Group& g : graph.groups)
+        if (std::all_of(g.members.begin(), g.members.end(), [&](int id) { return chosen.count(id) || notes.count(id); })) inner.groups.push_back(g);
+
+    // Ports get ids above everything in the graph, so none is taken twice
+    int next = graph.nextId();
+    std::set<std::string> names;
+    const auto unique = [&names](const std::string& wanted, bool in) {
+        std::string base;
+        for (const char c : wanted)
+            base += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
+        std::string name = base;
+        for (int i = 2; !names.insert((in ? "<" : ">") + name).second; ++i) name = base + std::to_string(i);
+        return name;
+    };
+    std::map<std::pair<int, int>, int> ins, outs; // the source pin → its port
+    std::vector<Link> kept, entering, leaving;
+    const int call = next++;
+    for (const Link& l : graph.links) {
+        const bool from = chosen.count(l.from) > 0, to = chosen.count(l.to) > 0;
+        if (from && to) inner.links.push_back(l);
+        else if (to) entering.push_back(l);
+        else if (from) leaving.push_back(l);
+        else kept.push_back(l);
+    }
+    const auto port = [&](const char* kind, const std::string& name, int width, float x, size_t row) {
+        Node n;
+        n.id = next++;
+        n.kind = kind;
+        n.name = name;
+        n.x = x;
+        n.y = top + static_cast<float>(row) * 170.0f;
+        n.in = n.kind == "sub_out" ? std::vector<float>{0.0f} : std::vector<float>{};
+        n.value[n.kind == "sub_in" ? 3 : 0] = static_cast<float>(width);
+        inner.nodes[n.id] = n;
+        return n.id;
+    };
+    for (const Link& l : entering) {
+        auto it = ins.find({l.from, l.out});
+        if (it == ins.end()) {
+            const Node& target = graph.nodes.at(l.to);
+            const Kind* k = findKind(target.kind);
+            std::string pin = k && l.in < static_cast<int>(k->in.size()) ? k->in[static_cast<size_t>(l.in)].name : "in";
+            if (target.kind == "subgraph" && subgraphs) {
+                std::string ignored;
+                if (const Graph* found = subgraphs(target.path, ignored))
+                    for (const Port& p : interfaceOf(*found).in)
+                        if (p.id == l.in) pin = p.name;
+            }
+            const int id = port("sub_in", unique(pin, true), pinWidth(graph, l.from, l.out, subgraphs), left - 240.0f, ins.size());
+            it = ins.emplace(std::make_pair(l.from, l.out), id).first;
+            kept.push_back({l.from, l.out, call, id});
+        }
+        inner.links.push_back({it->second, 0, l.to, l.in});
+    }
+    for (const Link& l : leaving) {
+        auto it = outs.find({l.from, l.out});
+        if (it == outs.end()) {
+            const Node& source = graph.nodes.at(l.from);
+            const Kind* k = findKind(source.kind);
+            std::string pin = k && l.out < static_cast<int>(k->out.size()) ? k->out[static_cast<size_t>(l.out)].name : "out";
+            if (source.kind == "subgraph" && subgraphs) {
+                std::string ignored;
+                if (const Graph* found = subgraphs(source.path, ignored))
+                    for (const Port& p : interfaceOf(*found).out)
+                        if (p.id == l.out) pin = p.name;
+            }
+            const int id = port("sub_out", unique(pin, false), pinWidth(graph, l.from, l.out, subgraphs), right + 240.0f, outs.size());
+            it = outs.emplace(std::make_pair(l.from, l.out), id).first;
+            inner.links.push_back({l.from, l.out, id, 0});
+        }
+        kept.push_back({call, it->second, l.to, l.in});
+    }
+    if (ins.size() > static_cast<size_t>(kPorts) || outs.size() > static_cast<size_t>(kPorts)) {
+        error = "too many connections for one node";
+        return false;
+    }
+
+    graph.links = std::move(kept);
+    for (const int id : chosen) graph.nodes.erase(id);
+    for (const int id : notes) graph.comments.erase(id);
+    Node node;
+    node.id = call;
+    node.kind = "subgraph";
+    node.path = path;
+    node.x = middle;
+    node.y = top;
+    graph.nodes[call] = node;
+    for (Group& g : graph.groups) std::erase_if(g.members, [&](int id) { return !graph.has(id); });
+    std::erase_if(graph.groups, [](const Group& g) { return g.members.empty(); });
+    made = std::move(inner);
+    return true;
+}
+
+Write writeShader(const std::string& folder, const std::string& name, const std::string& code) {
+    namespace fs = std::filesystem;
+    const fs::path shader = fs::path(std::u8string(folder.begin(), folder.end())) / std::u8string(name.begin(), name.end()) += ".surface.hlsl";
+    std::error_code ec;
+    std::string old;
+    if (fs::exists(shader, ec)) {
+        std::ifstream in(shader, std::ios::binary);
+        if (!in) return Write::HandWritten;
+        old.assign(std::istreambuf_iterator<char>(in), {});
+        if (old.rfind(generatedMarker(name), 0) != 0) return Write::HandWritten;
+        if (old == code) return Write::Same;
+    }
+    std::ofstream out(shader, std::ios::binary | std::ios::trunc);
+    out << code;
+    return out.flush() ? Write::Done : Write::Failed;
+}
+
+Updated updateUsers(const std::string& assets, const std::string& path) {
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::path(std::u8string(assets.begin(), assets.end())) / "shaders";
+    SubgraphFiles files;
+    files.setAssets(assets);
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::u8string file = it->path().filename().u8string();
+        const std::string own(file.begin(), file.end());
+        if (own.ends_with(".matgraph") && !own.ends_with(kSubgraphSuffix)) names.push_back(own.substr(0, own.size() - 9));
+    }
+    std::sort(names.begin(), names.end());
+    Updated done;
+    const std::u8string at = folder.u8string();
+    for (const std::string& name : names) {
+        std::ifstream in(folder / (std::u8string(name.begin(), name.end()) += u8".matgraph"), std::ios::binary);
+        const std::string text{std::istreambuf_iterator<char>(in), {}};
+        Graph graph;
+        std::string error, code;
+        if (!load(text, graph, error) || !usesSubgraph(graph, path, files.source())) continue;
+        if (!generate(graph, name, code, error, nullptr, nullptr, 0, files.source())) {
+            done.failed.push_back(name + ": " + error);
+            continue;
+        }
+        const Write result = writeShader(std::string(at.begin(), at.end()), name, code);
+        if (result == Write::Done) done.written.push_back(name);
+        else if (result == Write::HandWritten) done.failed.push_back(name + ": its shader was written by hand");
+        else if (result == Write::Failed) done.failed.push_back(name + ": cannot write the file");
+    }
+    return done;
 }
 
 } // namespace mkrender::tool::matgraph

@@ -17,7 +17,7 @@ class MatCost {
 public:
     ~MatCost();
     // Once per frame. key = the graph as saved after its last finished change (no compiles while a number is dragged)
-    void update(const matgraph::Graph& graph, const std::string& key, const std::string& project);
+    void update(const matgraph::Graph& graph, const std::string& key, const std::string& project, const matgraph::SubgraphSource& subgraphs);
     // The same for a surface file's text as it is (a hand-written shader): the total only
     void updateSource(const std::string& code, const std::string& project);
     // Every compile it was given is done, whether it counted or failed

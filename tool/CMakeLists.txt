@@ -8,6 +8,9 @@ set(imguizmo ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imguizmo/ImGuizmo.cpp)
 set(MKCONTRACT_BUILD_TESTS OFF)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkcontract ${CMAKE_CURRENT_BINARY_DIR}/mkcontract)
 
+# Particle effects (mkfx, copied from MkFx into third_party/mkfx): the .fx format and the update the game plays, for effects placed in a level
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/mkfx ${CMAKE_CURRENT_BINARY_DIR}/mkfx)
+
 # Tool kit (MkKit, copied into third_party/mkkit with that repo's tools/vendor.ps1): look, widgets, language, window shell
 set(MKKIT_IMGUI_TARGET mkrender_imgui)
 set(MKKIT_IMNODES_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/imnodes) # the canvas of the Material Graph window (mkkit_nodes)
@@ -34,6 +37,8 @@ target_sources(MkRender PRIVATE Measure.h Measure.cpp AppCapture.cpp)
 # Copies of a model or prefab along a path
 target_sources(MkRender PRIVATE PathPlace.h PathPlace.cpp AppPath.cpp)
 target_sources(MkRender PRIVATE PlaceRules.h PlaceRules.cpp AppPlaceRules.cpp)
+# Particle effects placed in the level
+target_sources(MkRender PRIVATE PlacedEffects.h PlacedEffects.cpp AppPlacedEffects.cpp)
 # Scenes placed in scenes
 target_sources(MkRender PRIVATE SubScene.h SubScene.cpp AppSubScene.cpp)
 target_sources(MkRender PRIVATE AppLookDev.cpp)
@@ -43,7 +48,7 @@ target_include_directories(MkRender PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third
 target_include_directories(MkRender SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/renderdoc)
 target_link_libraries(MkRender PRIVATE ${CMAKE_DL_LIBS})
 target_include_directories(MkRender SYSTEM PRIVATE ${MKKIT_IMNODES_DIR}) # MatGraphPanel: selection and group frames
-target_link_libraries(MkRender PRIVATE mkrender mkbake mkterrain mkcontract_client mkrender_imgui mkkit mkkit_nodes mkrender_meshopt SDL3::SDL3-static)
+target_link_libraries(MkRender PRIVATE mkrender mkbake mkterrain mkfx mkcontract_client mkrender_imgui mkkit mkkit_nodes mkrender_meshopt SDL3::SDL3-static)
 if(NOT MSVC)
     # mkrhi (its ImGui backend) and mkrender_imgui need each other, and GNU ld reads a static library once, in order
     target_link_libraries(MkRender PRIVATE "$<LINK_GROUP:RESCAN,mkrhi,mkrender_imgui>")
@@ -102,6 +107,18 @@ if(MKRENDER_BUILD_TESTS)
         target_compile_options(mkrender_strings_test PRIVATE /W4 /permissive- /utf-8)
     endif()
     add_test(NAME mkrender_strings_test COMMAND mkrender_strings_test)
+
+    # Particle effects placed in a level: which of them play (tests/PlacedEffectsTest.cpp)
+    add_executable(mkrender_placedeffects_test ../tests/PlacedEffectsTest.cpp PlacedEffects.cpp)
+    target_include_directories(mkrender_placedeffects_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(mkrender_placedeffects_test PRIVATE mkfx mkrender)
+    if(MSVC)
+        target_compile_options(mkrender_placedeffects_test PRIVATE /W4 /permissive- /utf-8)
+        target_compile_definitions(mkrender_placedeffects_test PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(mkrender_placedeffects_test PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME mkrender_placedeffects_test COMMAND mkrender_placedeffects_test WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
     # The material graph: file, links, generated HLSL (tests/MatGraphTest.cpp)
     add_executable(mkrender_matgraph_test ../tests/MatGraphTest.cpp MatGraph.cpp)
@@ -360,6 +377,11 @@ if(MKRENDER_BUILD_TESTS)
             "-DSAMPLE=${CMAKE_CURRENT_SOURCE_DIR}/../samples/level" "-DPICTURE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/level_picture.png"
             "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/level_picture" -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/LevelPicture.cmake")
         set_tests_properties(mkrender_level_picture PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:" TIMEOUT 240)
+        # Particle effects placed in a level, drawn by the view (a fixed moment)
+        add_test(NAME mkrender_effects_picture COMMAND ${CMAKE_COMMAND} "-DTOOL=$<TARGET_FILE:MkRender>" "-DCOMPARE=$<TARGET_FILE:mkkit_golden_compare>" -DSHOT=effects
+            "-DSAMPLE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/effects_level" "-DPICTURE=${CMAKE_CURRENT_SOURCE_DIR}/../tests/effects_picture.png"
+            "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/effects_picture" -P "${CMAKE_CURRENT_SOURCE_DIR}/../tests/LevelPicture.cmake")
+        set_tests_properties(mkrender_effects_picture PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:" TIMEOUT 240)
     endif()
 endif()
 install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)

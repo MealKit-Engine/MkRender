@@ -1555,3 +1555,13 @@ What is placed stays, as if you had placed it by hand = Platziertes bleibt, als 
 Run all placement rules = Alle Platzierungsregeln ausführen
 Its license doesn't allow violent scenes: ask %s first if your game has fighting. = Ihre Lizenz erlaubt keine Gewaltszenen: Fragen Sie zuerst %s, wenn in Ihrem Spiel gekämpft wird.
 It comes with terms of its own. Read them before you share the game: %s = Für sie gelten eigene Bedingungen. Lesen Sie sie, bevor Sie das Spiel weitergeben: %s
+
+# Particle effects placed in a level
+Particle effect = Partikeleffekt
+Particle effect (assets/effects/<name>.fx) = Partikeleffekt (assets/effects/<Name>.fx)
+Play particle effects = Partikeleffekte abspielen
+Particle picture %s: cannot read it = Partikelbild %s: nicht lesbar
+This project has no effects in assets/effects yet: make one in MkFx = Dieses Projekt hat noch keine Effekte in assets/effects: erstelle einen in MkFx
+No particle effect picked = Kein Partikeleffekt gewählt
+This project's engine doesn't play placed effects yet and draws a box here: update the engine, then build the game = Die Engine dieses Projekts spielt platzierte Effekte noch nicht ab und zeichnet hier einen Kasten: aktualisiere die Engine und baue dann das Spiel
+A particle effect of the project (assets/effects), made in MkFx = Ein Partikeleffekt des Projekts (assets/effects), in MkFx erstellt

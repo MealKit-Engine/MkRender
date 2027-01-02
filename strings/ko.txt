@@ -1622,3 +1622,13 @@ What is placed stays, as if you had placed it by hand = 놓인 것은 직접 놓
 Run all placement rules = 모든 배치 규칙 실행
 Its license doesn't allow violent scenes: ask %s first if your game has fighting. = 이 캐릭터의 라이선스는 폭력적인 장면을 허용하지 않아요. 게임에 싸움이 있으면 먼저 %s에 물어보세요.
 It comes with terms of its own. Read them before you share the game: %s = 따로 정한 이용 조건이 있어요. 게임을 나누기 전에 읽어 보세요: %s
+
+# Particle effects placed in a level
+Particle effect = 파티클 효과
+Particle effect (assets/effects/<name>.fx) = 파티클 효과 (assets/effects/<이름>.fx)
+Play particle effects = 파티클 효과 재생
+Particle picture %s: cannot read it = 파티클 그림 %s: 읽을 수 없어요
+This project has no effects in assets/effects yet: make one in MkFx = assets/effects에 아직 효과가 없어요. MkFx에서 만드세요
+No particle effect picked = 고른 파티클 효과가 없어요
+This project's engine doesn't play placed effects yet and draws a box here: update the engine, then build the game = 이 프로젝트의 엔진은 아직 배치한 효과를 재생하지 못하고 여기에 상자를 그려요. 엔진을 업데이트하고 게임을 다시 빌드하세요
+A particle effect of the project (assets/effects), made in MkFx = 프로젝트의 파티클 효과예요 (assets/effects, MkFx에서 만들어요)

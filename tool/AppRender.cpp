@@ -342,7 +342,9 @@ void App::fill(DrawList& list) {
             while (m_probeSize * 2 <= static_cast<u32>(std::clamp(size, 16.0f, 512.0f))) m_probeSize *= 2;
         }
         m_bakeList.clear();
+        m_noParticles = !m_probeQueue.empty();
         fillScene(m_bakeList, false, !m_probeQueue.empty());
+        m_noParticles = false;
         m_bakeListReady = true;
     }
 }
@@ -740,6 +742,7 @@ void App::addScene(DrawList& list) {
         list.add(mesh, inst);
     }
     if (cutShown()) addActors(list);
+    addEffectParticles(list);
     std::stable_sort(decals.begin(), decals.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     for (const auto& [order, decal] : decals) list.addDecal(decal);
     m_waterSurfaces.draw(*m_renderer, m_waterSheets, list);
@@ -763,6 +766,7 @@ void App::frame(f64 dt) {
     syncSelection();
     m_selectionHistory.record(m_selection);
     checkExternalChange();
+    stepEffects(static_cast<f32>(dt));
     if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
     autosave();
     if (!m_project.empty() && fileTime(kindsPath()) != m_kindsTime) reloadKinds();

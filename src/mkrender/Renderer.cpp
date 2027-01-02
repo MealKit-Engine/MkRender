@@ -91,9 +91,9 @@
 #endif
 #include "g_DofCocPS.h"
 #include "g_FogApplyPS.h"
-#include "g_ProbeGiCS.h"
-#include "g_ProbeDepthPS.h"
-#include "g_ProbeDepthVS.h"
+#include "g_GiCaptureCS.h"
+#include "g_GiRelightCS.h"
+#include "g_GiSurfacePS.h"
 #include "g_FogCS.h"
 #include "g_FogVS.h"
 #include "g_MotionBlurPS.h"
@@ -151,9 +151,9 @@ struct FrameConstants {
     u32 cluster[4];       // Forward+: cluster list buffer (g_buffers index + 1, 0 = off), tiles x, tiles y, slices
     f32 clusterView[4];   // Forward+: scene viewport origin x, y (target pixels), near depth, far depth
     u32 cluster2[4];      // Forward+: tile size in pixels, lights kept per cluster, 0, 0
-    f32 giOrigin[4];      // probe volume GI: min corner xyz, intensity
-    f32 giSpacing[4];     // distance between probes xyz, 0
-    u32 giGrid[4];        // probe buffer (g_buffers index + 1, 0 = off), probes along x, y, z
+    f32 giOrigin[4];      // probe GI: where probe cell 0 starts xyz, intensity
+    f32 giSpacing[4];     // distance between the probes of level 0 xyz, number of the current grid
+    u32 giGrid[4];        // probe buffer (g_buffers index + 1, 0 = off), levels, ring offset of the level table, 1 = follows the camera
     f32 shadowOrigin[4];  // the camera the sun shadow cascades were planned for (cascade selection: forward distance from here), 0. The probe faces use the main view's
     u32 water[4];         // water ripple table ring offset, count, water area table ring offset, count
     f32 waterView[4];     // the view's viewport in scene target pixels x, y, width, height (water refraction)
@@ -558,20 +558,14 @@ struct GpuPush {
 constexpr u32 kGpuParticleBytes = 48, kGpuGraphBytes = 32; // GpuParticles.hlsli kGpuState, kGpuGraphState
 constexpr u32 kFogAtlasWidth = 160 * 8, kFogAtlasHeight = 90 * 4;
 
-// shaders/ProbeGi.hlsl GiPush (push constants, 28 bytes). The probe volume is a fixed 8 x 4 x 8 grid of ambient cubes (6 float4 each), refreshed from 32 x 32 face renders
-constexpr u32 kGiDimX = 8, kGiDimY = 4, kGiDimZ = 8, kGiFaceSize = 32;
-// Per probe: 6 float4 of irradiance (all probes first), then 6 x 8 x 8 distance tiles (mean, mean square)
-constexpr u64 kGiProbeBytes = 96 + 6 * 8 * 8 * 8;
-struct GiPush {
-    u32 ring = 0;      // g_ring index
-    u32 table = 0;     // byte offset in the upload ring of the table: per probe of this frame 8 words (probe index, six face textures, 0)
-    u32 outBuffer = 0; // g_rwBuffers index of the probe buffer
-    f32 blend = 1.0f;  // weight of the new value
-    u32 size = kGiFaceSize;
-    f32 maxDistance = 1.0f; // longer rays (and the sky) are stored as this
-    f32 stamp = 1.0f;       // marks a probe as written for the current box
-};
-static_assert(sizeof(GiPush) == 28);
+// Probe GI (shaders/ProbeGi.hlsl, Forward.hlsl kGi*): 1 to 4 levels of 8 x 6 x 8 ambient cubes. Per probe 6 float4 of light and 6 x 8 x 8 distance tiles (mean, mean
+// square), and in a buffer only compute reads, what it sees: 12 bytes for each texel of its six 16 x 16 faces
+constexpr u32 kGiDimX = 8, kGiDimY = 6, kGiDimZ = 8, kGiFaceSize = 16, kGiMaxLevels = 4;
+constexpr u32 kGiProbes = kGiDimX * kGiDimY * kGiDimZ; // per level
+constexpr u64 kGiProbeBytes = 96 + 6 * 8 * 8 * 8, kGiSurfaceBytes = 6 * kGiFaceSize * kGiFaceSize * 12;
+constexpr u32 kGiRelightPerFrame = 128;       // probes lit again in one frame: a level in 4 frames
+constexpr u64 kGiUploadBytes = 1u << 20;     // of the frame's upload ring, for what the probes draw
+constexpr u32 kGiShadowInterval = 4;         // frames between two draws of the probes' sun shadow map
 // shaders/Ssr.hlsl SsrPush (push constants, 64 bytes)
 struct SsrPush {
     u32 ring = 0;
@@ -603,7 +597,7 @@ constexpr u32 kSsgiMaxRays = 4;
 constexpr u32 kSsgiSteps = 20;
 constexpr u32 kMaxNormalDraws = 1024; // opaque meshes per frame that the SSR normal pass draws again
 constexpr u32 kMaxVelocityDraws = 256; // meshes with moving instances per frame that the velocity pass draws
-constexpr u32 kGiMaxPerFrame = 16; // probes refreshed in one frame (one compute dispatch: a group each)
+constexpr u32 kGiMaxPerFrame = 16; // probes drawn again in one frame
 // The six face cameras (+X -X +Y -Y +Z -Z): forward and up, the same basis as ProbeGi.hlsl kForward / kUp
 static const Vec3 kGiForward[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 static const Vec3 kGiUp[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
@@ -843,30 +837,57 @@ struct Renderer::Impl {
     void applyQuality();
     void restoreQuality();
     // Volumetric fog (setVolumetricFog): the compute march (before the scene pass) writes the atlas, the apply draw blends it over the scene
-    // Probe volume GI (setProbeGi): a fixed grid of ambient cubes refreshed a few per frame from six small renders of the scene (after the main view, in beginOverlay)
-    bool giOn = false;
-    Vec3 giCenter{}, giExtent{4.0f, 2.0f, 4.0f};
-    u32 giPerFrame = 2, giNext = 0;
-    f32 giStrength = 1.0f, giBlend = 0.2f;
+    // Probe GI (setProbeGi: a box, setDynamicGi: levels around the camera). Runs after the main view, in beginOverlay
     struct GiBox { bool on = false; Vec3 center{}, extent{4.0f, 2.0f, 4.0f}; f32 strength = 1.0f; } giSet; // setProbeGi's; a frame can bring its own
+    struct GiFollow { bool on = false; f32 distance = 48.0f, strength = 1.0f; } giFollowSet;               // setDynamicGi's
+    bool giOn = false, giFollow = false;
+    f32 giStrength = 1.0f, giBlend = 0.5f;
+    u32 giPerFrame = 2;
+    u32 giLevels = 1, giBuiltLevels = 0;
+    Vec3 giOrigin{}, giSpacing{1.0f, 1.0f, 1.0f}, giEye{};
+    struct GiCell { i32 x = 0, y = 0, z = 0; } giBase[kGiMaxLevels]; // the cell of each level's first probe
+    bool giPlaced = false;  // giBase holds the last frame's (a little hysteresis)
+    u32 giGridNumber = 1;   // 1-127, another one when the grid is laid out anew: what the probes held before counts as empty
+    u64 giTableOffset = 0;  // this frame's level table in the ring
+    u64 giTableFrame = ~0ull;
+    struct GiSlot {
+        u32 stamp = 0;     // giStampOf the cell it was last drawn for
+        f32 changed = 0.0f; // above 0: something it sees has changed, about the angle that covers
+        u32 waited = 0;    // frames since
+    };
+    std::vector<GiSlot> giSlots;
+    struct GiItem { u64 key; Vec3 center; f32 radius; };
+    struct GiItems { u64 sum = 0; std::vector<GiItem> items; };
+    std::vector<GiItems> giSeen; // per mesh: the instances the probes were drawn with
+    std::vector<GiItem> giChanged, giItems;
+    u64 giLightHash = 0, giMaterialHash = 0;
+    u32 giQuiet = 0;       // frames since anything changed, to stop lighting a still scene
+    u32 giNext[4] = {};    // whose turn it is to be lit, per level
+    mkrhi::Buffer giBuffer, giSurfaces;
+    mkrhi::RenderTarget giNormalT, giAlbedoT, giEmissiveT, giDepthT; // the faces of the probes drawn in this frame: a row each
+    mkrhi::RenderTarget giShadowT;
+    u32 giShadowSize = 0;
+    u64 giShadowKey = 0;
+    u32 giShadowAge = 0;
+    Mat4 giShadowVP{};
+    f32 giShadowBias[2] = {};
+    bool giShadowDrawn = false;
+    mkrhi::Pipeline giCapture, giRelight, giSurface;
+    mkrhi::PipelineDesc giSurfaceDesc;
+    CullScratch giCull;
     void placeGi(const FrameParams& p);
-    f32 giStamp = 1.0f; // the probes written for this box carry it (w), others count as empty
-    u32 giFill = 0;     // probes still to write once since the box changed
-    mkrhi::Buffer giBuffer;
-    mkrhi::RenderTarget giFaces[kGiMaxPerFrame * 6]; // six faces for each probe slot of a frame (created when a slot is first used)
-    mkrhi::RenderTarget giDistances[kGiMaxPerFrame * 6]; // each face's distances from its probe (ProbeDepth.hlsl)
-    mkrhi::RenderTarget probeDistance;                   // drawToTarget of a probe face: where its distances go
-    mkrhi::Pipeline probeDepth;
-    mkrhi::PipelineDesc probeDepthDesc;
-    u64 giHash = 0;      // what the probe renders see (instances, lights, sky), to stop refreshing a still scene
-    u32 giStable = 0;    // frames the hash has stayed the same
-    FrameConstants mainShadowFc{}; // the main view's sun shadow fields of this frame, which the probe faces read (the map is still valid in beginOverlay)
-    bool mainShadowValid = false;
-    mkrhi::Pipeline giCs;
-    const DrawList* giList = nullptr; // the main view's list of this frame (DrawList::submit)
-    bool inOffscreen = false, probeFace = false, overlayBegun = false; // probeFace: drawToTarget leaves the post pass out (the probe faces are read as HDR)
-    // overlayBegun: the probe renders ran in beginOverlay (else endFrame runs them)
     void ensureGi();
+    void destroyGi();
+    void layoutGi(u32 levels, Vec3 origin, Vec3 spacing, bool follow);
+    u32 giStampOf(GiCell c) const;
+    GiCell giCellOf(u32 slot) const; // the cell a probe stands for now
+    Vec3 giPositionOf(u32 level, GiCell c) const;
+    void noteGiChanges(const DrawList& list);
+    bool drawGiShadow(Renderer& r, const DrawList& list);
+    bool giPossible() const { return giCapture && giRelight && giSurface && ssgiDepth && device.readsEveryTexture(); }
+    const DrawList* giList = nullptr; // the main view's list of this frame (DrawList::submit)
+    bool inOffscreen = false, probeFace = false, overlayBegun = false; // probeFace: culling for a probe's faces (probeFaceRatio)
+    // overlayBegun: the probe renders ran in beginOverlay (else endFrame runs them)
     bool volFog = false, volFogDispatched = false;
     f32 volFogParams[8] = {0.02f, 0.5f, 60.0f, 0.0f, 0.15f, 0.0f, 1.0f, 0.0f};
     mkrhi::Texture volFogAtlas; // created on first use (the RHI frees no storage textures: one fixed size)
@@ -1343,7 +1364,7 @@ struct Renderer::Impl {
             {"Fog.hlsl", &fogApply, &fogApplyDesc, "VSMain", "PSApply", ""},
             {"MotionBlur.hlsl", &mbPipe, &mbDesc, "VSMain", "PSBlur", ""},
             {"Dof.hlsl", &dofCoc, &dofCocDesc, "VSMain", "PSCoc", ""},
-            {"ProbeDepth.hlsl", &probeDepth, &probeDepthDesc, "VSMain", "PSMain", ""},
+            {"Forward.hlsl", &giSurface, &giSurfaceDesc, "VSMain", "PSGiSurface", ""},
             {"Dof.hlsl", &dofGather, &dofGatherDesc, "VSMain", "PSGather", ""},
             {"Taa.hlsl", &taaVelocity, &taaVelocityDesc, "VSMain", "PSVelocity", ""},
             {"Forward.hlsl", &velObj, &velObjDesc, "VSVelocity", "PSVelocityObj", ""},
@@ -1761,7 +1782,12 @@ bool Renderer::init(const RendererDesc& desc) {
     m->fogApplyDesc = ao;
     m->fogApply = m->device.createPipeline(m->fogApplyDesc);
     m->fogCs = m->device.createComputePipeline({{g_FogCS, sizeof(g_FogCS)}});
-    m->giCs = m->device.createComputePipeline({{g_ProbeGiCS, sizeof(g_ProbeGiCS)}});
+    m->giCapture = m->device.createComputePipeline({{g_GiCaptureCS, sizeof(g_GiCaptureCS)}});
+    m->giRelight = m->device.createComputePipeline({{g_GiRelightCS, sizeof(g_GiRelightCS)}});
+    m->giSurfaceDesc = m->forwardDesc[0];
+    m->giSurfaceDesc.ps = {g_GiSurfacePS, sizeof(g_GiSurfacePS)};
+    m->giSurfaceDesc.cullBack = false; // a probe that sees back faces is inside something
+    m->giSurface = m->device.createPipeline(m->giSurfaceDesc);
     // Edge outline: one draw into the scene (premultiplied ink)
     ao.vs = {g_EdgeOutlineVS, sizeof(g_EdgeOutlineVS)};
     ao.ps = {g_EdgeOutlinePS, sizeof(g_EdgeOutlinePS)};
@@ -1784,11 +1810,6 @@ bool Renderer::init(const RendererDesc& desc) {
     ao.ps = {g_DofGatherPS, sizeof(g_DofGatherPS)};
     m->dofGatherDesc = ao;
     m->dofCoc = m->device.createPipeline(m->dofCocDesc);
-    ao = m->ssaoAoDesc; // probe GI: the faces' depth as distances, one fullscreen draw into an HDR target
-    ao.vs = {g_ProbeDepthVS, sizeof(g_ProbeDepthVS)};
-    ao.ps = {g_ProbeDepthPS, sizeof(g_ProbeDepthPS)};
-    m->probeDepthDesc = ao;
-    m->probeDepth = m->device.createPipeline(m->probeDepthDesc);
     m->dofGather = m->device.createPipeline(m->dofGatherDesc);
     ao = m->ssaoAoDesc; // TAA: two fullscreen draws into HDR targets
     ao.vs = {g_TaaVS, sizeof(g_TaaVS)};
@@ -2425,7 +2446,6 @@ void Renderer::beginView(const FrameParams& p) {
     m->vsm.upload = nullptr;
     m->velocityDraws.clear();
     m->normalDraws.clear();
-    m->mainShadowValid = false;
     m->localShadows.clear();
     m->reflectionPending = false;
     if (p.planarReflection && m->waterMaterials && m->quality >= 2 && m->debugView == DebugView::None && p.cameraPos.y > p.reflectionHeight) {
@@ -2543,143 +2563,516 @@ void Renderer::Impl::restoreQuality() {
     ssgi = qualitySaved.ssgi;
 }
 
-void Renderer::Impl::ensureGi() {
-    if (!giCs) return;
-    if (!giBuffer) giBuffer = device.createStorageBuffer(static_cast<u64>(kGiDimX) * kGiDimY * kGiDimZ * kGiProbeBytes);
+// One point through a 4×4 matrix (row vector convention, divided by w)
+static Vec3 transformPoint(const f32 m[16], Vec3 v) {
+    const f32 x = v.x * m[0] + v.y * m[4] + v.z * m[8] + m[12];
+    const f32 y = v.x * m[1] + v.y * m[5] + v.z * m[9] + m[13];
+    const f32 z = v.x * m[2] + v.y * m[6] + v.z * m[10] + m[14];
+    const f32 w = v.x * m[3] + v.y * m[7] + v.z * m[11] + m[15];
+    return Vec3{x, y, z} * (1.0f / w);
 }
 
-// The box of this frame: the frame's own, else setProbeGi's
-void Renderer::Impl::placeGi(const FrameParams& p) {
-    GiBox box = giSet;
-    if (p.giHalfExtent.x > 0.0f && p.giHalfExtent.y > 0.0f && p.giHalfExtent.z > 0.0f && giCs)
-        box = {true, p.giCenter, {std::max(p.giHalfExtent.x, 0.5f), std::max(p.giHalfExtent.y, 0.5f), std::max(p.giHalfExtent.z, 0.5f)}, std::clamp(p.giIntensity, 0.0f, 4.0f)};
-    const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
-    if (box.on && !(same(box.center, giCenter) && same(box.extent, giExtent))) {
-        giStamp = giStamp >= 1.0e6f ? 1.0f : giStamp + 1.0f;
-        giFill = kGiDimX * kGiDimY * kGiDimZ;
+// ---- Probe GI (shaders/ProbeGi.hlsl)
+void Renderer::Impl::destroyGi() {
+    if (giBuffer) device.destroyBuffer(giBuffer), giBuffer = {};
+    if (giSurfaces) device.destroyBuffer(giSurfaces), giSurfaces = {};
+    giBuiltLevels = 0;
+}
+
+// The buffers and targets, made where something may wait for the GPU: outside a frame
+void Renderer::Impl::ensureGi() {
+    if (!giPossible()) return;
+    if (giBuiltLevels < giLevels) { // never smaller again: going back and forth between a volume and the camera's grid would stall every time
+        destroyGi();
+        const u64 probes = static_cast<u64>(giLevels) * kGiProbes;
+        giBuffer = device.createStorageBuffer(probes * kGiProbeBytes);
+        giSurfaces = device.createStorageBuffer(probes * kGiSurfaceBytes);
+        if (!giBuffer || !giSurfaces) return destroyGi();
+        giBuiltLevels = giLevels;
+        giSlots.assign(probes, {});
     }
-    giOn = box.on, giStrength = box.strength;
-    if (box.on) giCenter = box.center, giExtent = box.extent;
+    constexpr u32 kWidth = kGiFaceSize * 6, kHeight = kGiFaceSize * kGiMaxPerFrame;
+    for (mkrhi::RenderTarget* t : {&giNormalT, &giAlbedoT, &giEmissiveT})
+        if (!*t) *t = device.createRenderTarget(kWidth, kHeight, mkrhi::TargetKind::Scene);
+    if (!giDepthT) giDepthT = device.createRenderTarget(kWidth, kHeight, mkrhi::TargetKind::Ldr);
+    const u32 shadowSize = giLevels > 1 ? 2048 : 1024; // about 8 cm a texel at the default distance
+    if (shadowSettings.enabled && giShadowSize != shadowSize) {
+        if (giShadowT) device.destroyRenderTarget(giShadowT);
+        giShadowT = device.createDepthTarget(shadowSize, shadowSize);
+        giShadowSize = giShadowT ? shadowSize : 0;
+        giShadowDrawn = false;
+    }
+}
+
+// A grid somewhere else or of another size: everything the probes hold counts as empty
+void Renderer::Impl::layoutGi(u32 levels, Vec3 origin, Vec3 spacing, bool follow) {
+    const auto same = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+    if (giPlaced && giLevels == levels && giFollow == follow && same(origin, giOrigin) && same(spacing, giSpacing)) return;
+    giLevels = levels, giOrigin = origin, giSpacing = spacing, giFollow = follow;
+    giGridNumber = giGridNumber % 127 + 1;
+    giPlaced = false;
+    giShadowDrawn = false;
+}
+
+// The grid of this frame: around the camera (setDynamicGi), else the frame's own box, else setProbeGi's
+void Renderer::Impl::placeGi(const FrameParams& p) {
+    giOn = false;
+    if (!giPossible()) return;
+    giEye = p.cameraPos;
+    if (giFollowSet.on) {
+        const f32 finest = giFollowSet.distance / ((static_cast<f32>(kGiDimX) * 0.5f - 1.0f) * static_cast<f32>(1u << (kGiMaxLevels - 1)));
+        // Levels are built on whole meters: a grid on those too would put whole layers of probes right into floors and walls
+        layoutGi(kGiMaxLevels, Vec3{0.37f, 0.21f, 0.43f} * finest, {finest, finest, finest}, true);
+        giStrength = giFollowSet.strength;
+        const Vec3 eye = p.cameraPos - giOrigin;
+        for (u32 l = 0; l < giLevels; ++l) {
+            const f32 spacing = finest * static_cast<f32>(1u << l);
+            const auto place = [&](i32& base, f32 at, u32 dim) {
+                const f32 want = at / spacing - static_cast<f32>(dim) * 0.5f; // the grid's middle on the camera
+                if (!giPlaced || std::abs(want - static_cast<f32>(base)) > 0.65f) base = static_cast<i32>(std::lround(want)); // 0.15 over: no going back and forth on a cell's edge
+            };
+            place(giBase[l].x, eye.x, kGiDimX), place(giBase[l].y, eye.y, kGiDimY), place(giBase[l].z, eye.z, kGiDimZ);
+        }
+        giOn = true;
+    } else {
+        GiBox box = giSet;
+        if (p.giHalfExtent.x > 0.0f && p.giHalfExtent.y > 0.0f && p.giHalfExtent.z > 0.0f)
+            box = {true, p.giCenter, {std::max(p.giHalfExtent.x, 0.5f), std::max(p.giHalfExtent.y, 0.5f), std::max(p.giHalfExtent.z, 0.5f)}, std::clamp(p.giIntensity, 0.0f, 4.0f)};
+        if (!box.on) return;
+        layoutGi(1, box.center - box.extent, {box.extent.x * 2.0f / kGiDimX, box.extent.y * 2.0f / kGiDimY, box.extent.z * 2.0f / kGiDimZ}, false);
+        giStrength = box.strength;
+        giBase[0] = {};
+        giOn = true;
+    }
+    giPlaced = true;
+}
+
+u32 Renderer::Impl::giStampOf(GiCell c) const { // Forward.hlsl giStamp
+    const auto turn = [](i32 cell, u32 dim) { return static_cast<u32>(cell >= 0 ? cell / static_cast<i32>(dim) : -((-cell + static_cast<i32>(dim) - 1) / static_cast<i32>(dim))) & 0xFFu; };
+    return turn(c.x, kGiDimX) | turn(c.y, kGiDimY) << 8 | turn(c.z, kGiDimZ) << 16 | giGridNumber << 24;
+}
+
+Renderer::Impl::GiCell Renderer::Impl::giCellOf(u32 slot) const {
+    const GiCell base = giBase[slot / kGiProbes];
+    const u32 i = slot % kGiProbes;
+    const auto cell = [](i32 first, u32 at, u32 dim) { // the cell from first on that is at modulo dim
+        const i32 d = static_cast<i32>(dim);
+        return first + ((static_cast<i32>(at) - first) % d + d) % d;
+    };
+    return {cell(base.x, i % kGiDimX, kGiDimX), cell(base.y, i / kGiDimX % kGiDimY, kGiDimY), cell(base.z, i / (kGiDimX * kGiDimY), kGiDimZ)};
+}
+
+Vec3 Renderer::Impl::giPositionOf(u32 level, GiCell c) const {
+    const f32 scale = static_cast<f32>(1u << level);
+    return giOrigin + Vec3{(static_cast<f32>(c.x) + 0.5f) * giSpacing.x * scale, (static_cast<f32>(c.y) + 0.5f) * giSpacing.y * scale, (static_cast<f32>(c.z) + 0.5f) * giSpacing.z * scale};
 }
 
 void Renderer::setProbeGi(bool enabled, Vec3 center, Vec3 halfExtent, u32 probesPerFrame, f32 intensity, f32 blend) {
     if (!m) return;
-    m->giOn = m->giSet.on = enabled && m->giCs;
+    m->giSet.on = enabled && m->giPossible();
     m->giSet.center = center;
     m->giSet.extent = {std::max(halfExtent.x, 0.5f), std::max(halfExtent.y, 0.5f), std::max(halfExtent.z, 0.5f)};
     m->giPerFrame = std::clamp<u32>(probesPerFrame, 1, kGiMaxPerFrame);
     m->giSet.strength = std::clamp(intensity, 0.0f, 4.0f);
     m->giBlend = std::clamp(blend, 0.02f, 1.0f);
-    if (m->giOn && !m->inFrame) m->ensureGi();
+}
+
+void Renderer::setDynamicGi(bool enabled, f32 distance, f32 intensity) {
+    if (!m) return;
+    m->giFollowSet = {enabled && m->giPossible(), std::clamp(distance, 12.0f, 240.0f), std::clamp(intensity, 0.0f, 4.0f)};
 }
 
 bool Renderer::autoExposureSupported() const { return m && m->autoExposureCs; }
 
-bool Renderer::probeGiSupported() const { return softParticlesSupported() && m && m->giCs; }
+bool Renderer::probeGiSupported() const { return softParticlesSupported() && m && m->giPossible(); }
 
-f32 Renderer::probeFaceRatio() const { return m && m->probeFace ? 0.02f : 0.0f; }
+f32 Renderer::probeFaceRatio() const { return m && m->probeFace ? 0.04f : 0.0f; }
 
 void Renderer::noteMainList(const DrawList& list) {
     if (m && m->giOn && !m->inOffscreen && !m->giList) m->giList = &list;
 }
 
-// Probe volume GI: after the main view, renders the scene into six 32 x 32 faces from each probe due this frame (the probes' turn comes round over the frames) and
-// turns the faces into an ambient cube on the GPU. The faces are lit like the main view without shadows, and see the volume's earlier values, so light bounces over the frames
-void Renderer::updateProbeGi() {
-    if (!m || !m->inFrame || !m->giOn || !m->giBuffer || !m->giList || !m->giCs || m->inOffscreen) return;
-    const u32 count = kGiDimX * kGiDimY * kGiDimZ;
-    // A still scene stops costing anything: hash what the faces see (instances, lights, sun, sky, the box) and, once it hasn't changed for a few full rounds
-    // of the probes (the bounces need a few), skip the update until it does
-    u64 hash = 1469598103934665603ull;
-    const auto mix = [&hash](const void* data, size_t bytes) {
-        const u8* p = static_cast<const u8*>(data);
-        for (size_t i = 0; i < bytes; i += 4) {
-            u32 w;
-            std::memcpy(&w, p + i, std::min<size_t>(4, bytes - i));
-            hash = (hash ^ w) * 1099511628211ull;
-        }
+// Compares the list with what the probes were drawn with and marks the probes that see a difference. Only what stands in the scene without bones counts
+void Renderer::Impl::noteGiChanges(const DrawList& list) {
+    const auto& buckets = list.buckets();
+    giChanged.clear();
+    giSeen.resize(std::max(giSeen.size(), buckets.size()));
+    const auto keyOf = [](const InstanceData& i) { // without what changes every frame and can't be seen in the probes (last frame's place, flash, level of detail)
+        const u32 flags = i.flags & (31u << kInstanceEmissiveShift | 63u << kInstanceGlowShift);
+        u32 w[12] = {std::bit_cast<u32>(i.position.x), std::bit_cast<u32>(i.position.y), std::bit_cast<u32>(i.position.z), i.color,
+                     std::bit_cast<u32>(i.rotation.x), std::bit_cast<u32>(i.rotation.y), std::bit_cast<u32>(i.rotation.z), std::bit_cast<u32>(i.rotation.w),
+                     std::bit_cast<u32>(i.scale.x), std::bit_cast<u32>(i.scale.y), std::bit_cast<u32>(i.scale.z), flags};
+        u64 h = 1469598103934665603ull;
+        for (u32 k = 0; k < 12; k += 2) h = (h ^ (static_cast<u64>(w[k]) << 32 | w[k + 1])) * 0x9E3779B97F4A7C15ull, h ^= h >> 29;
+        return h;
     };
-    for (const auto& bucket : m->giList->buckets())
-        if (!bucket.empty()) mix(bucket.data(), bucket.size() * sizeof(InstanceData));
-    if (!m->frameLights.empty()) mix(m->frameLights.data(), m->frameLights.size() * sizeof(PointLight));
-    mix(&m->sceneParams.sunDirection, sizeof(Vec3)), mix(&m->sceneParams.sunColor, sizeof(Vec3)), mix(&m->sceneParams.skyColor, sizeof(Vec3));
-    if (const ProceduralSky& s = m->sceneParams.proceduralSky; s.enabled) {
-        const f32 values[4] = {s.intensity, s.haze, m->sceneParams.groundColor.x + m->sceneParams.groundColor.y * 2.0f + m->sceneParams.groundColor.z * 4.0f, 1.0f};
-        mix(values, sizeof(values));
-    }
-    mix(&m->giCenter, sizeof(Vec3)), mix(&m->giExtent, sizeof(Vec3)), mix(&m->giStrength, sizeof(f32));
-    m->giStable = hash == m->giHash ? m->giStable + 1 : 0;
-    m->giHash = hash;
-    const u32 rounds = static_cast<u32>(std::ceil(1.6f / m->giBlend)) + 1;
-    if (m->giStable > (count / m->giPerFrame + 1) * rounds) return;
-    const bool wasOn = m->giOn;
-    mkrhi::CommandList& cmd = m->device.cmd();
-    const Vec3 spacing{m->giExtent.x * 2.0f / kGiDimX, m->giExtent.y * 2.0f / kGiDimY, m->giExtent.z * 2.0f / kGiDimZ};
-    u32 table[kGiMaxPerFrame][16] = {};
-    const u32 slots = std::max(m->giPerFrame, m->giFill ? 8u : 0u); // a new box fills faster
-    m->giFill -= std::min(m->giFill, slots);
-    for (u32 n = 0; n < slots; ++n) {
-        const u32 probe = m->giNext;
-        m->giNext = (m->giNext + 1) % count;
-        const u32 ix = probe % kGiDimX, iy = (probe / kGiDimX) % kGiDimY, iz = probe / (kGiDimX * kGiDimY);
-        const Vec3 position{m->giCenter.x - m->giExtent.x + (static_cast<f32>(ix) + 0.5f) * spacing.x,
-                            m->giCenter.y - m->giExtent.y + (static_cast<f32>(iy) + 0.5f) * spacing.y,
-                            m->giCenter.z - m->giExtent.z + (static_cast<f32>(iz) + 0.5f) * spacing.z};
-        table[n][0] = probe;
-        // The faces use the lights nearest to the probe only (a scene with hundreds of lights would make every face as expensive as the main view)
-        constexpr size_t kGiLights = 8;
-        std::vector<PointLight> nearLights = m->frameLights;
-        if (nearLights.size() > kGiLights) {
-            const auto reach = [&](const PointLight& l) { return length(l.position - position) - l.range; };
-            std::nth_element(nearLights.begin(), nearLights.begin() + kGiLights, nearLights.end(), [&](const PointLight& a, const PointLight& b) { return reach(a) < reach(b); });
-            nearLights.resize(kGiLights);
+    for (size_t mesh = 0; mesh < giSeen.size(); ++mesh) {
+        static const std::vector<InstanceData> kNone;
+        const bool counts = mesh < buckets.size() && mesh < meshes.size() && meshes[mesh].solid && !meshes[mesh].water && !meshes[mesh].skinned;
+        const std::vector<InstanceData>& bucket = counts ? buckets[mesh] : kNone;
+        GiItems& seen = giSeen[mesh];
+        u64 sum = bucket.size();
+        for (const InstanceData& i : bucket) sum += keyOf(i); // the order doesn't matter
+        if (sum == seen.sum) continue;
+        seen.sum = sum;
+        giItems.clear();
+        for (const InstanceData& i : bucket) {
+            const Vec3 s = i.scale;
+            const BoundingSphere& b = meshes[mesh].bounds;
+            giItems.push_back({keyOf(i), i.position + rotate(i.rotation, Vec3{b.center.x * s.x, b.center.y * s.y, b.center.z * s.z}),
+                               b.radius * std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)}) + b.margin});
         }
-        for (u32 f = 0; f < 6; ++f) {
-            mkrhi::RenderTarget& face = m->giFaces[n * 6 + f];
-            if (!face) face = createRenderTarget(kGiFaceSize, kGiFaceSize); // the first frames (waits for the GPU)
-            mkrhi::RenderTarget& distance = m->giDistances[n * 6 + f];
-            if (!distance) distance = m->device.createRenderTarget(kGiFaceSize, kGiFaceSize, mkrhi::TargetKind::Hdr);
-            FrameParams p = m->sceneParams;
-            p.viewProj = lookAtLH(position, position + kGiForward[f], kGiUp[f]) * perspectiveReversedZ(1.57079633f, 1.0f, 0.05f, 200.0f);
-            p.cameraPos = position;
-            p.cameraForward = kGiForward[f];
-            p.lights = nearLights.data();
-            p.lightCount = static_cast<u32>(nearLights.size());
-            p.probes = nullptr;
-            p.probeCount = 0;
-            p.tintAmount = 0.0f;
-            p.debugView = DebugView::None;
-            p.highlightMaterial = kNoHighlight;
-            p.post = PostParams{};
-            p.post.toneMapping = false;
-            p.post.bloomIntensity = 0.0f;
-            m->probeFace = true; // the compute pass reads the HDR scene of the face: no post, a reduced draw list (DrawList::submit)
-            m->probeDistance = distance;
-            drawToTarget(face, p, *m->giList, m->lighting);
-            m->probeDistance = {};
-            m->probeFace = false;
-            table[n][7 + f] = m->device.textureIndex(m->device.renderTargetTexture(distance));
-            table[n][1 + f] = m->device.textureIndex(m->device.renderTargetTexture(m->offscreen[face.id].chain.scene));
+        const auto byKey = [](const GiItem& a, const GiItem& b) { return a.key < b.key; };
+        std::sort(giItems.begin(), giItems.end(), byKey);
+        std::set_symmetric_difference(giItems.begin(), giItems.end(), seen.items.begin(), seen.items.end(), std::back_inserter(giChanged), byKey);
+        seen.items.swap(giItems);
+    }
+    // The same object in another mesh is another level of detail of it: no change worth drawing for
+    std::sort(giChanged.begin(), giChanged.end(), [](const GiItem& a, const GiItem& b) { return a.key < b.key; });
+    size_t kept = 0;
+    for (size_t i = 0; i < giChanged.size();) {
+        if (i + 1 < giChanged.size() && giChanged[i].key == giChanged[i + 1].key) {
+            i += 2;
+            continue;
+        }
+        giChanged[kept++] = giChanged[i++];
+    }
+    giChanged.resize(kept);
+    u64 table = hashBytes(0x2468ull, materials.data(), materials.size() * sizeof(MaterialGpu));
+    const u64 meshCount = meshes.size();
+    table = hashBytes(table, &meshCount, sizeof(meshCount));
+    f32 everywhere = table != giMaterialHash ? 0.1f : 0.0f;
+    giMaterialHash = table;
+    constexpr size_t kMost = 64; // const-ok: more than that is a level loading or a storm: every probe has its turn again
+    if (giChanged.size() > kMost) {
+        std::nth_element(giChanged.begin(), giChanged.begin() + kMost, giChanged.end(), [](const GiItem& a, const GiItem& b) { return a.radius > b.radius; });
+        giChanged.resize(kMost);
+        everywhere = 0.1f;
+    }
+    if (giChanged.empty() && everywhere <= 0.0f) return;
+    giQuiet = 0;
+    for (u32 slot = 0; slot < giLevels * kGiProbes; ++slot) {
+        f32& changed = giSlots[slot].changed;
+        changed = std::max(changed, everywhere);
+        if (giChanged.empty()) continue;
+        const Vec3 at = giPositionOf(slot / kGiProbes, giCellOf(slot));
+        for (const GiItem& item : giChanged) {
+            const f32 angle = item.radius / std::max(length(item.center - at), item.radius);
+            if (angle > 0.08f) changed = std::max(changed, angle); // about a texel and a half of a face
         }
     }
-    u64 offset = 0;
-    u8* cpu = m->device.allocUpload(slots * 64, kRingAlignment, &offset);
-    if (cpu) {
-        std::memcpy(cpu, table, slots * 64);
-        GiPush push;
-        push.ring = m->device.uploadBufferIndex();
-        push.table = static_cast<u32>(offset);
-        push.outBuffer = m->device.storageBufferIndex(m->giBuffer);
-        push.blend = m->giBlend;
-        push.maxDistance = 2.0f * length(spacing);
-        push.stamp = m->giStamp;
-        cmd.bufferBarrier(m->giBuffer, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
-        cmd.setPipeline(m->giCs);
+}
+
+// The sun's shadows for everything the probes see: one map around the whole grid, also behind the camera, drawn again when something in it changes, at most every
+// kGiShadowInterval frames
+bool Renderer::Impl::drawGiShadow(Renderer& r, const DrawList& list) {
+    ++giShadowAge;
+    if (!shadowSettings.enabled || !giShadowT || !shadowPipeline) {
+        giShadowDrawn = false;
+        return false;
+    }
+    const f32 scale = static_cast<f32>(1u << (giLevels - 1));
+    const Vec3 half = Vec3{giSpacing.x * kGiDimX, giSpacing.y * kGiDimY, giSpacing.z * kGiDimZ} * (0.5f * scale);
+    Vec3 center = giOrigin + half;
+    if (giFollow) center = giPositionOf(giLevels - 1, giBase[giLevels - 1]) + half - giSpacing * (0.5f * scale);
+    const f32 radius = giFollow ? half.x * 1.25f : length(half) * 1.1f;
+    const Vec3 toSun = normalize(sceneParams.sunDirection);
+    u64 key = hashBytes(giMaterialHash, &center, sizeof(center));
+    key = hashBytes(key, &radius, sizeof(radius));
+    key = hashBytes(key, &toSun, sizeof(toSun));
+    for (const GiItems& items : giSeen) key = hashBytes(key, &items.sum, sizeof(items.sum));
+    if (giShadowDrawn && (key == giShadowKey || giShadowAge < kGiShadowInterval)) return true;
+    giShadowKey = key, giShadowAge = 0;
+
+    const Mat4 view = lookAtLH({}, toSun * -1.0f, std::abs(toSun.y) > 0.99f ? Vec3{0, 0, 1} : Vec3{0, 1, 0});
+    const Vec3 c = transformPoint(&view.m[0][0], center);
+    const f32 zNear = c.z - radius - 200.0f, zFar = c.z + radius;
+    Mat4 ortho; // as computeCascades
+    ortho.m[0][0] = ortho.m[1][1] = 1.0f / radius;
+    ortho.m[2][2] = -1.0f / (zFar - zNear);
+    ortho.m[3][0] = -c.x / radius, ortho.m[3][1] = -c.y / radius, ortho.m[3][2] = zFar / (zFar - zNear);
+    ortho.m[3][3] = 1.0f;
+    giShadowVP = view * ortho;
+    const f32 texel = 2.0f * radius / static_cast<f32>(giShadowSize);
+    giShadowBias[0] = texel * 2.0f, giShadowBias[1] = texel / (zFar - zNear);
+
+    FrameConstants fc = vsmFrame;
+    std::memcpy(fc.viewProj, &giShadowVP.m[0][0], sizeof(fc.viewProj));
+    fc.lights[1] = fc.probes[1] = 0;
+    u64 frame = 0;
+    u8* cpu = device.allocUpload(sizeof(fc), kRingAlignment, &frame);
+    if (!cpu) return giShadowDrawn;
+    std::memcpy(cpu, &fc, sizeof(fc));
+    mkrhi::CommandList& cmd = device.cmd();
+    const f32 none[4] = {};
+    cmd.beginTarget(giShadowT, none, 0.0f);
+    cmd.useTextures(nullptr, 0);
+    cmd.setPipeline(shadowPipeline);
+    const f32 size = static_cast<f32>(giShadowSize);
+    cmd.setViewport(0.0f, 0.0f, size, size);
+    const auto& buckets = list.buckets();
+    const size_t meshCount = std::min(buckets.size(), meshes.size());
+    const Frustum frustum = Frustum::fromViewProj(giShadowVP);
+    cullViews(r, buckets, meshCount, &frustum, 1, [&](size_t mesh) { return meshes[mesh].bounds; }, giCull);
+    gatherVisible(buckets, meshCount, 0, giCull);
+    for (size_t mesh = 0; mesh < meshCount; ++mesh) {
+        const GpuMesh& gm = meshes[mesh];
+        std::vector<InstanceData>& visible = giCull.visible[mesh];
+        if (!gm.shadow || gm.skinned) continue;
+        std::erase_if(visible, [&](const InstanceData& i) { // under a texel
+            return gm.bounds.radius * std::max({std::abs(i.scale.x), std::abs(i.scale.y), std::abs(i.scale.z)}) < texel;
+        });
+        if (visible.empty()) continue;
+        u64 offset = 0;
+        u8* instances = device.allocUpload(visible.size() * sizeof(InstanceData), kRingAlignment, &offset);
+        if (!instances) {
+            warnOverflow(visible.size() * sizeof(InstanceData));
+            break;
+        }
+        std::memcpy(instances, visible.data(), visible.size() * sizeof(InstanceData));
+        ForwardPush push{device.uploadBufferIndex(), static_cast<u32>(frame), static_cast<u32>(offset), 0, 0};
+        gm.setBox(push);
+        push.surface = kAllSurfaces;
         cmd.pushConstants(&push, sizeof(push));
-        cmd.dispatch(slots, 1, 1); // one group per probe, all in parallel
-        cmd.bufferBarrier(m->giBuffer, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
+        cmd.setVertexBuffer(gm.vertexBuffer, gm.stride());
+        cmd.setIndexBuffer(gm.indexBuffer);
+        cmd.drawIndexed(gm.indexCount, static_cast<u32>(visible.size()));
+        stats.drawCalls += 1;
     }
-    m->giOn = wasOn;
+    cmd.endTarget(giShadowT);
+    giShadowDrawn = true;
+    giQuiet = 0;
+    return true;
+}
+
+// After the main view: draws what a few probes see (new ones, then those around which something moved), and lights a part of all probes again while anything in the
+// light changes. The next frame reads the result
+void Renderer::updateProbeGi() {
+    if (!m || !m->inFrame || !m->giOn || !m->giBuffer || !m->giList || m->inOffscreen || !m->giEmissiveT || !m->giDepthT || m->giTableFrame != m->frameSerial) return;
+    m->ensureScene();
+    m->resolveScene();
+    mkrhi::CommandList& cmd = m->device.cmd();
+    const DrawList& list = *m->giList;
+    const u32 total = m->giLevels * kGiProbes;
+    m->noteGiChanges(list);
+
+    u64 light = hashBytes(0x1357ull, m->frameLights.data(), m->frameLights.size() * sizeof(PointLight));
+    const FrameParams& sp = m->sceneParams;
+    for (const Vec3& v : {sp.sunDirection, sp.sunColor, sp.skyColor, sp.groundColor}) light = hashBytes(light, &v, sizeof(v));
+    const f32 sky[7] = {sp.proceduralSky.enabled ? 1.0f : 0.0f, sp.proceduralSky.intensity, sp.proceduralSky.haze, static_cast<f32>(sp.environment), sp.environmentIntensity,
+                        sp.environmentRotation, m->shadowSettings.enabled ? 1.0f : 0.0f};
+    light = hashBytes(light, sky, sizeof(sky));
+    if (light != m->giLightHash) m->giLightHash = light, m->giQuiet = 0;
+
+    // Whose turn it is to be drawn: probes without a picture of their cell first, the near and fine ones before the others, then by how much changed and for how long
+    struct Pick { f32 score; u32 slot; };
+    std::vector<Pick> picks;
+    u32 missing = 0, big = 0;
+    for (u32 slot = 0; slot < total; ++slot) {
+        Impl::GiSlot& s = m->giSlots[slot];
+        const Impl::GiCell cell = m->giCellOf(slot);
+        const bool empty = s.stamp != m->giStampOf(cell);
+        if (!empty && s.changed <= 0.0f) continue;
+        const u32 level = slot / kGiProbes;
+        const f32 cells = length(m->giPositionOf(level, cell) - m->giEye) / (m->giSpacing.x * static_cast<f32>(1u << level)); // away from the eye
+        if (empty) {
+            picks.push_back({1.0e6f - cells - static_cast<f32>(level), slot});
+            ++missing;
+        } else {
+            picks.push_back({s.changed * static_cast<f32>(++s.waited) / ((1.0f + cells) * static_cast<f32>(1u << level)), slot});
+            big += s.changed > 0.25f ? 1 : 0;
+        }
+    }
+    // A new place fills faster, and something big that moved close by is seen faster
+    const u32 hurry = missing > m->giPerFrame ? 8 : big > m->giPerFrame * 4 ? m->giPerFrame * 2 : 0;
+    const size_t budget = std::min(kGiMaxPerFrame, std::max(m->giPerFrame, hurry));
+    const size_t count = std::min(picks.size(), budget);
+    std::partial_sort(picks.begin(), picks.begin() + static_cast<std::ptrdiff_t>(count), picks.end(), [](const Pick& a, const Pick& b) { return a.score != b.score ? a.score > b.score : a.slot < b.slot; });
+
+    // What they see, face by face
+    struct Draw { u32 mesh, offset, count, frame, x, y; };
+    std::vector<Draw> draws;
+    std::vector<u32> drawn; // slots, a row of the atlas each
+    bool shines = false;
+    u64 uploaded = 0;
+    const auto& buckets = list.buckets();
+    const size_t meshCount = std::min(buckets.size(), m->meshes.size());
+    const Vec3 mainEye = m->cameraPos;
+    for (size_t i = 0; i < count; ++i) {
+        const u32 slot = picks[i].slot, level = slot / kGiProbes;
+        const Vec3 position = m->giPositionOf(level, m->giCellOf(slot));
+        Mat4 views[6];
+        Frustum frustums[6];
+        u32 frames[6] = {};
+        bool room = uploaded < kGiUploadBytes;
+        for (u32 f = 0; f < 6 && room; ++f) {
+            views[f] = lookAtLH(position, position + kGiForward[f], kGiUp[f]) * perspectiveReversedZ(1.57079633f, 1.0f, 0.05f, 200.0f);
+            frustums[f] = Frustum::fromViewProj(views[f]);
+            FrameConstants fc = m->vsmFrame;
+            std::memcpy(fc.viewProj, &views[f].m[0][0], sizeof(fc.viewProj));
+            fc.cameraPos[0] = position.x, fc.cameraPos[1] = position.y, fc.cameraPos[2] = position.z;
+            fc.lights[1] = fc.probes[1] = 0; // no per instance picks
+            u64 at = 0;
+            u8* cpu = m->device.allocUpload(sizeof(fc), kRingAlignment, &at);
+            if (!cpu) room = false;
+            else std::memcpy(cpu, &fc, sizeof(fc)), frames[f] = static_cast<u32>(at), uploaded += sizeof(fc);
+        }
+        if (!room) break;
+        m->cameraPos = position;
+        m->probeFace = true; // leaves out what is smaller than about half a texel
+        cullViews(*this, buckets, meshCount, frustums, 6, [&](size_t mesh) { return m->meshes[mesh].bounds; }, m->giCull);
+        m->probeFace = false;
+        const size_t first = draws.size();
+        for (u32 f = 0; f < 6 && room; ++f) {
+            gatherVisible(buckets, meshCount, f, m->giCull);
+            for (size_t mesh = 0; mesh < meshCount && room; ++mesh) {
+                const std::vector<InstanceData>& visible = m->giCull.visible[mesh];
+                const GpuMesh& gm = m->meshes[mesh];
+                if (visible.empty() || !gm.solid || gm.water || gm.skinned) continue;
+                const u64 bytes = visible.size() * sizeof(InstanceData);
+                u64 offset = 0;
+                u8* cpu = uploaded + bytes <= kGiUploadBytes * 2 ? m->device.allocUpload(bytes, kRingAlignment, &offset) : nullptr;
+                if (!cpu) {
+                    room = false;
+                    break;
+                }
+                std::memcpy(cpu, visible.data(), bytes);
+                uploaded += bytes;
+                draws.push_back({static_cast<u32>(mesh), static_cast<u32>(offset), static_cast<u32>(visible.size()), frames[f], f * kGiFaceSize, static_cast<u32>(drawn.size()) * kGiFaceSize});
+                for (const InstanceData& inst : visible) shines |= (inst.flags & (31u << kInstanceEmissiveShift)) != 0;
+                for (u16 material : gm.materials) {
+                    const MaterialGpu& mat = m->materials[material];
+                    shines |= mat.emissive[0] > 0.0f || mat.emissive[1] > 0.0f || mat.emissive[2] > 0.0f || (mat.features & kMaterialUnlit);
+                }
+            }
+        }
+        if (!room && !drawn.empty()) { // the ring has no space for all of it: next frame
+            draws.resize(first);
+            break;
+        }
+        drawn.push_back(slot); // the first one counts with what fits, or a crowded place would never get its light
+    }
+    m->cameraPos = mainEye;
+
+    const u32 surfacesIndex = m->device.storageBufferIndex(m->giSurfaces), probesIndex = m->device.storageBufferIndex(m->giBuffer);
+    const auto textureOf = [&](mkrhi::RenderTarget t) { return m->device.textureIndex(m->device.renderTargetTexture(t)); };
+    if (!drawn.empty()) {
+        m->giQuiet = 0;
+        const f32 none[4] = {};
+        const f32 width = static_cast<f32>(kGiFaceSize * 6), height = static_cast<f32>(kGiFaceSize * kGiMaxPerFrame);
+        const auto pass = [&](mkrhi::RenderTarget target, u32 output) {
+            cmd.beginTarget(target, none, 0.0f, output == 0);
+            cmd.useTextures(nullptr, 0);
+            cmd.setPipeline(m->giSurface);
+            u32 x = ~0u, y = ~0u;
+            for (const Draw& d : draws) {
+                const GpuMesh& gm = m->meshes[d.mesh];
+                if (d.x != x || d.y != y) cmd.setViewport(static_cast<f32>(d.x), static_cast<f32>(d.y), kGiFaceSize, kGiFaceSize), x = d.x, y = d.y;
+                ForwardPush push{m->device.uploadBufferIndex(), d.frame, d.offset, 0, 0};
+                push.highlight = output;
+                push.surface = kAllSurfaces;
+                gm.setBox(push);
+                cmd.pushConstants(&push, sizeof(push));
+                cmd.setVertexBuffer(gm.vertexBuffer, gm.stride());
+                cmd.setIndexBuffer(gm.indexBuffer);
+                cmd.drawIndexed(gm.indexCount, d.count);
+                m->stats.drawCalls += 1;
+            }
+        };
+        pass(m->giNormalT, 0);
+        cmd.beginDepthRead(m->giNormalT); // its depth, as bits in a color target: that one compute can read while the others are finished
+        cmd.beginTarget(m->giDepthT, nullptr, 0.0f);
+        cmd.setViewport(0.0f, 0.0f, width, height);
+        cmd.setPipeline(m->ssgiDepth);
+        SsgiPush depth;
+        depth.textures[0] = m->device.depthTextureIndex(m->giNormalT);
+        cmd.pushConstants(&depth, sizeof(depth));
+        cmd.draw(3, 1);
+        cmd.endTarget(m->giDepthT);
+        cmd.endDepthRead(m->giNormalT);
+        cmd.endTarget(m->giNormalT);
+        pass(m->giAlbedoT, 1);
+        cmd.endTarget(m->giAlbedoT);
+        if (shines) {
+            pass(m->giEmissiveT, 2);
+            cmd.endTarget(m->giEmissiveT);
+        }
+    }
+    const bool shadowed = m->drawGiShadow(*this, list);
+
+    // The probes to light: the ones just drawn, then the next in turn
+    struct Entry {
+        u32 probe, level;
+        i32 cell[3];
+        u32 fresh, pad[2];
+        u16 lights[8];
+        u32 pad2[4];
+    };
+    static_assert(sizeof(Entry) == 64);
+    std::vector<Entry> entries;
+    std::vector<std::pair<f32, u32>> reach;
+    const auto add = [&](u32 slot, bool fresh) {
+        const Impl::GiCell cell = m->giCellOf(slot);
+        Entry e{};
+        e.probe = slot, e.level = slot / kGiProbes, e.cell[0] = cell.x, e.cell[1] = cell.y, e.cell[2] = cell.z, e.fresh = fresh ? 1u : 0u;
+        const Vec3 position = m->giPositionOf(e.level, cell);
+        reach.clear(); // the lights nearest to it: with hundreds of them a probe would cost as much as the picture
+        for (u32 i = 0; i < m->frameLights.size() && i < 0xFFFFu; ++i) reach.push_back({length(m->frameLights[i].position - position) - m->frameLights[i].range, i});
+        const size_t lights = std::min<size_t>(reach.size(), std::size(e.lights));
+        std::partial_sort(reach.begin(), reach.begin() + static_cast<std::ptrdiff_t>(lights), reach.end());
+        for (size_t i = 0; i < std::size(e.lights); ++i) e.lights[i] = i < lights ? static_cast<u16>(reach[i].second) : u16{0xFFFF};
+        entries.push_back(e);
+    };
+    for (u32 slot : drawn) {
+        Impl::GiSlot& s = m->giSlots[slot];
+        const u32 stamp = m->giStampOf(m->giCellOf(slot));
+        add(slot, s.stamp != stamp);
+        s = {stamp, 0.0f, 0};
+    }
+    // Every other frame the finest level, every fourth the next one, the two coarse ones share the rest: what is near the eye follows the light first
+    static constexpr u32 kTurns[8] = {0, 1, 0, 2, 0, 1, 0, 3};
+    const u32 level = m->giLevels == 1 ? 0 : std::min(kTurns[m->frameSerial % 8], m->giLevels - 1);
+    const u32 round = kGiProbes / kGiRelightPerFrame * (m->giLevels == 1 ? 1 : 8); // frames until every probe had its turn
+    if (m->giQuiet++ <= round * (static_cast<u32>(std::ceil(4.0f / m->giBlend)) + 4)) { // the light has settled after a few bounces: a still scene costs nothing
+        u32& next = m->giNext[level];
+        for (u32 i = 0; i < kGiRelightPerFrame; ++i) {
+            const u32 slot = level * kGiProbes + next;
+            next = (next + 1) % kGiProbes;
+            if (m->giSlots[slot].stamp == m->giStampOf(m->giCellOf(slot)) && std::find(drawn.begin(), drawn.end(), slot) == drawn.end()) add(slot, false);
+        }
+    }
+    if (entries.empty()) return;
+    struct Sun { f32 viewProj[16]; f32 bias[4]; } sun{};
+    std::memcpy(sun.viewProj, &m->giShadowVP.m[0][0], sizeof(sun.viewProj));
+    sun.bias[0] = m->giShadowBias[0], sun.bias[1] = m->giShadowBias[1];
+    u64 tableAt = 0, sunAt = 0;
+    u8* table = m->device.allocUpload(entries.size() * sizeof(Entry), kRingAlignment, &tableAt);
+    u8* sunCpu = m->device.allocUpload(sizeof(sun), kRingAlignment, &sunAt);
+    if (!table || !sunCpu) { // what was drawn is lost: draw it again
+        for (u32 slot : drawn) m->giSlots[slot].stamp = 0;
+        return;
+    }
+    std::memcpy(table, entries.data(), entries.size() * sizeof(Entry));
+    std::memcpy(sunCpu, &sun, sizeof(sun));
+    ForwardPush push{m->device.uploadBufferIndex(), static_cast<u32>(m->frameOffset), static_cast<u32>(tableAt), probesIndex, surfacesIndex};
+    for (const mkrhi::Buffer b : {m->giBuffer, m->giSurfaces}) cmd.bufferBarrier(b, mkrhi::BufferState::ShaderRead, mkrhi::BufferState::UnorderedAccess);
+    if (!drawn.empty()) {
+        ForwardPush capture = push;
+        capture.paletteOffset = textureOf(m->giNormalT), capture.highlight = textureOf(m->giAlbedoT), capture.surface = shines ? textureOf(m->giEmissiveT) : ~0u;
+        capture.boxCenter[0] = static_cast<f32>(textureOf(m->giDepthT));
+        cmd.setPipeline(m->giCapture);
+        cmd.pushConstants(&capture, sizeof(capture));
+        cmd.dispatch(static_cast<u32>(drawn.size()), 1, 1);
+        cmd.uavBarrier();
+    }
+    push.paletteOffset = static_cast<u32>(sunAt);
+    push.highlight = shadowed ? textureOf(m->giShadowT) : ~0u;
+    push.surface = m->giShadowSize;
+    push.boxCenter[0] = m->giBlend;
+    cmd.setPipeline(m->giRelight);
+    cmd.pushConstants(&push, sizeof(push));
+    cmd.dispatch(static_cast<u32>(entries.size()), 1, 1); // one group per probe, all in parallel
+    for (const mkrhi::Buffer b : {m->giBuffer, m->giSurfaces}) cmd.bufferBarrier(b, mkrhi::BufferState::UnorderedAccess, mkrhi::BufferState::ShaderRead);
 }
 
 void Renderer::setQualityLevel(u32 level) {
@@ -2730,15 +3123,6 @@ void Renderer::Impl::ensureScene() {
                     std::max(1.0f, sceneViewport[3] * sceneScale));
     if (sceneSky) drawSky(sceneParams);
     cmd.setPipeline(scenePipeline());
-}
-
-// One point through a 4×4 matrix (row vector convention, divided by w)
-static Vec3 transformPoint(const f32 m[16], Vec3 v) {
-    const f32 x = v.x * m[0] + v.y * m[4] + v.z * m[8] + m[12];
-    const f32 y = v.x * m[1] + v.y * m[5] + v.z * m[9] + m[13];
-    const f32 z = v.x * m[2] + v.y * m[6] + v.z * m[10] + m[14];
-    const f32 w = v.x * m[3] + v.y * m[7] + v.z * m[11] + m[15];
-    return Vec3{x, y, z} * (1.0f / w);
 }
 
 // Cascade splitting (docs/DECISIONS.md 2026-10-27 shadows): a bounding sphere per camera slice → orthographic along the light. The sphere radius and center are snapped
@@ -2806,8 +3190,8 @@ void Renderer::Impl::computeCascades(const FrameParams& p, FrameConstants& fc) {
         std::memcpy(c < 2 ? fc.shadowViewProj[c] : fc.shadowViewProjFar[c - 2], &shadowViewProj[c].m[0][0], sizeof(fc.shadowViewProj[0]));
         (c < 2 ? fc.shadowSplits[2 + c] : fc.shadowFar[c]) = texel;
         shadowCasters[c] = Frustum::fromViewProj(shadowViewProj[c]);
-        // The mirrored view and the probe faces look outside the camera's view with this same map: they need every caster
-        if (!reflectionPending && !giOn) {
+        // The mirrored view looks outside the camera's view with this same map: it needs every caster
+        if (!reflectionPending) {
             constexpr f32 kReadTexels = 8.0f, kSoftReadTexels = 16.0f; // const-ok: Forward.hlsl cascadeShadow: normal offset 2 + filter 3, soft filter 9.5; rounded up
             shadowCasters[c].addCasterPlanes(Frustum::fromViewProj(p.viewProj), eye, ahead, start, splits[c + 1], toSun * -1.0f,
                                              texel * (s.sunSoftness > 0.0f ? kSoftReadTexels : kReadTexels));
@@ -3446,10 +3830,18 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
             fpLightOffset = fc.lights[0];
         }
     }
-    if (giOn && giBuffer) { // probe volume GI: every view reads it (the probe faces too, so the light bounces more than once over the frames)
-        fc.giOrigin[0] = giCenter.x - giExtent.x, fc.giOrigin[1] = giCenter.y - giExtent.y, fc.giOrigin[2] = giCenter.z - giExtent.z, fc.giOrigin[3] = giStrength;
-        fc.giSpacing[0] = giExtent.x * 2.0f / kGiDimX, fc.giSpacing[1] = giExtent.y * 2.0f / kGiDimY, fc.giSpacing[2] = giExtent.z * 2.0f / kGiDimZ, fc.giSpacing[3] = giStamp;
-        fc.giGrid[0] = device.bufferIndex(giBuffer) + 1, fc.giGrid[1] = kGiDimX, fc.giGrid[2] = kGiDimY, fc.giGrid[3] = kGiDimZ;
+    if (giOn && giBuffer) { // probe GI: every view reads it
+        if (giTableFrame != frameSerial) {
+            struct Table { i32 levels[kGiMaxLevels][4]; f32 eye[4]; } table{};
+            for (u32 l = 0; l < giLevels; ++l) table.levels[l][0] = giBase[l].x, table.levels[l][1] = giBase[l].y, table.levels[l][2] = giBase[l].z;
+            table.eye[0] = giEye.x, table.eye[1] = giEye.y, table.eye[2] = giEye.z;
+            if (u8* cpu = device.allocUpload(sizeof(table), kRingAlignment, &giTableOffset)) std::memcpy(cpu, &table, sizeof(table)), giTableFrame = frameSerial;
+        }
+        if (giTableFrame == frameSerial) {
+            fc.giOrigin[0] = giOrigin.x, fc.giOrigin[1] = giOrigin.y, fc.giOrigin[2] = giOrigin.z, fc.giOrigin[3] = giStrength;
+            fc.giSpacing[0] = giSpacing.x, fc.giSpacing[1] = giSpacing.y, fc.giSpacing[2] = giSpacing.z, fc.giSpacing[3] = static_cast<f32>(giGridNumber);
+            fc.giGrid[0] = device.bufferIndex(giBuffer) + 1, fc.giGrid[1] = giLevels, fc.giGrid[2] = static_cast<u32>(giTableOffset), fc.giGrid[3] = giFollow ? 1u : 0u;
+        }
     }
     if (mainView && !fpActive && frameLights.size() > kMaxPointLights) frameLights.resize(kMaxPointLights); // 8-bit picks
     if (mainView) {
@@ -3465,24 +3857,9 @@ void Renderer::Impl::writeFrameConstants(const FrameParams& p, u64* offset, bool
     }
     if (withShadows) computeCascades(p, fc);
     std::memcpy(fc.shadowOrigin, &p.cameraPos, sizeof(f32) * 3);
-    if (mainView && shadowCascades) {
-        mainShadowFc = fc;
-        mainShadowValid = true;
-    }
-    const bool probeShadow = probeFace && mainShadowValid; // probe faces: the sun is shadowed by the main view's cascades (outside them the sun is unshadowed)
-    if (probeShadow) {
-        std::memcpy(fc.shadowViewProj, mainShadowFc.shadowViewProj, sizeof(fc.shadowViewProj));
-        std::memcpy(fc.shadowForward, mainShadowFc.shadowForward, sizeof(fc.shadowForward));
-        std::memcpy(fc.shadowSplits, mainShadowFc.shadowSplits, sizeof(fc.shadowSplits));
-        std::memcpy(fc.shadow, mainShadowFc.shadow, sizeof(fc.shadow));
-        std::memcpy(fc.shadowOrigin, mainShadowFc.shadowOrigin, sizeof(fc.shadowOrigin));
-        std::memcpy(fc.shadowViewProjFar, mainShadowFc.shadowViewProjFar, sizeof(fc.shadowViewProjFar));
-        std::memcpy(fc.shadowFar, mainShadowFc.shadowFar, sizeof(fc.shadowFar));
-        std::memcpy(fc.shadowFilter, mainShadowFc.shadowFilter, sizeof(fc.shadowFilter));
-    }
     fc.materials[0] = static_cast<u32>(materialOffset);
     fc.materials[1] = frameMaterials;
-    lastFrameTextures = {(withShadows && shadowCascades) || probeShadow ? fc.shadow[0] : kNoTexture, fc.env[3] == 1 ? fc.env[0] : kNoTexture,
+    lastFrameTextures = {withShadows && shadowCascades ? fc.shadow[0] : kNoTexture, fc.env[3] == 1 ? fc.env[0] : kNoTexture,
                          fc.env[3] == 1 ? fc.env[1] : kNoTexture, fc.style[0]};
     if (mainView) vsmFrame = fc; // complete now: the page passes copy it
     if (mainView) plainFrames.clear();
@@ -4134,7 +4511,7 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
 
     const Vec3 sky = p.fogColor;
     const f32 clear[4] = {sky.x, sky.y, sky.z, 1.0f};
-    cmd.beginTarget(chain.scene, clear, 0.0f, m->keepDepth() || m->probeFace);
+    cmd.beginTarget(chain.scene, clear, 0.0f, m->keepDepth());
     m->sceneChain = &chain;
     m->depthTarget = m->keepDepth() && m->device.depthTextureIndex(chain.scene) ? chain.scene : mkrhi::RenderTarget{};
     m->depthViewport[0] = m->depthViewport[1] = 0.0f;
@@ -4149,19 +4526,8 @@ void Renderer::drawToTarget(mkrhi::RenderTarget target, const FrameParams& p, co
     list.submit(*this);
     m->inOffscreen = false;
     m->depthTarget = {};
-    if (m->probeFace && m->probeDistance) {
-        const u32 push[2] = {m->device.depthTextureIndex(chain.scene), chain.width};
-        cmd.beginDepthRead(chain.scene);
-        cmd.beginTarget(m->probeDistance, nullptr, 0.0f);
-        cmd.setViewport(rect[0], rect[1], rect[2], rect[3]);
-        cmd.setPipeline(m->probeDepth);
-        cmd.pushConstants(push, sizeof(push));
-        cmd.draw(3, 1);
-        cmd.endTarget(m->probeDistance);
-        cmd.endDepthRead(chain.scene);
-    }
     cmd.endTarget(chain.scene);
-    if (!m->probeFace) m->runPost(chain, p.post, rect, target, false, p.time);
+    m->runPost(chain, p.post, rect, target, false, p.time);
 
     m->frameOffset = frameOffset;
     m->frustum = frustum;

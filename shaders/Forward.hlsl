@@ -86,9 +86,9 @@ struct FrameConstants // 1056 bytes (Renderer.cpp FrameConstants)
     uint4 cluster;        // Forward+: x = cluster list buffer (g_buffers index + 1, 0 = off: the per-object picks are used), y = tiles x, z = tiles y, w = slices
     float4 clusterView;   // Forward+: x, y = scene viewport origin in target pixels, z = near depth, w = far depth of the slices
     uint4 cluster2;       // Forward+: x = tile size in pixels, y = lights kept per cluster
-    float4 giOrigin;      // probe volume GI: xyz = min corner of the volume, w = intensity
-    float4 giSpacing;     // xyz = distance between probes
-    uint4 giGrid;         // x = probe buffer (g_buffers index + 1, 0 = off), yzw = probes along x, y, z
+    float4 giOrigin;      // probe GI: xyz = where probe cell 0 of every level starts, w = intensity
+    float4 giSpacing;     // xyz = distance between the probes of level 0 (doubles per level), w = number of the current grid (1-127)
+    uint4 giGrid;         // x = probe buffer (g_buffers index + 1, 0 = off), y = levels, z = ring offset of the level table (giLevel), w = 1: the grid follows the camera
     float4 shadowOrigin;  // xyz = the camera the cascades were planned for (the main view's, also in the probe faces)
     uint4 water;          // x = water ripple table ring offset, y = count (32-byte entries: position xyz, age, strength, 3 spare); z = water area table ring offset, w = count (48-byte entries: min xyz, caustics, max xyz, wet band, flow xyz, 0)
     float4 waterView;     // the view's viewport in scene target pixels x, y, width, height
@@ -820,9 +820,56 @@ float3 ambientLight(FrameConstants f, float3 n)
     return lerp(f.groundColor.rgb, f.skyColor.rgb, n.y * 0.5 + 0.5);
 }
 
-// Probe volume GI (Renderer::setProbeGi): the ambient cube of the 8 probes around worldPos, blended trilinearly (probes not written yet count for nothing), weighted by the
-// normal squared per axis. weight = how much of the result to trust: 1 inside the volume, fading to 0 one probe spacing outside it and where probes are still empty
-// How much of probe `probe` reaches point p (Chebyshev bound on the distances the probe saw in that direction, ProbeGi.hlsl)
+// Probe GI (Renderer::setProbeGi, setDynamicGi; shaders/ProbeGi.hlsl fills the probes): 1 to 4 levels of 8 x 6 x 8 ambient cubes, each level with twice the spacing of the one before.
+// A probe belongs to the world cell it stands in and sits at the cell modulo the grid, so a grid that follows the camera keeps the probes that stay inside.
+// Buffer, per probe kGiProbeBytes: 6 float4 (rgb = light around that axis, w = giStamp of its cell; the top bit: the probe is inside something solid and is left out), then per
+// face 8 x 8 tiles of distances (mean, mean square)
+static const int3 kGiDims = int3(8, 6, 8); // Renderer.cpp kGiDimX, Y, Z
+static const uint kGiProbes = 384u;
+static const uint kGiProbeBytes = 3168u;
+static const uint kGiSolid = 0x80000000u;
+
+struct GiLevel
+{
+    int3 base;      // cell of the level's first probe
+    float3 spacing;
+};
+GiLevel giLevel(FrameConstants f, uint level)
+{
+    GiLevel l;
+    l.base = int3(mkBuffer(pc.ring).Load3(f.giGrid.z + level * 16u));
+    l.spacing = f.giSpacing.xyz * float(1u << level);
+    return l;
+}
+int3 giWrap(int3 cell) { return cell - kGiDims * int3(floor((float3(cell) + 0.5) / float3(kGiDims))); }
+uint giProbe(uint level, int3 cell)
+{
+    int3 c = giWrap(cell);
+    return level * kGiProbes + uint((c.z * kGiDims.y + c.y) * kGiDims.x + c.x);
+}
+// What a probe of this cell carries once it is lit (Renderer.cpp giStampOf)
+uint giStamp(FrameConstants f, int3 cell)
+{
+    uint3 turn = uint3(int3(floor((float3(cell) + 0.5) / float3(kGiDims)))) & 0xFFu;
+    return turn.x | (turn.y << 8) | (turn.z << 16) | (uint(f.giSpacing.w) << 24);
+}
+float3 giPosition(FrameConstants f, GiLevel l, int3 cell) { return f.giOrigin.xyz + (float3(cell) + 0.5) * l.spacing; }
+// How much of a level counts at p: a fixed box fades out over one spacing outside it, a grid around the camera over the last half spacing that is always inside it
+float giFade(FrameConstants f, GiLevel l, float3 p)
+{
+    if (f.giGrid.w != 0u)
+    {
+        float4 eye = loadFloat4(mkBuffer(pc.ring), f.giGrid.z + 64u); // what the grid is centered on
+        float3 d = float3(kGiDims) * 0.5 - 1.15 - abs(p - eye.xyz) / l.spacing;
+        return saturate(min(d.x, min(d.y, d.z)) * 2.0);
+    }
+    float3 g = (p - f.giOrigin.xyz) / l.spacing - 0.5 - float3(l.base);
+    float3 outside = max(max(-g, g - (float3(kGiDims) - 1.0)), 0.0);
+    return saturate(1.0 - max(outside.x, max(outside.y, outside.z)));
+}
+
+// How much of a probe reaches a point (Chebyshev bound on what the probe saw in that direction). It compares 1 / depth along the face's axis: that is linear across a flat
+// surface, so the blend of four tiles is exact on walls and floors even at grazing angles, where plain distances let light around a wall's edge
 float giVisibility(uint buffer, uint probe, float3 toPoint, float margin)
 {
     float dist = length(toPoint);
@@ -844,61 +891,104 @@ float giVisibility(uint buffer, uint probe, float3 toPoint, float margin)
         face = toPoint.z >= 0.0 ? 4u : 5u;
         uv = float2(toPoint.z >= 0.0 ? toPoint.x : -toPoint.x, -toPoint.y) / a.z;
     }
-    float2 tile = clamp((uv * 0.5 + 0.5) * 8.0 - 0.5, 0.0, 7.0);
-    uint2 t0 = uint2(min(floor(tile), 6.0));
-    float2 k = tile - float2(t0);
-    uint base = 256u * 96u + probe * 3072u + face * 512u + (t0.y * 8u + t0.x) * 8u;
+    float2 tile = clamp((uv * 0.5 + 0.5) * 8.0 - 0.5, -0.5, 7.5);
+    uint2 t0 = uint2(clamp(floor(tile), 0.0, 6.0));
+    float2 k = tile - float2(t0); // past 0 and 1 in the half tile at a face's edge
+    uint base = probe * kGiProbeBytes + 96u + face * 512u + (t0.y * 8u + t0.x) * 8u;
     float4 top = asfloat(mkBufferLoad4(buffer, base)), bottom = asfloat(mkBufferLoad4(buffer, base + 64u));
-    float2 moments = lerp(lerp(top.xy, top.zw, k.x), lerp(bottom.xy, bottom.zw, k.x), k.y);
-    if (dist <= moments.x + margin)
+    float2 inside = saturate(k);
+    float2 flat = lerp(lerp(top.xy, top.zw, inside.x), lerp(bottom.xy, bottom.zw, inside.x), inside.y);
+    float mean = max(lerp(lerp(top.x, top.z, k.x), lerp(bottom.x, bottom.z, k.x), k.y), 0.0);
+    float depth = max(a.x, max(a.y, a.z));
+    float there = 1.0 / max(depth * (1.0 - margin / max(dist, margin)), 1e-3);
+    if (there >= mean)
         return 1.0;
-    float variance = max(moments.y - moments.x * moments.x, margin * margin);
-    float over = dist - moments.x - margin;
+    // what the slope of a flat surface adds to a tile's spread (its four texels stand a quarter tile off its middle) is no doubt about where it is
+    float2 slope = 0.5 * float2(top.z - top.x + bottom.z - bottom.x, bottom.x - top.x + bottom.z - top.z);
+    float least = 0.5 * margin * mean * mean;
+    float variance = max(flat.y - flat.x * flat.x - dot(slope, slope) * 0.0625, least * least);
+    float over = mean - there;
     float p = variance / (variance + over * over);
     return p * p * p;
 }
-float3 giAmbient(FrameConstants f, float3 worldPos, float3 n, out float weight)
+
+// How far off a probe's view of a surface may be: thinner walls than this let light through
+float giMargin(GiLevel l) { return min(0.025 * min(l.spacing.x, min(l.spacing.y, l.spacing.z)), 0.08); }
+
+// One level: the 8 probes around worldPos, blended trilinearly, weighted by the normal squared per axis. weight: 0 where they aren't lit yet.
+// trust: how many of them see the point
+float3 giLevelAmbient(FrameConstants f, uint level, GiLevel l, float3 worldPos, float3 n, out float weight, out float trust)
 {
-    weight = 0.0;
-    if (kPlain || f.giGrid.x == 0u)
-        return 0.0;
-    float3 dims = float3(f.giGrid.yzw);
-    float3 g = (worldPos - f.giOrigin.xyz) / f.giSpacing.xyz - 0.5; // probe centers sit at integer coordinates
-    float3 outside = max(max(-g, g - (dims - 1.0)), 0.0);
-    float fade = saturate(1.0 - max(outside.x, max(outside.y, outside.z)));
-    if (fade <= 0.0)
-        return 0.0;
-    g = clamp(g, 0.0, dims - 1.0);
-    float3 base = min(floor(g), dims - 2.0);
+    float3 g = (worldPos - f.giOrigin.xyz) / l.spacing - 0.5 - float3(l.base); // probes sit at integer coordinates
+    g = clamp(g, 0.0, float3(kGiDims) - 1.0);
+    float3 base = min(floor(g), float3(kGiDims) - 2.0);
     float3 t = g - base;
     uint buffer = f.giGrid.x - 1u; // a storage buffer: read with mkBufferLoad4 (mkBuffer is the upload ring)
     float3 nn = n * n;
     uint sx = n.x >= 0.0 ? 0u : 1u, sy = n.y >= 0.0 ? 2u : 3u, sz = n.z >= 0.0 ? 4u : 5u;
     float3 sum = 0.0;
-    float valid = 0.0, total = 0.0, seen = 0.0;
-    float margin = 0.08 * min(f.giSpacing.x, min(f.giSpacing.y, f.giSpacing.z));
+    float valid = 0.0, total = 0.0, seen = 0.0, sight = 0.0;
+    float margin = giMargin(l);
     [unroll]
     for (uint i = 0; i < 8; ++i)
     {
         float3 corner = float3(i & 1u, (i >> 1) & 1u, (i >> 2) & 1u);
         float3 wv = lerp(1.0 - t, t, corner);
         float w = wv.x * wv.y * wv.z;
-        uint3 c = uint3(base + corner);
-        uint offset = ((c.z * f.giGrid.z + c.y) * f.giGrid.y + c.x) * 96u;
-        float4 ax = asfloat(mkBufferLoad4(buffer, offset + sx * 16u)), ay = asfloat(mkBufferLoad4(buffer, offset + sy * 16u)), az = asfloat(mkBufferLoad4(buffer, offset + sz * 16u));
-        float written = ax.w == f.giSpacing.w ? 1.0 : 0.0; // for this box, not the one before
-        float3 probePos = f.giOrigin.xyz + (base + corner + 0.5) * f.giSpacing.xyz;
-        float3 toPoint = worldPos + n * (2.0 * margin) - probePos;
+        int3 cell = l.base + int3(base + corner);
+        uint probe = giProbe(level, cell), offset = probe * kGiProbeBytes;
+        uint4 ax = mkBufferLoad4(buffer, offset + sx * 16u);
+        if ((ax.w & ~kGiSolid) != giStamp(f, cell)) // of another cell, or not lit yet
+        {
+            total += w;
+            continue;
+        }
+        if (ax.w & kGiSolid) // its neighbors take its share
+            continue;
+        float3 ay = asfloat(mkBufferLoad4(buffer, offset + sy * 16u)).rgb, az = asfloat(mkBufferLoad4(buffer, offset + sz * 16u)).rgb;
+        float3 toPoint = worldPos + n * (6.0 * margin) - giPosition(f, l, cell);
         // probes behind the surface count less, and probes that can't see the point almost not at all
         float facing = dot(-normalize(toPoint), n) * 0.5 + 0.5;
-        float v = w * written * (facing * facing + 0.05) * max(giVisibility(buffer, (c.z * f.giGrid.z + c.y) * f.giGrid.y + c.x, toPoint, margin), 0.001);
-        sum += (ax.rgb * nn.x + ay.rgb * nn.y + az.rgb * nn.z) * v;
+        float reach = giVisibility(buffer, probe, toPoint, margin);
+        reach = reach < 0.3 ? reach * reach * reach / 0.09 : reach; // a probe on the other side of a wall still gets a little through at grazing angles
+        float v = (w + 1e-4) * (facing * facing + 0.05) * max(reach, 1e-5);
+        sum += (asfloat(ax.xyz) * nn.x + ay * nn.y + az * nn.z) * v;
         seen += v;
-        valid += w * written;
+        sight += w * reach;
+        valid += w;
         total += w;
     }
-    weight = fade * saturate(valid / max(total, 1e-4));
-    return sum / max(seen, 1e-6) * f.giOrigin.w;
+    weight = seen > 0.0 ? saturate(valid / max(total, 1e-4)) : 0.0;
+    trust = saturate(4.0 * sight / max(valid, 1e-4)) + 1e-3;
+    return sum / max(seen, 1e-9);
+}
+
+// The finest level that has light at worldPos, fading into the next. weight = how much of the result to trust (the sky's ambient takes the rest)
+float3 giAmbient(FrameConstants f, float3 worldPos, float3 n, out float weight)
+{
+    weight = 0.0;
+    if (kPlain || f.giGrid.x == 0u)
+        return 0.0;
+    float3 sum = 0.0;
+    float trusted = 0.0;
+    [loop]
+    for (uint level = 0; level < f.giGrid.y; ++level)
+    {
+        GiLevel l = giLevel(f, level);
+        float fade = giFade(f, l, worldPos);
+        if (fade <= 0.0)
+            continue;
+        float w, trust;
+        float3 light = giLevelAmbient(f, level, l, worldPos, n, w, trust);
+        w *= fade * (1.0 - weight);
+        weight += w;
+        w *= trust; // where a coarse level's probes are all behind walls, the finer one it fades in from keeps its say
+        sum += light * w;
+        trusted += w;
+        if (weight > 0.995)
+            break;
+    }
+    return sum / max(trusted, 1e-6) * f.giOrigin.w;
 }
 
 // Ambient at a surface point: the sky ambient, replaced by the probe volume's where it has data
@@ -2733,6 +2823,49 @@ float4 PSNormal(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
     if (pc.highlight == 2u)
         return float4(sqrt(saturate(ambientAt(frame, input.worldPos, n) / 4.0)), 1.0);
     return float4(encodeOctahedral(n) * 0.5 + 0.5, roughness, 0.5 + metallic * 0.5);
+}
+
+// Probe GI: what a probe sees (ProbeGi.hlsl CSCapture stores it, CSRelight lights it). Drawn once per output (pc.highlight) into an atlas of the probes' faces:
+// 0 = normal (octahedral), blue = 1 on the back of a one-sided surface; 1 = albedo (square root); 2 = own light
+float4 PSGiSurface(VSOutput input, bool isFront : SV_IsFrontFace) : SV_Target
+{
+    FrameConstants frame = loadFrame();
+    Material mat = loadMaterial(frame, input.material);
+    bool back = !isFront && !(mat.features & kMaterialDoubleSided);
+    float3 n = normalize(input.normal);
+    float3 albedo = input.albedo * mat.baseColor.rgb;
+    if (mat.features & kMaterialTerrain)
+    {
+        TerrainSurface ts = terrainSurface(frame, mat, input);
+        n = ts.normal;
+        albedo *= ts.albedo;
+    }
+    else
+    {
+        float4 base = sampleTexture(mat.textures.x, input.uv, float4(1, 1, 1, 1));
+        if (mat.alphaCutoff > 0.0 && mat.baseColor.a * base.a < mat.alphaCutoff)
+            discard;
+        if (belowBlend(mat, mat.baseColor.a * base.a, input.splat.a, kSolidAlpha))
+            discard;
+        albedo *= base.rgb;
+    }
+    if (pc.highlight == 0u)
+        return float4(encodeOctahedral(isFront ? n : -n) * 0.5 + 0.5, back ? 1.0 : 0.0, 1.0);
+    bool unlit = !(mat.features & kMaterialTerrain) && (mat.features & kMaterialUnlit);
+    if (pc.highlight == 1u)
+        return float4(back || unlit ? float3(0.0, 0.0, 0.0) : sqrt(saturate(albedo)), 1.0);
+    if (back)
+        return 0.0;
+    float3 emissive = 0.0;
+    if (!(mat.features & kMaterialTerrain))
+    {
+        emissive = mat.emissive * sampleTexture(mat.textures.w, input.uv, float4(1, 1, 1, 1)).rgb;
+        if (mat.features & kMaterialGlow)
+            emissive *= glowScale(mat.glow, frame.wind.w);
+    }
+    emissive *= 1.0 + 3.0 * float((input.flags >> 10) & 63u) / 63.0;       // instanceGlow
+    emissive += albedo * (float((input.flags >> 3) & 31u) * 0.25);         // instanceEmissive
+    return float4(min(unlit ? emissive + albedo : emissive, 60.0), 1.0);
 }
 
 // Shadow pass (depth only): alpha mask and dissolve punch holes the same as the main pass
